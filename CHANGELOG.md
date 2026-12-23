@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.10.1] - 2026-12-23
+
+### Security
+- **Cleared `serde_json` advisories (`RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, `RUSTSEC-2026-0659`)** by updating `serde_json` from `1.0.149` to `1.0.157`, and replaced yanked `pin-project-lite 0.2.17` with `0.2.19`.
+
+### Fixed
+- **Restored `deny.toml` supply-chain policy** and fixed workspace `rustfmt` formatting and `layering_test` isolation settings so CI passes cleanly on Ubuntu 24.04 runners.
+
 ## [5.10.0] - 2026-12-23
 
 ### Added
