@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.10.0] - 2026-12-23
+
+### Added
+- **Declarative `[[repos]]` configuration and pure-Rust `wright sync` (ADR-0070).** Added a top-level ordered `[[repos]]` array in `wright.toml` supporting both purely local repositories and remote Git repositories (`[repos.sync]`), plus a new `wright sync [REPO...] [--dry-run] [--force] [--json]` command powered by `gix` with per-repo advisory locking, atomic initial clone, crash-recoverable updates, non-Git directory refusal, and dirty-worktree / local-commit guards.
+
+### Removed
+- **Breaking: decoupled ISO media assembly from `wright image` (ADR-0071).** Removed `--format iso`, `--label`, `--grub-mkrescue`, and GRUB LiveCD assembly from `wright image`; `wright image` is now a focused SquashFS RootFS exporter (`--format squashfs` is the default), handing off bootable media assembly to downstream tools such as `theseus-live`.
+
+### Fixed
+- **Cache completed nonvolatile forge peers after failed batch rollback** so completed builds in a failed batch are preserved for reuse instead of being discarded.
+
 ## [5.9.1] - 2026-12-11
 
 ### Changed
