@@ -4498,7 +4498,6 @@ dependencies = [
  "nix 0.29.0",
  "owo-colors",
  "proptest",
- "regex",
  "serde",
  "serde_json",
  "sha2",
@@ -4543,7 +4542,6 @@ name = "wright-config"
 version = "5.10.3"
 dependencies = [
  "figment",
- "libc",
  "serde",
  "tempfile",
  "thiserror 2.0.18",

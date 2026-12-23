@@ -67,7 +67,7 @@ impl std::fmt::Display for RepoLayout {
 /// Parsed and self-validated `repo.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct RepoConfig {
+pub struct RepoDescriptor {
     pub name: String,
     #[serde(default)]
     pub layout: RepoLayout,
@@ -76,7 +76,7 @@ pub struct RepoConfig {
     pub tiers: BTreeMap<String, Vec<String>>,
 }
 
-impl RepoConfig {
+impl RepoDescriptor {
     /// Parse and validate `repo.toml` content.
     pub fn parse(content: &str) -> Result<Self> {
         let config: Self = toml::from_str(content)
@@ -152,13 +152,13 @@ impl RepoConfig {
 pub struct PlanRoot {
     pub dir: PathBuf,
     /// `None` when the root has no `repo.toml`.
-    pub repo: Option<RepoConfig>,
+    pub repo: Option<RepoDescriptor>,
 }
 
 impl PlanRoot {
     /// Open a root, loading its `repo.toml` when present.
     pub fn open(dir: PathBuf) -> Result<Self> {
-        let repo = RepoConfig::load(&dir)?;
+        let repo = RepoDescriptor::load(&dir)?;
         Ok(Self { dir, repo })
     }
 
@@ -171,7 +171,7 @@ impl PlanRoot {
     }
 
     /// The tier policy, when the repository declares a non-empty `[tiers]`.
-    pub fn tier_policy(&self) -> Option<&RepoConfig> {
+    pub fn tier_policy(&self) -> Option<&RepoDescriptor> {
         self.repo.as_ref().filter(|r| !r.tiers.is_empty())
     }
 
@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn parses_sharded_repo_with_tiers() {
-        let config = RepoConfig::parse(
+        let config = RepoDescriptor::parse(
             r#"
 name = "official"
 layout = "sharded-v1"
@@ -261,23 +261,23 @@ testing = ["core", "extra", "testing"]
 
     #[test]
     fn descriptor_round_trips() {
-        let config = RepoConfig::parse(
+        let config = RepoDescriptor::parse(
             "name = \"official\"\nlayout = \"sharded-v1\"\n[tiers]\ncore = [\"core\"]\nextra = [\"core\", \"extra\"]\n",
         )
         .unwrap();
-        assert_eq!(RepoConfig::parse(&config.to_toml()).unwrap(), config);
+        assert_eq!(RepoDescriptor::parse(&config.to_toml()).unwrap(), config);
     }
 
     #[test]
     fn layout_defaults_to_scan() {
-        let config = RepoConfig::parse("name = \"local\"").unwrap();
+        let config = RepoDescriptor::parse("name = \"local\"").unwrap();
         assert_eq!(config.layout, RepoLayout::Scan);
         assert!(config.tiers.is_empty());
     }
 
     #[test]
     fn rejects_undefined_tier_reference() {
-        let err = RepoConfig::parse("name = \"x\"\n[tiers]\ncore = [\"nonexistent\"]\n")
+        let err = RepoDescriptor::parse("name = \"x\"\n[tiers]\ncore = [\"nonexistent\"]\n")
             .unwrap_err()
             .to_string();
         assert!(err.contains("undefined tier 'nonexistent'"), "{err}");
@@ -294,7 +294,7 @@ testing = ["core", "extra", "testing"]
             "name = \"x\"\n[tiers]\nCore = []",
             "name = \"x\"\n[tiers]\ncore = [\"core\", \"core\"]",
         ] {
-            assert!(RepoConfig::parse(bad).is_err(), "accepted: {bad:?}");
+            assert!(RepoDescriptor::parse(bad).is_err(), "accepted: {bad:?}");
         }
     }
 

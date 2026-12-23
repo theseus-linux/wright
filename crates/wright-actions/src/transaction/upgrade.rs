@@ -103,13 +103,12 @@ pub async fn upgrade_part(
     } else {
         format!("{}-{}", partinfo.plan.version, partinfo.plan.release)
     };
-    info!(
-        verb = "Upgrading",
+    debug!(
         event = "upgrade.upgrading",
         plan_name = %partinfo.name,
         version = %incoming_ver_rel,
         file_count = new_entries.len(),
-        "{} to {} ({} files)",
+        "Upgrading {} to {} ({} files)",
         partinfo.name,
         incoming_ver_rel,
         new_entries.len(),

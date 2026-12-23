@@ -62,7 +62,7 @@ pub type OutputLineHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Spawn a thread that reads from `source` in 8 KB chunks, streams to
 /// `dest` file, optionally echoes to the terminal and/or a log sink, and
-/// keeps the last [`TAIL_BYTES`] for error display.  Returns a
+/// keeps the last `TAIL_BYTES` bytes for error display.  Returns a
 /// [`CapturedOutput`] with the file seeked to the beginning ready for the
 /// caller to read.
 pub fn spawn_stream_reader<R: Read + Send + 'static>(

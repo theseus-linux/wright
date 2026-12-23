@@ -13,7 +13,8 @@ use wright_registry::database::{InstalledDb, Origin};
 
 pub use context::TransactionContext;
 pub use deploy::{
-    deploy_part, deploy_part_with_origin, deploy_parts, deploy_parts_with_explicit_targets,
+    Deployment, deploy_part, deploy_part_with_origin, deploy_parts,
+    deploy_parts_with_explicit_targets,
 };
 pub use fs_tx::{FsIntent, FsTransaction, recover_all as recover_transactions};
 pub use hooks::get_hook;

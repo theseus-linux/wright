@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wright_config::{GlobalConfig, RepoConfig, RepoSyncConfig, RepoSyncKind};
-use wright_lock::{LockMode, acquire_lock_path_with_timeout};
+use wright_lock::{LockIdentity, LockMode, acquire_lock_with_timeout};
 
 use crate::error::{Result, WrightError};
 use crate::foundry::charge::git::{
@@ -81,7 +81,7 @@ struct SyncState {
 pub async fn execute_sync(options: SyncOptions, config: &GlobalConfig) -> Result<SyncReport> {
     let selected = select_repos(config, &options.repos)?;
     let timeout_secs = config.network.download_timeout;
-    let lock_dir = config.general.logs_dir.join("locks");
+    let lock_dir = wright_lock::lock_dir_from_db(&config.general.db_path);
     let emit_json = options.json;
 
     let report = tokio::task::spawn_blocking(move || -> Result<SyncReport> {
@@ -180,10 +180,11 @@ fn sync_git_repo(
     // (avoids littering user parent directories and works for both root and non-root).
     let _lock = if !options.dry_run {
         std::fs::create_dir_all(parent).map_err(WrightError::IoError)?;
-        let lock_path = sync_lock_path(lock_dir, path);
+        let lock_key = sync_lock_key(path);
         Some(
-            acquire_lock_path_with_timeout(
-                &lock_path,
+            acquire_lock_with_timeout(
+                lock_dir,
+                LockIdentity::Sync(&lock_key),
                 LockMode::Exclusive,
                 Duration::from_secs(30),
             )
@@ -766,7 +767,7 @@ fn is_ancestor(repo: &gix::Repository, ancestor: gix::ObjectId, descendant: gix:
     false
 }
 
-fn sync_lock_path(lock_dir: &Path, repo_path: &Path) -> PathBuf {
+fn sync_lock_key(repo_path: &Path) -> String {
     let canonical = repo_path
         .canonicalize()
         .unwrap_or_else(|_| repo_path.to_path_buf());
@@ -778,7 +779,7 @@ fn sync_lock_path(lock_dir: &Path, repo_path: &Path) -> PathBuf {
         use std::fmt::Write;
         let _ = write!(&mut hex, "{b:02x}");
     }
-    lock_dir.join(format!("sync-{hex}.lock"))
+    hex
 }
 
 fn read_sync_state(git_dir: &Path) -> Option<SyncState> {

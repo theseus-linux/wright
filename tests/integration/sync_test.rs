@@ -57,11 +57,14 @@ fn write_plan(repo_root: &Path, name: &str, version: &str) {
     .unwrap();
 }
 
-fn make_config(repos: Vec<RepoConfig>) -> GlobalConfig {
-    GlobalConfig {
+fn make_config(base: &Path, repos: Vec<RepoConfig>) -> GlobalConfig {
+    let mut cfg = GlobalConfig {
         repos,
         ..Default::default()
-    }
+    };
+    cfg.general.db_path = base.join("wright.db");
+    cfg.general.logs_dir = base.join("logs");
+    cfg
 }
 
 #[tokio::test]
@@ -73,23 +76,26 @@ async fn sync_clones_updates_is_idempotent_and_skips_local_repos() {
     write_plan(&local_dir, "hello", "9.9.9");
     let official_dir = tmp.path().join("repos").join("official");
 
-    let cfg = make_config(vec![
-        RepoConfig {
-            name: "local".into(),
-            path: local_dir.clone(),
-            sync: None,
-        },
-        RepoConfig {
-            name: "official".into(),
-            path: official_dir.clone(),
-            sync: Some(RepoSyncConfig {
-                kind: RepoSyncKind::Git,
-                url: bare.to_str().unwrap().to_string(),
-                git_ref: "main".into(),
-                depth: 1,
-            }),
-        },
-    ]);
+    let cfg = make_config(
+        tmp.path(),
+        vec![
+            RepoConfig {
+                name: "local".into(),
+                path: local_dir.clone(),
+                sync: None,
+            },
+            RepoConfig {
+                name: "official".into(),
+                path: official_dir.clone(),
+                sync: Some(RepoSyncConfig {
+                    kind: RepoSyncKind::Git,
+                    url: bare.to_str().unwrap().to_string(),
+                    git_ref: "main".into(),
+                    depth: 1,
+                }),
+            },
+        ],
+    );
 
     // 1. Dry-run before initial clone does not create the directory.
     let dry = execute_sync(
@@ -170,16 +176,19 @@ async fn sync_protects_dirty_worktree_and_allows_force_reset() {
     let (bare, _seed) = create_upstream_repo(tmp.path());
     let official_dir = tmp.path().join("official");
 
-    let cfg = make_config(vec![RepoConfig {
-        name: "official".into(),
-        path: official_dir.clone(),
-        sync: Some(RepoSyncConfig {
-            kind: RepoSyncKind::Git,
-            url: bare.to_str().unwrap().to_string(),
-            git_ref: "main".into(),
-            depth: 1,
-        }),
-    }]);
+    let cfg = make_config(
+        tmp.path(),
+        vec![RepoConfig {
+            name: "official".into(),
+            path: official_dir.clone(),
+            sync: Some(RepoSyncConfig {
+                kind: RepoSyncKind::Git,
+                url: bare.to_str().unwrap().to_string(),
+                git_ref: "main".into(),
+                depth: 1,
+            }),
+        }],
+    );
 
     execute_sync(SyncOptions::default(), &cfg).await.unwrap();
 
@@ -217,16 +226,19 @@ async fn sync_refuses_non_empty_non_git_directory_even_with_force() {
     std::fs::create_dir_all(&unmanaged).unwrap();
     std::fs::write(unmanaged.join("important.txt"), "do not delete").unwrap();
 
-    let cfg = make_config(vec![RepoConfig {
-        name: "official".into(),
-        path: unmanaged.clone(),
-        sync: Some(RepoSyncConfig {
-            kind: RepoSyncKind::Git,
-            url: bare.to_str().unwrap().to_string(),
-            git_ref: "main".into(),
-            depth: 1,
-        }),
-    }]);
+    let cfg = make_config(
+        tmp.path(),
+        vec![RepoConfig {
+            name: "official".into(),
+            path: unmanaged.clone(),
+            sync: Some(RepoSyncConfig {
+                kind: RepoSyncKind::Git,
+                url: bare.to_str().unwrap().to_string(),
+                git_ref: "main".into(),
+                depth: 1,
+            }),
+        }],
+    );
 
     let err = execute_sync(
         SyncOptions {
@@ -247,7 +259,8 @@ async fn sync_refuses_non_empty_non_git_directory_even_with_force() {
 
 #[tokio::test]
 async fn sync_rejects_unknown_repo_name() {
-    let cfg = make_config(vec![]);
+    let tmp = TempDir::new().unwrap();
+    let cfg = make_config(tmp.path(), vec![]);
     let err = execute_sync(
         SyncOptions {
             repos: vec!["missing".into()],
@@ -267,16 +280,19 @@ async fn sync_detects_local_commit_drift_and_allows_force_reset() {
     let (bare, _seed) = create_upstream_repo(tmp.path());
     let official_dir = tmp.path().join("official");
 
-    let cfg = make_config(vec![RepoConfig {
-        name: "official".into(),
-        path: official_dir.clone(),
-        sync: Some(RepoSyncConfig {
-            kind: RepoSyncKind::Git,
-            url: bare.to_str().unwrap().to_string(),
-            git_ref: "main".into(),
-            depth: 1,
-        }),
-    }]);
+    let cfg = make_config(
+        tmp.path(),
+        vec![RepoConfig {
+            name: "official".into(),
+            path: official_dir.clone(),
+            sync: Some(RepoSyncConfig {
+                kind: RepoSyncKind::Git,
+                url: bare.to_str().unwrap().to_string(),
+                git_ref: "main".into(),
+                depth: 1,
+            }),
+        }],
+    );
 
     let initial = execute_sync(SyncOptions::default(), &cfg).await.unwrap();
 
@@ -311,16 +327,19 @@ async fn sync_recovers_automatically_from_interrupted_checkout() {
     let (bare, _seed) = create_upstream_repo(tmp.path());
     let official_dir = tmp.path().join("official");
 
-    let cfg = make_config(vec![RepoConfig {
-        name: "official".into(),
-        path: official_dir.clone(),
-        sync: Some(RepoSyncConfig {
-            kind: RepoSyncKind::Git,
-            url: bare.to_str().unwrap().to_string(),
-            git_ref: "main".into(),
-            depth: 1,
-        }),
-    }]);
+    let cfg = make_config(
+        tmp.path(),
+        vec![RepoConfig {
+            name: "official".into(),
+            path: official_dir.clone(),
+            sync: Some(RepoSyncConfig {
+                kind: RepoSyncKind::Git,
+                url: bare.to_str().unwrap().to_string(),
+                git_ref: "main".into(),
+                depth: 1,
+            }),
+        }],
+    );
 
     execute_sync(SyncOptions::default(), &cfg).await.unwrap();
 
@@ -356,16 +375,19 @@ async fn sync_removes_deleted_upstream_files_and_tracks_exec_and_symlinks() {
     run_git(&seed, &["push", "origin", "main"]);
 
     let official_dir = tmp.path().join("official");
-    let cfg = make_config(vec![RepoConfig {
-        name: "official".into(),
-        path: official_dir.clone(),
-        sync: Some(RepoSyncConfig {
-            kind: RepoSyncKind::Git,
-            url: bare.to_str().unwrap().to_string(),
-            git_ref: "main".into(),
-            depth: 1,
-        }),
-    }]);
+    let cfg = make_config(
+        tmp.path(),
+        vec![RepoConfig {
+            name: "official".into(),
+            path: official_dir.clone(),
+            sync: Some(RepoSyncConfig {
+                kind: RepoSyncKind::Git,
+                url: bare.to_str().unwrap().to_string(),
+                git_ref: "main".into(),
+                depth: 1,
+            }),
+        }],
+    );
 
     execute_sync(SyncOptions::default(), &cfg).await.unwrap();
     let mode = std::fs::metadata(official_dir.join("helper.sh"))
@@ -396,6 +418,7 @@ fn cli_binary_sync_json_and_lint_end_to_end() {
     let local_dir = tmp.path().join("local");
     let official_dir = tmp.path().join("official");
     let logs_dir = tmp.path().join("logs");
+    let db_path = tmp.path().join("wright.db");
     write_plan(&local_dir, "local-only", "1.0.0");
 
     let config_path = tmp.path().join("wright.toml");
@@ -403,6 +426,7 @@ fn cli_binary_sync_json_and_lint_end_to_end() {
         &config_path,
         format!(
             r#"[general]
+db_path = "{db}"
 logs_dir = "{logs}"
 
 [[repos]]
@@ -418,6 +442,7 @@ url = "{url}"
 ref = "main"
 depth = 1
 "#,
+            db = db_path.display(),
             logs = logs_dir.display(),
             local = local_dir.display(),
             official = official_dir.display(),

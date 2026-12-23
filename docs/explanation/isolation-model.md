@@ -150,24 +150,25 @@ and the pipeline stage layer.
 
 ## Recovering From a Crashed Run
 
-If a Wright process is killed unexpectedly (SIGKILL, panic, OOM, power loss)
-mid-build, an overlayfs mount can remain active in the kernel mount table
-at `<forge_dir>/<plan>-<version>/target` even though no Wright process holds
-it. A subsequent `wright install` would then fail when trying to wipe the
-build directory because the kernel returns `EBUSY` against a path that is
-itself a mount point.
+Sandbox mount namespaces are private to each build task and are automatically
+torn down by the kernel when the task exits (including on `SIGKILL` or OOM).
+Because stage working trees (`target/`) are real directories rather than
+OverlayFS mounts ([ADR-0037](../adr/0037-real-directory-stage-trees.md)), a
+crashed build normally leaves no active mounts behind.
 
-Wright recovers from this automatically. The first command after the crash
-reads `/proc/self/mounts`, finds any mount targets that fall inside the
-forge directory it's about to clean, lazy-unmounts them (`MNT_DETACH`,
-deepest-first so parents become free), and retries the cleanup. The user
-sees no warning — recovery is silent because nothing is wrong; the next
-build proceeds normally.
+If an unexpected mount does remain inside a forge directory (for example, from
+a pre-ADR-0037 build tree or an external mount left under `<forge_dir>`), a
+subsequent cleanup would otherwise fail with `EBUSY`. Wright handles this
+automatically: before wiping a build directory, it reads `/proc/self/mounts`,
+finds any mount targets inside that forge directory, lazy-unmounts them
+(`MNT_DETACH`, deepest-first so parents become free), and retries the cleanup.
+The user sees no warning — recovery is silent and the next build proceeds
+normally.
 
-You can still recover manually if the automatic cleanup somehow fails:
+If manual cleanup is ever needed:
 
 ```bash
-sudo umount -R /var/tmp/wright/workshop/<plan>-<version>/target
+sudo umount -R /var/tmp/wright/workshop/<plan>-<version>
 sudo rm -rf /var/tmp/wright/workshop/<plan>-<version>
 ```
 

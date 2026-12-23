@@ -352,7 +352,14 @@ chmod 755 "${STAGING_DIR}/usr/bin/hello-arch"
     let target_root = root.dir.path().join("deploy-root");
     std::fs::create_dir_all(&target_root).unwrap();
     let root_arg = target_root.to_str().unwrap();
-    root.run_ok(&["install", &archive_path, "--root", root_arg]);
+    let installed = root.run_ok(&["install", &archive_path, "--root", root_arg]);
+    let log = String::from_utf8_lossy(&installed.stderr);
+    assert!(log.contains("installed   hello-arch  1.0.0-1"), "{log}");
+    assert!(log.contains("\n\ndone        1 installed in "), "{log}");
+    let repeated = root.run_ok(&["install", &archive_path, "--root", root_arg]);
+    let log = String::from_utf8_lossy(&repeated.stderr);
+    assert!(log.contains("unchanged   hello-arch"), "{log}");
+    assert!(log.contains("\n\ndone        1 unchanged in "), "{log}");
     assert!(target_root.join("usr/bin/hello-arch").is_file());
 
     // History must record `install`, never the removed `merge` verb.

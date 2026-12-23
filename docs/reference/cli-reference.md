@@ -27,7 +27,7 @@ one; run an install or `wright db snapshot` to initialize state first.
 
 | Flag | Description |
 |------|-------------|
-| `--config <PATH>` | Load configuration from this file instead of the default search path |
+| `--config <PATH>` | Load configuration from this file instead of `/etc/wright/` |
 | `--db <PATH>` | Override the system database path |
 | `--root <DIR>` | Alternate target root directory (required for `launch` and `image`) |
 | `-v`, `-vv` | Increase log verbosity (`-v` = debug / subprocess stream, `-vv` = trace; default is info) |

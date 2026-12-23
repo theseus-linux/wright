@@ -19,10 +19,10 @@ pub async fn execute_provide(
             }
             let mut parts = trimmed.split_whitespace();
             let n = parts.next().ok_or_else(|| {
-                WrightError::ForgeError(format!("missing name in line: {}", trimmed))
+                WrightError::ValidationError(format!("missing name in line: {}", trimmed))
             })?;
             let v = parts.next().ok_or_else(|| {
-                WrightError::ForgeError(format!("missing version in line: {}", trimmed))
+                WrightError::ValidationError(format!("missing version in line: {}", trimmed))
             })?;
             entries.push((n.to_string(), v.to_string()));
         }
@@ -38,15 +38,15 @@ pub async fn execute_provide(
             }
             let mut parts = trimmed.split_whitespace();
             let n = parts.next().ok_or_else(|| {
-                WrightError::ForgeError(format!("missing name in line: {}", trimmed))
+                WrightError::ValidationError(format!("missing name in line: {}", trimmed))
             })?;
             let v = parts.next().ok_or_else(|| {
-                WrightError::ForgeError(format!("missing version in line: {}", trimmed))
+                WrightError::ValidationError(format!("missing version in line: {}", trimmed))
             })?;
             entries.push((n.to_string(), v.to_string()));
         }
     } else {
-        return Err(WrightError::ForgeError(
+        return Err(WrightError::ValidationError(
             "provide name and version as arguments, use --file, or pipe input".into(),
         ));
     }

@@ -46,9 +46,8 @@ session (e.g. `WRIGHT_LOG=trace wright install foo`).
 
 | Field | Default | Notes |
 |-------|---------|-------|
-| `logs_dir` (root) | `/var/log/wright` | system-wide install |
-| `logs_dir` (user) | `~/.local/state/wright` | non-root install |
-| Filename | `wright.log.YYYY-MM-DD` | rolling daily via `tracing_appender::rolling::daily` |
+| `logs_dir` | `/var/log/wright` | system-wide log directory (best-effort: skipped cleanly when unwritable by unprivileged read-only commands) |
+| Filename | `wright.log.YYYY-MM-DD` | rolling daily via `tracing_appender::rolling::Builder` |
 
 A failed CLI command ends its diagnostic block with a `help:` row. If the
 failure has no more specific help, that row points at the daily trace file.

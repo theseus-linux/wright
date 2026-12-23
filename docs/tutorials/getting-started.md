@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Rust stable
+- Rust 1.95+
 - Linux x86_64
 - Linux namespaces and OverlayFS support
 - `bash`
@@ -79,7 +79,7 @@ wright remove hello
 
 ## Next
 
-- [Usage Guide](../tutorials/first-steps.md)
+- [Usage Guide](first-steps.md)
 - [CLI Reference](../reference/cli-reference.md)
 - [Configuration](../reference/configuration.md)
 - [How to Write a Plan](../how-to/write-a-plan.md)

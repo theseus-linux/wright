@@ -41,6 +41,27 @@ fn install_query_remove_in_a_target_root() {
         "install did not deploy the file; log:\n{install_log}"
     );
 
+    assert!(
+        install_log.contains("installed   hello-e2e  1.0.0-1"),
+        "{install_log}"
+    );
+    assert!(
+        install_log.contains("\n\ndone        1 installed in "),
+        "{install_log}"
+    );
+    assert!(!install_log.contains("built       "), "{install_log}");
+
+    fs::write(plan_dir.join("plan.toml"), PLAN.replace("1.0.0", "1.1.0")).unwrap();
+    let upgrade = harness.run_ok(&["upgrade", "hello-e2e", "--root", root_arg, "--yes"]);
+    let log = String::from_utf8_lossy(&upgrade.stderr);
+    assert!(
+        log.contains("upgraded    hello-e2e  1.0.0-1 -> 1.1.0-1"),
+        "{log}"
+    );
+    assert!(!log.contains("upgrading   "), "{log}");
+    assert!(log.contains("\n\ndone        1 upgraded in "), "{log}");
+    assert_eq!(log.matches("done        ").count(), 1, "{log}");
+
     // A single output named after its plan is listed as the bare plan name.
     let list = harness.run_ok(&["list", "--root", root_arg]);
     let listed = String::from_utf8_lossy(&list.stdout);
@@ -59,6 +80,10 @@ fn install_query_remove_in_a_target_root() {
     let remove = harness.run_ok(&["remove", "--root", root_arg, "--yes", "hello-e2e"]);
     let remove_log = String::from_utf8_lossy(&remove.stderr);
     assert!(
+        remove_log.contains("\n\ndone        1 removed in "),
+        "{remove_log}"
+    );
+    assert!(
         !root.join("usr/bin/hello-e2e").exists(),
         "remove left the deployed file behind; log:\n{remove_log}"
     );
@@ -68,5 +93,131 @@ fn install_query_remove_in_a_target_root() {
         list.stdout.is_empty(),
         "registry still reports deployed parts: {}",
         String::from_utf8_lossy(&list.stdout)
+    );
+}
+
+#[test]
+fn build_reports_only_the_final_requested_result() {
+    let harness = TestRoot::new();
+    let plan_dir = harness.dir.path().join("plans/hello-e2e");
+    fs::create_dir_all(&plan_dir).unwrap();
+    fs::write(plan_dir.join("plan.toml"), PLAN).unwrap();
+    for (args, verb) in [
+        (vec!["build", "--fetch", "hello-e2e"], "fetched"),
+        (
+            vec!["build", "--fetch", plan_dir.to_str().unwrap()],
+            "fetched",
+        ),
+        (vec!["build", "hello-e2e"], "built"),
+        (vec!["build", "--seal", "hello-e2e"], "sealed"),
+        (
+            vec!["build", "--seal", plan_dir.to_str().unwrap()],
+            "sealed",
+        ),
+    ] {
+        let out = harness.run_ok(&args);
+        let log = String::from_utf8_lossy(&out.stderr);
+        let results: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|word| matches!(*word, "fetched" | "built" | "sealed" | "installed" | "done"))
+            .collect();
+        assert_eq!(results, [verb, "done"], "{log}");
+        assert!(
+            log.contains(&format!("\n\ndone        1 {verb} in ")),
+            "{log}"
+        );
+    }
+    let quiet = harness.run_ok(&["build", "--quiet", "hello-e2e"]);
+    assert!(quiet.stderr.is_empty(), "{:?}", quiet.stderr);
+    let preview = harness.run_ok(&["build", "--dry-run", "hello-e2e"]);
+    assert!(!String::from_utf8_lossy(&preview.stderr).contains("done        "));
+}
+
+#[test]
+fn seal_failure_never_publishes_success() {
+    let harness = TestRoot::new();
+    let plan_dir = harness.dir.path().join("plans/hello-e2e");
+    fs::create_dir_all(&plan_dir).unwrap();
+    let broken = PLAN.replace(
+        "[pipeline.staging]",
+        r#"[[output]]
+name = "missing"
+description = "does not claim the staged binary"
+include = ["/usr/share/**"]
+
+[pipeline.staging]"#,
+    );
+    fs::write(plan_dir.join("plan.toml"), broken).unwrap();
+    for target in ["hello-e2e", plan_dir.to_str().unwrap()] {
+        let out = harness.run(&["build", "--seal", target]);
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{log}");
+        assert!(log.contains("seal        hello-e2e"), "{log}");
+        assert!(log.contains("failed      1 failed in "), "{log}");
+        assert!(
+            !log.lines().any(|line| matches!(
+                line.split_whitespace().next(),
+                Some("sealed" | "built" | "done")
+            )),
+            "{log}"
+        );
+        assert!(out.stdout.is_empty());
+    }
+}
+
+#[test]
+fn mixed_archive_install_counts_actual_changes() {
+    let harness = TestRoot::new();
+    let root = harness.root().to_str().unwrap();
+    let build = |name: &str, version: &str| {
+        let dir = harness.dir.path().join("plans").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plan.toml"),
+            PLAN.replace("hello-e2e", name).replace("1.0.0", version),
+        )
+        .unwrap();
+        let out = harness.run_ok(&["build", "--seal", name]);
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let first = build("first", "1.0.0");
+    harness.run_ok(&["install", &first, "--root", root]);
+    let upgraded = build("first", "2.0.0");
+    let second = build("second", "1.0.0");
+    let out = harness.run_ok(&["install", &upgraded, &second, "--root", root]);
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        log.contains("upgraded    first  1.0.0-1 -> 2.0.0-1"),
+        "{log}"
+    );
+    assert!(!log.contains("upgrading   "), "{log}");
+    assert!(log.contains("installed   second  1.0.0-1"), "{log}");
+    assert!(
+        log.contains("done        1 installed, 1 upgraded in "),
+        "{log}"
+    );
+
+    let same = harness.run_ok(&["install", &second, "--root", root]);
+    let same_log = String::from_utf8_lossy(&same.stderr);
+    assert!(
+        same_log.contains("unchanged   second  1.0.0-1"),
+        "{same_log}"
+    );
+    assert!(
+        same_log.contains("\n\ndone        1 unchanged in "),
+        "{same_log}"
+    );
+
+    let forced = harness.run_ok(&["install", "--force", &second, "--root", root]);
+    let forced_log = String::from_utf8_lossy(&forced.stderr);
+    assert!(
+        forced_log.contains("replaced    second  1.0.0-1"),
+        "{forced_log}"
+    );
+    assert!(!forced_log.contains("upgrading   "), "{forced_log}");
+    assert!(
+        forced_log.contains("\n\ndone        1 replaced in "),
+        "{forced_log}"
     );
 }

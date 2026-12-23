@@ -4,7 +4,7 @@
 //! mutable viewport (ADR-0061) with one unified model:
 //!
 //! - **Interactive TTY (non-verbose):** Completed plans and failures append once
-//!   into permanent scrollback (`built`, `deployed`, `inhibited`, `failed`);
+//!   into permanent scrollback (`built`, `installed`, `inhibited`, `failed`);
 //!   active workers render strictly 1 line each in a height-capped bottom deck
 //!   that vanishes when execution finishes.
 //! - **Non-TTY / CI:** The live deck is disabled; macro lifecycle transitions
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use wright_model::pipeline::{PipelineNode, PlanOutcome};
 
-use crate::util::diagnostic::StageFailureDrilldown;
+use crate::util::diagnostic::extract_stage_failure_drilldown;
 use crate::util::display::format_bytes;
 use crate::util::logging::{
     ANSI_BOLD_RED, ANSI_DIM, cli_verbose, cli_warn_count, color_enabled, format_record_with,
@@ -281,7 +281,7 @@ fn live_deck_enabled() -> bool {
     std::io::stderr().is_terminal() && cli_verbose() == 0
 }
 
-/// Whether an execution [`LiveDeck`] is currently active.
+/// Whether an execution `LiveDeck` is currently active.
 pub fn is_deck_active() -> bool {
     DECK_ACTIVE.load(Ordering::Relaxed)
 }
@@ -319,17 +319,7 @@ fn format_live_timer(started: Instant, now: Instant) -> String {
     format!("{:02}:{:02}", secs / 60, secs % 60)
 }
 
-fn format_settled_duration(d: Duration) -> String {
-    let secs = d.as_secs_f64();
-    if secs >= 60.0 {
-        let total = d.as_secs();
-        format!("{}m {:02}s", total / 60, total % 60)
-    } else {
-        format!("{:.1}s", secs.max(0.1))
-    }
-}
-
-/// RAII guard for a plan-execution [`LiveDeck`] (ADR-0068).
+/// RAII guard for a plan-execution `LiveDeck` (ADR-0068).
 pub struct LiveDeckGuard {
     active: bool,
 }
@@ -351,7 +341,15 @@ impl LiveDeckGuard {
         Self { active: true }
     }
 
-    /// Erase the transient deck and print the closing summary (when applicable).
+    /// Count all remaining unfinished plans as blocked when a batch or seal fails.
+    pub(crate) fn finish_failed(&mut self, elapsed: Duration) {
+        let blocked = lock().deck.as_ref().map_or(0, |deck| {
+            deck.total_plans.saturating_sub(deck.completed_plans)
+        });
+        self.finish(elapsed, blocked);
+    }
+
+    /// Erase the transient deck and print the closing summary.
     pub fn finish(&mut self, elapsed: Duration, blocked_plans: usize) -> SummaryCounts {
         self.active = false;
         deck_finish_and_summarize(elapsed, blocked_plans)
@@ -378,7 +376,7 @@ fn canonical_plan(plan: &str) -> &str {
 
 /// Mark a macro-lifecycle node (`Fetch`, `Build`, `Seal`, `Deploy`) active for `plan`.
 pub fn deck_start_node(plan: &str, node: PipelineNode) {
-    let base = canonical_plan(plan).to_string();
+    let base = term::sanitize_single_line(canonical_plan(plan));
     let now = Instant::now();
     let mut state = lock();
     let mut non_tty_line: Option<String> = None;
@@ -414,36 +412,23 @@ pub fn deck_start_node(plan: &str, node: PipelineNode) {
     }
 }
 
-/// Mark a macro-lifecycle node completed for `plan`. Removes the worker from the
-/// live deck if it was only pre-fetching (`Fetch`) so idle plans don't linger.
+/// Hide idle workers between stages while retaining the plan start time.
 pub fn deck_finish_node(plan: &str, node: PipelineNode) {
     let base = canonical_plan(plan);
     let mut state = lock();
-    if let Some(ref mut deck) = state.deck {
-        if node == PipelineNode::Fetch
-            && deck
-                .workers
-                .get(base)
-                .is_some_and(|w| w.node == PipelineNode::Fetch)
-        {
-            deck.workers.remove(base);
-        } else if let Some(w) = deck.workers.get_mut(base)
-            && w.node == node
-        {
-            w.substage = None;
-            w.detail = None;
-            w.fetch_detail = None;
-        }
+    if let Some(ref mut deck) = state.deck
+        && deck.workers.get(base).is_some_and(|w| w.node == node)
+    {
+        deck.workers.remove(base);
     }
     if live_deck_enabled() {
         draw_locked(&mut state);
     }
 }
 
-/// Graduate `plan` into the permanent append-only ledger with `outcome`
-/// (`Built`, `Deployed`, `Inhibited`).
-pub fn deck_finish_plan(plan: &str, outcome: PlanOutcome) {
-    let base = canonical_plan(plan).to_string();
+/// Record a completed plan once, independent of its execution route.
+pub fn deck_finish_plan(plan: &str, outcome: PlanOutcome, version: &str) {
+    let base = term::sanitize_single_line(canonical_plan(plan));
     let now = Instant::now();
     let mut state = lock();
 
@@ -456,23 +441,22 @@ pub fn deck_finish_plan(plan: &str, outcome: PlanOutcome) {
             .unwrap_or(now);
         deck.last_non_tty_node.remove(&base);
         deck.completed_plans = deck.completed_plans.saturating_add(1);
-        match outcome {
-            PlanOutcome::Built => deck.counts.built += 1,
-            PlanOutcome::Deployed => deck.counts.deployed += 1,
-            PlanOutcome::Inhibited => deck.counts.inhibited += 1,
-            PlanOutcome::Failed => deck.counts.failed += 1,
-            PlanOutcome::Blocked => deck.counts.blocked += 1,
-        }
+        deck.counts.add(outcome, 1);
         if !deck.failures.is_empty() {
             deck.lines_since_last_failure += 1;
         }
         if deck.quiet {
             None
         } else {
-            let duration = format_settled_duration(now.saturating_duration_since(started));
+            let duration = format_summary_elapsed(now.saturating_duration_since(started));
             let body = match outcome {
                 PlanOutcome::Inhibited => format!("{base}  {}", style("abi unchanged", ANSI_DIM)),
-                _ => format!("{base}  {}", style(&duration, ANSI_DIM)),
+                _ if version.is_empty() => format!("{base}  {}", style(&duration, ANSI_DIM)),
+                _ => format!(
+                    "{base}  {}  {}",
+                    term::sanitize_single_line(version),
+                    style(&duration, ANSI_DIM)
+                ),
             };
             Some(format_record_with(outcome.label(), &body, color_enabled()))
         }
@@ -489,13 +473,14 @@ pub fn deck_finish_plan(plan: &str, outcome: PlanOutcome) {
 
 /// Convenience wrapper for ABI rebuild inhibition.
 pub fn deck_inhibit_plan(plan: &str) {
-    deck_finish_plan(plan, PlanOutcome::Inhibited);
+    deck_finish_plan(plan, PlanOutcome::Inhibited, "");
 }
 
 /// Graduate a failing plan immediately into the permanent scrollback ledger with
 /// its 2-space gutterless log tail and log pointer (ADR-0068).
-pub fn deck_fail_plan(plan: &str, _failed_node: PipelineNode, drilldown: StageFailureDrilldown) {
-    let base = canonical_plan(plan).to_string();
+pub fn deck_fail_plan(plan: &str, error: &crate::error::WrightError) {
+    let drilldown = extract_stage_failure_drilldown(error);
+    let base = term::sanitize_single_line(canonical_plan(plan));
     let now = Instant::now();
     let mut state = lock();
 
@@ -508,7 +493,7 @@ pub fn deck_fail_plan(plan: &str, _failed_node: PipelineNode, drilldown: StageFa
             .unwrap_or(now);
         deck.last_non_tty_node.remove(&base);
         deck.completed_plans = deck.completed_plans.saturating_add(1);
-        deck.counts.failed += 1;
+        deck.counts.add(PlanOutcome::Failed, 1);
         deck.lines_since_last_failure = 0;
 
         let summary = if drilldown.summary_line.is_empty() {
@@ -525,7 +510,7 @@ pub fn deck_fail_plan(plan: &str, _failed_node: PipelineNode, drilldown: StageFa
         if deck.quiet {
             None
         } else {
-            let duration = format_settled_duration(now.saturating_duration_since(started));
+            let duration = format_summary_elapsed(now.saturating_duration_since(started));
             let width = if std::io::stderr().is_terminal() {
                 term::safe_terminal_width()
             } else {
@@ -575,6 +560,11 @@ pub fn record_plan_output_line(plan: &str, stage_name: &str, line: &str) {
     redraw();
 }
 
+pub(crate) fn print_summary(counts: &SummaryCounts, elapsed: Duration, warnings_at_start: usize) {
+    let warnings = cli_warn_count().saturating_sub(warnings_at_start);
+    tracing::info!(name: "execution.summary", verb = "done", "{}", crate::util::panel::summary_body(counts, elapsed, warnings));
+}
+
 fn deck_finish_and_summarize(elapsed: Duration, blocked_plans: usize) -> SummaryCounts {
     let mut state = lock();
     if live_deck_enabled() {
@@ -588,24 +578,21 @@ fn deck_finish_and_summarize(elapsed: Duration, blocked_plans: usize) -> Summary
     state.finished = true;
     DECK_ACTIVE.store(false, Ordering::Relaxed);
 
-    deck.counts.blocked += blocked_plans;
+    deck.counts.add(PlanOutcome::Blocked, blocked_plans);
     let counts = deck.counts;
     let warn_count = cli_warn_count().saturating_sub(deck.warn_count_start);
 
     if !deck.quiet {
-        if counts.failed > 0 {
-            let show_index = deck.failures.len() > 1 || deck.lines_since_last_failure > 0;
-            let index = if show_index {
-                deck.failures.as_slice()
-            } else {
-                &[]
-            };
-            let summary = format_execution_summary(counts, elapsed, warn_count, index);
-            write_raw_lines(&summary);
+        let index = if deck.failures.len() > 1 || deck.lines_since_last_failure > 0 {
+            deck.failures.as_slice()
+        } else {
+            &[]
+        };
+        let mut summary = format_execution_summary(&counts, elapsed, warn_count, index);
+        summary.insert(0, String::new());
+        write_raw_lines(&summary);
+        if counts.failed() {
             RENDERED_DECK_FAILURE.store(true, Ordering::Relaxed);
-        } else if deck.total_plans > 1 || warn_count > 0 || deck.completed_plans == 0 {
-            let summary = format_execution_summary(counts, elapsed, warn_count, &[]);
-            write_raw_lines(&summary);
         }
     }
 
@@ -623,7 +610,7 @@ fn extract_plan_and_file(target: &str) -> (&str, Option<&str>) {
     (trimmed, None)
 }
 
-/// Open a live span. Updates the active [`LiveDeck`] when present, or tracks a
+/// Open a live span. Updates the active `LiveDeck` when present, or tracks a
 /// standalone span for single-step commands (such as `image` or `package`).
 pub fn open_span(verb: &str, target: &str) -> u64 {
     ensure_ticker();

@@ -11,12 +11,12 @@
 //! therefore *not* an option; the semantics are implemented here instead:
 //!
 //! * **stdout is the data channel.** A closed reader is a normal termination
-//!   condition — [`outln!`] / [`out!`] exit quietly with code 0 (the
+//!   condition — [`crate::outln!`] / [`crate::out!`] exit quietly with code 0 (the
 //!   ripgrep/bat convention) rather than panicking like `println!` or dying
 //!   of SIGPIPE like a C tool.
 //! * **stderr is the diagnostic channel.** Write failures are ignored
 //!   outright: diagnostics are best-effort and a closed stderr must never
-//!   change control flow ([`errln!`]).
+//!   change control flow ([`crate::errln!`]).
 //!
 //! The mirror image of this policy lives in [`restore_default_sigpipe`]:
 //! processes that exec *user* code (build stages, deploy hooks, interactive
@@ -101,7 +101,7 @@ macro_rules! outln {
     ($($arg:tt)*) => { $crate::util::output::stdout_println(format_args!($($arg)*)) };
 }
 
-/// `print!` for the stdout data channel (no trailing newline). See [`outln!`].
+/// `print!` for the stdout data channel (no trailing newline). See [`crate::outln!`].
 #[macro_export]
 macro_rules! out {
     ($($arg:tt)*) => { $crate::util::output::stdout_print(format_args!($($arg)*)) };

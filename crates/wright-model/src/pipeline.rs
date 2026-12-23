@@ -253,11 +253,26 @@ impl fmt::Display for PipelineNode {
     }
 }
 
+/// Render the epoch only when it affects the version identity.
+pub fn format_plan_triple(epoch: i64, version: &str, release: i64) -> String {
+    if epoch > 0 {
+        format!("{epoch}:{version}-{release}")
+    } else {
+        format!("{version}-{release}")
+    }
+}
+
 /// Terminal outcome of a plan in the append-only ledger and closing summary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PlanOutcome {
+    Fetched,
     Built,
-    Deployed,
+    Sealed,
+    Installed,
+    Upgraded,
+    Replaced,
+    Unchanged,
+    Removed,
     Inhibited,
     Failed,
     Blocked,
@@ -266,8 +281,14 @@ pub enum PlanOutcome {
 impl PlanOutcome {
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Fetched => "fetched",
             Self::Built => "built",
-            Self::Deployed => "deployed",
+            Self::Sealed => "sealed",
+            Self::Installed => "installed",
+            Self::Upgraded => "upgraded",
+            Self::Replaced => "replaced",
+            Self::Unchanged => "unchanged",
+            Self::Removed => "removed",
             Self::Inhibited => "inhibited",
             Self::Failed => "failed",
             Self::Blocked => "blocked",

@@ -97,9 +97,7 @@ pub struct GeneralConfig {
     /// (`<plan>/builds.jsonl`) and plan-source snapshots
     /// (`<plan>/snapshots/`). Deliberately NOT under `plans_dir`: the ledger
     /// records facts about this machine, while plans are portable source.
-    /// Defaults to the system location even for non-root users so builds and
-    /// deploys across privilege boundaries share one ledger (same stance as
-    /// `db_path`); writes are best-effort and never fail a build or deploy.
+    /// Writes are best-effort and never fail a build or deploy.
     #[serde(default = "default_ledger_dir")]
     pub ledger_dir: PathBuf,
     #[serde(default = "default_executors_dir")]
@@ -158,83 +156,32 @@ pub struct NetworkConfig {
 }
 
 fn default_general() -> GeneralConfig {
-    let uid = unsafe { libc::getuid() };
-    let use_xdg = uid != 0;
-
     GeneralConfig {
         arch: default_arch(),
         plans_dir: default_plans_dir(),
         extra_plans_dirs: Vec::new(),
         parts_dir: default_parts_dir(),
         store_dir: default_store_dir(),
-        source_dir: if use_xdg {
-            get_xdg_cache().unwrap_or_else(default_source_dir)
-        } else {
-            default_source_dir()
-        },
-        // by default so `wright info --deps ... | sudo wright build ...` consult the
-        // same installation state. Per-user overrides can still point db_path
-        // elsewhere explicitly.
+        source_dir: default_source_dir(),
         db_path: default_db_path(),
-        logs_dir: if use_xdg {
-            get_xdg_state().unwrap_or_else(default_logs_dir)
-        } else {
-            default_logs_dir()
-        },
+        logs_dir: default_logs_dir(),
         ledger_dir: default_ledger_dir(),
         executors_dir: default_executors_dir(),
     }
 }
 
-/// Resolve an XDG base directory per the XDG Base Directory Specification:
-/// empty or relative values in `env_var` are ignored and fall back to
-/// `$HOME/<home_fallback>`.
-fn xdg_base_dir(env_var: &str, home_fallback: &str) -> Option<PathBuf> {
-    if let Ok(val) = std::env::var(env_var) {
-        let path = PathBuf::from(&val);
-        if !val.is_empty() && path.is_absolute() {
-            return Some(path);
-        }
-    }
-    std::env::var("HOME")
-        .ok()
-        .map(PathBuf::from)
-        .filter(|h| !h.as_os_str().is_empty() && h.is_absolute())
-        .map(|h| h.join(home_fallback))
-}
-
-fn get_xdg_cache() -> Option<PathBuf> {
-    xdg_base_dir("XDG_CACHE_HOME", ".cache").map(|p| p.join("wright/sources"))
-}
-
-fn get_xdg_state() -> Option<PathBuf> {
-    xdg_base_dir("XDG_STATE_HOME", ".local/state").map(|p| p.join("wright"))
-}
-
 /// System-wide configuration directory.
 pub const SYSTEM_CONFIG_DIR: &str = "/etc/wright";
 
-/// Main configuration filename inside a configuration directory
-/// (`/etc/wright/config.toml`, `$XDG_CONFIG_HOME/wright/config.toml`).
+/// Main configuration filename inside [`SYSTEM_CONFIG_DIR`]
+/// (`/etc/wright/config.toml`).
 pub const CONFIG_FILENAME: &str = "config.toml";
-
-/// Project-local configuration filename in the current working directory.
-pub const PROJECT_CONFIG_FILENAME: &str = "wright.toml";
 
 /// Drop-in directory name for configuration fragments (`*.toml`).
 pub const CONF_D_DIRNAME: &str = "conf.d";
 
 /// Drop-in directory name for declarative plan repositories (`*.toml`).
 pub const REPOS_D_DIRNAME: &str = "repos.d";
-
-fn get_xdg_config_dir() -> Option<PathBuf> {
-    let uid = unsafe { libc::getuid() };
-    if uid == 0 {
-        return None;
-    }
-
-    xdg_base_dir("XDG_CONFIG_HOME", ".config").map(|p| p.join("wright"))
-}
 
 /// Check whether a config file path is present without swallowing broken
 /// symlinks or permission errors.
@@ -463,20 +410,21 @@ impl Default for NetworkConfig {
 }
 
 impl GlobalConfig {
-    /// Load configuration with layered merging.
+    /// Load configuration.
     ///
     /// When an explicit `path` is supplied (via `--config`), that single file
-    /// is loaded as-is with no default layers or drop-in directories (only
-    /// `WRIGHT_<SECTION>__<KEY>` environment overrides still apply).
+    /// is loaded on top of built-in defaults (skipping `/etc/wright/`), plus
+    /// `WRIGHT_<SECTION>__<KEY>` environment overrides.
     ///
-    /// Otherwise configs are merged in ascending priority order so that
-    /// higher-priority layers only need to specify the keys they want to
-    /// override — everything else is inherited from the layer below:
+    /// Otherwise Wright loads strictly from the system configuration directory
+    /// regardless of UID (no per-user XDG layer and no implicit `./wright.toml`
+    /// discovery):
     ///
-    ///   1. `/etc/wright/` (`config.toml`, `conf.d/*.toml`, `repos.d/*.toml`)
-    ///   2. `$XDG_CONFIG_HOME/wright/` (`config.toml`, `conf.d/*.toml`, `repos.d/*.toml`, non-root only)
-    ///   3. `./wright.toml` (project-local single file)
-    ///   4. `WRIGHT_<SECTION>__<KEY>` environment variables
+    ///   1. Built-in defaults
+    ///   2. `/etc/wright/config.toml`
+    ///   3. `/etc/wright/conf.d/*.toml` (lexicographical order)
+    ///   4. `/etc/wright/repos.d/*.toml` (lexicographical order; appended after inline `[[repos]]`)
+    ///   5. `WRIGHT_<SECTION>__<KEY>` environment variables
     pub fn load(path: Option<&Path>) -> Result<Self> {
         if let Some(p) = path {
             use figment::providers::Serialized;
@@ -486,31 +434,16 @@ impl GlobalConfig {
             return Self::finalize_figment(figment);
         }
 
-        let xdg_dir = get_xdg_config_dir();
-        Self::load_from_layers(
-            Path::new(SYSTEM_CONFIG_DIR),
-            xdg_dir.as_deref(),
-            Path::new(PROJECT_CONFIG_FILENAME),
-        )
+        Self::load_from_dir(Path::new(SYSTEM_CONFIG_DIR))
     }
 
-    /// Load configuration from explicit layer locations (used by [`Self::load`]
-    /// and hermetic tests).
-    fn load_from_layers(
-        system_dir: &Path,
-        user_dir: Option<&Path>,
-        project_file: &Path,
-    ) -> Result<Self> {
+    /// Load configuration from an explicit configuration directory (used by
+    /// [`Self::load`] and hermetic tests).
+    fn load_from_dir(system_dir: &Path) -> Result<Self> {
         use figment::providers::Serialized;
         let mut figment = Figment::from(Serialized::defaults(GlobalConfig::default()));
 
         figment = merge_config_dir(figment, system_dir)?;
-        if let Some(dir) = user_dir {
-            figment = merge_config_dir(figment, dir)?;
-        }
-        if config_file_present(project_file)? {
-            figment = figment.merge(Toml::file_exact(project_file));
-        }
         figment = figment.merge(env_overrides());
 
         Self::finalize_figment(figment)
@@ -880,7 +813,7 @@ mod tests {
         });
     }
 
-    /// Load `./wright.toml` inside a [`figment::Jail`]. Every test that
+    /// Load an explicit config file inside a [`figment::Jail`]. Every test that
     /// loads configuration runs jailed: `load` reads the process environment,
     /// and only jailed tests are serialized against env mutations.
     fn load_jailed() -> Result<GlobalConfig> {
@@ -1248,16 +1181,44 @@ path = "/tmp/r1"
     }
 
     #[test]
-    fn layers_merge_config_conf_d_repos_d_user_and_project() {
+    fn defaults_use_uniform_system_paths_regardless_of_uid() {
+        let cfg = GlobalConfig::default();
+        assert_eq!(cfg.general.plans_dir, PathBuf::from("/var/lib/wright/repo"));
+        assert_eq!(
+            cfg.general.parts_dir,
+            PathBuf::from("/var/lib/wright/parts")
+        );
+        assert_eq!(
+            cfg.general.store_dir,
+            PathBuf::from("/var/lib/wright/store")
+        );
+        assert_eq!(
+            cfg.general.source_dir,
+            PathBuf::from("/var/lib/wright/sources")
+        );
+        assert_eq!(
+            cfg.general.db_path,
+            PathBuf::from("/var/lib/wright/wright.db")
+        );
+        assert_eq!(cfg.general.logs_dir, PathBuf::from("/var/log/wright"));
+        assert_eq!(
+            cfg.general.ledger_dir,
+            PathBuf::from("/var/lib/wright/ledger")
+        );
+        assert_eq!(
+            cfg.general.executors_dir,
+            PathBuf::from("/etc/wright/executors")
+        );
+    }
+
+    #[test]
+    fn system_dir_merges_config_conf_d_repos_d_and_env() {
         figment::Jail::expect_with(|jail| {
             let root = jail.directory().to_path_buf();
             let sys = root.join("etc-wright");
-            let user = root.join("user-wright");
-            let proj = root.join("wright.toml");
 
             std::fs::create_dir_all(sys.join("conf.d")).unwrap();
             std::fs::create_dir_all(sys.join("repos.d")).unwrap();
-            std::fs::create_dir_all(user.join("conf.d")).unwrap();
 
             // System config.toml
             std::fs::write(
@@ -1296,22 +1257,16 @@ path = "/tmp/r1"
             )
             .unwrap();
 
-            // User layer overrides network, inherits system repos
-            std::fs::write(user.join("config.toml"), "[network]\nretry_count = 5\n").unwrap();
-            std::fs::write(
-                user.join("conf.d/10-timeout.toml"),
-                "[network]\ndownload_timeout = 60\n",
-            )
-            .unwrap();
+            // Stray ./wright.toml in CWD must NOT be loaded implicitly
+            jail.create_file("wright.toml", "[network]\nretry_count = 99\n")?;
 
-            // Project layer overrides retry_count, inherits repos
-            std::fs::write(&proj, "[network]\nretry_count = 9\n").unwrap();
+            // Explicit environment override wins
+            jail.set_env("WRIGHT_NETWORK__RETRY_COUNT", "7");
 
-            let cfg = GlobalConfig::load_from_layers(&sys, Some(&user), &proj).unwrap();
+            let cfg = GlobalConfig::load_from_dir(&sys).unwrap();
             assert!(cfg.build.ccache);
             assert_eq!(cfg.build.max_cpus, Some(12));
-            assert_eq!(cfg.network.retry_count, 9);
-            assert_eq!(cfg.network.download_timeout, 60);
+            assert_eq!(cfg.network.retry_count, 7);
             assert_eq!(cfg.repos.len(), 2);
             assert_eq!(cfg.repos[0].name, "local");
             assert_eq!(cfg.repos[1].name, "official");
@@ -1321,35 +1276,27 @@ path = "/tmp/r1"
     }
 
     #[test]
-    fn user_repos_d_replaces_system_repos_and_inline_precedes_dropin() {
+    fn inline_repos_precede_repos_d_entries() {
         figment::Jail::expect_with(|jail| {
             let root = jail.directory().to_path_buf();
             let sys = root.join("etc-wright");
-            let user = root.join("user-wright");
-            let proj = root.join("wright.toml");
 
             std::fs::create_dir_all(sys.join("repos.d")).unwrap();
-            std::fs::create_dir_all(user.join("repos.d")).unwrap();
 
             std::fs::write(
-                sys.join("repos.d/50-sys.toml"),
-                "name = \"sys\"\npath = \"/tmp/r-sys\"\n",
+                sys.join("config.toml"),
+                "[[repos]]\nname = \"inline\"\npath = \"/tmp/r-inline\"\n",
             )
             .unwrap();
             std::fs::write(
-                user.join("config.toml"),
-                "[[repos]]\nname = \"u-inline\"\npath = \"/tmp/r-u-inline\"\n",
-            )
-            .unwrap();
-            std::fs::write(
-                user.join("repos.d/10-u-drop.toml"),
-                "name = \"u-drop\"\npath = \"/tmp/r-u-drop\"\n",
+                sys.join("repos.d/10-drop.toml"),
+                "name = \"drop\"\npath = \"/tmp/r-drop\"\n",
             )
             .unwrap();
 
-            let cfg = GlobalConfig::load_from_layers(&sys, Some(&user), &proj).unwrap();
+            let cfg = GlobalConfig::load_from_dir(&sys).unwrap();
             let names: Vec<&str> = cfg.repos.iter().map(|r| r.name.as_str()).collect();
-            assert_eq!(names, vec!["u-inline", "u-drop"]);
+            assert_eq!(names, vec!["inline", "drop"]);
             Ok(())
         });
     }
@@ -1359,7 +1306,6 @@ path = "/tmp/r1"
         figment::Jail::expect_with(|jail| {
             let root = jail.directory().to_path_buf();
             let sys = root.join("etc-wright");
-            let proj = root.join("wright.toml");
             std::fs::create_dir_all(sys.join("conf.d")).unwrap();
             std::fs::write(
                 sys.join("conf.d/10-bad.toml"),
@@ -1367,9 +1313,7 @@ path = "/tmp/r1"
             )
             .unwrap();
 
-            let err = GlobalConfig::load_from_layers(&sys, None, &proj)
-                .unwrap_err()
-                .to_string();
+            let err = GlobalConfig::load_from_dir(&sys).unwrap_err().to_string();
             assert!(err.contains("repos.d/"), "{err}");
             Ok(())
         });
@@ -1377,13 +1321,10 @@ path = "/tmp/r1"
         figment::Jail::expect_with(|jail| {
             let root = jail.directory().to_path_buf();
             let sys = root.join("etc-wright");
-            let proj = root.join("wright.toml");
             std::fs::create_dir_all(sys.join("repos.d")).unwrap();
             std::fs::write(sys.join("repos.d/10-bad.toml"), "[build]\nccache = true\n").unwrap();
 
-            let err = GlobalConfig::load_from_layers(&sys, None, &proj)
-                .unwrap_err()
-                .to_string();
+            let err = GlobalConfig::load_from_dir(&sys).unwrap_err().to_string();
             assert!(err.contains("invalid repository config"), "{err}");
             Ok(())
         });
@@ -1402,76 +1343,16 @@ path = "/tmp/r1"
         });
     }
 
-    #[test]
-    fn higher_layer_empty_repos_clears_inherited_and_project_replaces_repos() {
-        figment::Jail::expect_with(|jail| {
-            let root = jail.directory().to_path_buf();
-            let sys = root.join("etc-wright");
-            let user = root.join("user-wright");
-            let proj = root.join("wright.toml");
-
-            std::fs::create_dir_all(sys.join("repos.d")).unwrap();
-            std::fs::create_dir_all(&user).unwrap();
-
-            std::fs::write(
-                sys.join("repos.d/50-sys.toml"),
-                "name = \"sys\"\npath = \"/tmp/r-sys\"\n",
-            )
-            .unwrap();
-            std::fs::write(user.join("config.toml"), "repos = []\n").unwrap();
-
-            let cfg = GlobalConfig::load_from_layers(&sys, Some(&user), &proj).unwrap();
-            assert!(cfg.repos.is_empty());
-
-            // Project ./wright.toml replaces repos cleanly
-            std::fs::write(
-                &proj,
-                "[[repos]]\nname = \"proj\"\npath = \"/tmp/r-proj\"\n",
-            )
-            .unwrap();
-            let cfg = GlobalConfig::load_from_layers(&sys, Some(&user), &proj).unwrap();
-            assert_eq!(cfg.repos.len(), 1);
-            assert_eq!(cfg.repos[0].name, "proj");
-            Ok(())
-        });
-    }
-
     #[cfg(unix)]
     #[test]
     fn broken_symlink_config_fails_loudly() {
         figment::Jail::expect_with(|jail| {
             let root = jail.directory().to_path_buf();
             let sys = root.join("etc-wright");
-            let proj = root.join("wright.toml");
             std::fs::create_dir_all(&sys).unwrap();
             std::os::unix::fs::symlink(root.join("missing.toml"), sys.join("config.toml")).unwrap();
 
-            assert!(GlobalConfig::load_from_layers(&sys, None, &proj).is_err());
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn xdg_base_dir_ignores_empty_and_relative_values() {
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("HOME", "/home/alice");
-            jail.set_env("XDG_CONFIG_HOME", "");
-            assert_eq!(
-                super::xdg_base_dir("XDG_CONFIG_HOME", ".config"),
-                Some(PathBuf::from("/home/alice/.config"))
-            );
-
-            jail.set_env("XDG_CONFIG_HOME", "relative/path");
-            assert_eq!(
-                super::xdg_base_dir("XDG_CONFIG_HOME", ".config"),
-                Some(PathBuf::from("/home/alice/.config"))
-            );
-
-            jail.set_env("XDG_CONFIG_HOME", "/custom/config");
-            assert_eq!(
-                super::xdg_base_dir("XDG_CONFIG_HOME", ".config"),
-                Some(PathBuf::from("/custom/config"))
-            );
+            assert!(GlobalConfig::load_from_dir(&sys).is_err());
             Ok(())
         });
     }

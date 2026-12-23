@@ -33,9 +33,6 @@ impl DiagnosticError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum WrightError {
-    #[error("parse error: {0}")]
-    ParseError(String),
-
     #[error("I/O error: {0}")]
     IoError(#[from] std::io::Error),
 
@@ -50,21 +47,6 @@ pub enum WrightError {
 
     #[error("deploy error: {0}")]
     DeployError(String),
-
-    #[error("remove error: {0}")]
-    RemoveError(String),
-
-    #[error("part error: {0}")]
-    PartError(String),
-
-    #[error("config error: {0}")]
-    ConfigError(String),
-
-    #[error("lock error: {0}")]
-    LockError(String),
-
-    #[error("version error: {0}")]
-    VersionError(String),
 
     #[error("dependency error: {0}")]
     DependencyError(String),

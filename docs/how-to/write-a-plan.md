@@ -27,7 +27,7 @@ repo/
             └── 002-no-rpath.patch
 ```
 
-The directory name should match the `name` field in `plan.toml`. Local files referenced in `[[sources]]` URIs are relative to the plan directory and must not escape it.
+The directory name should match the `name` field in `plan.toml`. Local files referenced by `type = "local"` `[[sources]]` `path` entries are relative to the plan directory and must not escape it.
 
 If a plan needs a separate bootstrap/MVP override, place it in a sibling `mvp.toml`. The base file remains `plan.toml`; do not rename it to `main.toml` or `base.toml`.
 
@@ -90,7 +90,7 @@ runtime_deps = ["openssl", "zlib"]
 [[output]]
 name = "nginx-minimal"
 runtime_deps = ["openssl"]
-include = ["/usr/sbin/nginx", "/etc/nginx/nginx.conf"]
+include = ["/usr/bin/nginx", "/etc/nginx/nginx.conf"]
 
 [[output]]
 name = "nginx-modules"

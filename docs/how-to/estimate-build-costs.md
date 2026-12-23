@@ -22,9 +22,9 @@ jq -r 'select(.full and .success) | .duration_secs' \
 
 ## Break a build down by step
 
-The `stages` array lists each step that ran (`charge`, forge stages,
-`slice`) with its seconds. Steps skipped by the checkpoint are absent, so a
-cached rebuild records close to zero:
+The `stages` array lists each step that ran (`charge` and each forge stage)
+with its seconds. Steps skipped by the checkpoint are absent, so a cached
+rebuild records close to zero:
 
 ```bash
 tail -n 1 /var/lib/wright/ledger/curl/builds.jsonl | jq '.stages'

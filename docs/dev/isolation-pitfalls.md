@@ -283,7 +283,7 @@ tunnelling through the bind-mount.
 
 ### Fixes in place
 
-- The `bind` helper in `native.rs` unconditionally removes the destination
+- The `bind` helper in `crates/wright-sandbox/src/native/mounts.rs` unconditionally removes the destination
   if it is a symlink, then creates it fresh before mounting.
 - Each task uses a unique `task_id` in its scratch path, preventing
   accidental reuse of upper-layer dentries from previous tasks.

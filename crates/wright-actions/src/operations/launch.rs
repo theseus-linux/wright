@@ -568,19 +568,19 @@ fn sync_plan_repo(
     target_repo: &Path,
 ) -> Result<()> {
     use wright_plan::repo::{
-        FOLIOS_DIR, REPO_FILE, RepoConfig, RepoLayout, SHARDED_PLANS_DIR, shard_for,
+        FOLIOS_DIR, REPO_FILE, RepoDescriptor, RepoLayout, SHARDED_PLANS_DIR, shard_for,
     };
 
     let target_plans = target_repo.join(SHARDED_PLANS_DIR);
     std::fs::create_dir_all(&target_plans).map_err(forge_io)?;
 
-    let descriptor = RepoConfig {
+    let descriptor = RepoDescriptor {
         layout: RepoLayout::ShardedV1,
         ..index
             .roots()
             .first()
             .and_then(|root| root.repo.clone())
-            .unwrap_or_else(|| RepoConfig {
+            .unwrap_or_else(|| RepoDescriptor {
                 name: "local".to_string(),
                 layout: RepoLayout::ShardedV1,
                 tiers: Default::default(),
@@ -971,10 +971,10 @@ fn verify_boot_contract(root_dir: &Path, boot: Option<&BootManifest>) -> Result<
 /// Write the deployed system's `/etc/wright/config.toml`. Every path is
 /// target-local so a fresh boot into the target has a working config.
 fn write_target_config(root_dir: &Path, config: &GlobalConfig) -> Result<()> {
-    let path = root_dir.join("etc/wright/config.toml");
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(forge_io)?;
-    }
+    let config_dir = root_dir.join("etc/wright");
+    std::fs::create_dir_all(config_dir.join("conf.d")).map_err(forge_io)?;
+    std::fs::create_dir_all(config_dir.join("repos.d")).map_err(forge_io)?;
+    let path = config_dir.join("config.toml");
 
     let target_db = match config.general.db_path.strip_prefix(root_dir) {
         Ok(relative) => format!("/{}", relative.display()),
@@ -1483,7 +1483,7 @@ mod tests {
             "stale folio pruned"
         );
 
-        let mirrored = wright_plan::RepoConfig::load(&target).unwrap().unwrap();
+        let mirrored = wright_plan::RepoDescriptor::load(&target).unwrap().unwrap();
         assert_eq!(mirrored.name, "official");
         assert_eq!(mirrored.layout, wright_plan::RepoLayout::ShardedV1);
         assert_eq!(mirrored.tiers["core"], ["core"]);

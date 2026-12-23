@@ -1,7 +1,7 @@
 # Plan Build
 
 This document follows a single **Delivery** — the complete journey of a plan
-through resolve, build, seal, and deploy.
+through resolve, fetch, build, seal, and deploy.
 
 ## Complete Flow
 

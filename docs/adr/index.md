@@ -16,10 +16,10 @@
 | [ADR-0012](0012-overlayfs-per-task-upper.md) | OverlayFS with per-task writable upper layers | Superseded by ADR-0013 |
 | [ADR-0013](0013-multi-lowerdir-isolation.md) | Multi-lowerdir OverlayFS isolation | Accepted |
 | [ADR-0014](0014-launch-and-pack-format.md) | `wright launch` and the pack format | Superseded by ADR-0015 |
-| [ADR-0015](0015-folio-manifest-replaces-pack.md) | Folio manifest replaces pack format | Accepted (format details superseded by ADR-0031) |
+| [ADR-0015](0015-folio-manifest-replaces-pack.md) | Folio manifest replaces pack format | Accepted (format details superseded by ADR-0031; location amended by ADR-0067) |
 | [ADR-0016](0016-advisory-runtime-dependencies.md) | Runtime dependencies are advisory, not enforced | Accepted |
 | [ADR-0017](0017-plan-source-single-dep-truth.md) | Plan source as single dep truth + ELF lint | Accepted |
-| [ADR-0018](0018-unified-cli-porcelain-plumbing.md) | Unified CLI with porcelain–plumbing separation and convergent file layout | Accepted (file layout superseded by ADR-0020) |
+| [ADR-0018](0018-unified-cli-porcelain-plumbing.md) | Unified CLI with porcelain–plumbing separation and convergent file layout | Accepted (file layout superseded by ADR-0020; surface consolidated by ADR-0069, ADR-0070) |
 | [ADR-0019](0019-cas-delivery-recovery.md) | Two-layer CAS + WAL recovery for delivery | Accepted |
 | [ADR-0020](0020-merge-cli-and-commands-directories.md) | Merge `src/cli/` and `src/commands/` into a single directory | Accepted |
 | [ADR-0021](0021-cargo-style-span-driven-output.md) | Cargo-style span-driven CLI output (+ companion correctness fixes) | Accepted (superseded in presentation by ADR-0068) |
@@ -61,7 +61,7 @@
 | [ADR-0057](0057-transactional-cold-purge-and-trust-boundary.md) | Transactional cold purge: cache trust boundary, atomic cleanup, exact accounting | Accepted |
 | [ADR-0058](0058-fine-grained-consumer-abi-intersection-and-gnu-symbol-versioning.md) | Fine-grained consumer ABI intersection and GNU symbol versioning | Accepted |
 | [ADR-0059](0059-width-safe-single-line-terminal-output.md) | Width-safe single-line terminal output and diagnostic panels | Superseded by ADR-0061 |
-| [ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md) | Typed diagnostics and a single fatal-error boundary | Accepted (visual gutter layout refined by ADR-0061) |
+| [ADR-0060](0060-typed-diagnostics-and-single-fatal-error-boundary.md) | Typed diagnostics and a single fatal-error boundary | Accepted (visual layout refined by ADR-0068) |
 | [ADR-0061](0061-three-phase-pipeline-viewport-and-gutterless-diagnostics.md) | Three-phase pipeline viewport, causal resolution table, and gutterless diagnostics | Superseded by ADR-0068 |
 | [ADR-0062](0062-install-route-column-in-resolution-table.md) | Install-route column in the resolution table | Superseded by ADR-0068 |
 | [ADR-0063](0063-bare-name-containment-resolution.md) | Bare names that name a plan's own output resolve to the plan | Accepted |
@@ -70,9 +70,10 @@
 | [ADR-0066](0066-scalable-plan-repository-architecture.md) | Scalable plan repository architecture (flat identity, sharded layout, and tier policy) | Accepted |
 | [ADR-0067](0067-folios-live-in-plan-repositories.md) | Folios live in plan repositories | Accepted |
 | [ADR-0068](0068-compact-ledger-and-live-deck-cli.md) | Compact dual-axis CLI: flat preview, append-only ledger, and live deck | Accepted |
-| [ADR-0069](0069-atomic-orthogonal-cli-surface.md) | Atomic orthogonal 12-command CLI surface and strict privilege separation | Accepted |
+| [ADR-0069](0069-atomic-orthogonal-cli-surface.md) | Atomic orthogonal 12-command CLI surface and strict privilege separation | Accepted (extended to 13 commands by ADR-0070; ISO removed from `image` by ADR-0071) |
 | [ADR-0070](0070-declarative-plan-repositories-and-sync.md) | Declarative plan repositories (`[[repos]]`) and pure-Rust `wright sync` | Accepted |
 | [ADR-0071](0071-decouple-iso-media-assembly-from-wright-image.md) | Decouple ISO media assembly from `wright image` | Accepted |
 | [ADR-0072](0072-flat-delivery-pipeline-and-seal-owned-slicing.md) | Flat delivery pipeline and seal-owned output slicing | Accepted |
-| [ADR-0073](0073-configuration-layout-and-drop-in-directories.md) | Configuration directory layout (`config.toml`, `conf.d/`, and `repos.d/`) | Accepted |
+| [ADR-0073](0073-configuration-layout-and-drop-in-directories.md) | Configuration directory layout (`config.toml`, `conf.d/`, and `repos.d/`) | Accepted (XDG and `./wright.toml` layers removed by ADR-0075) |
 | [ADR-0074](0074-http-downloads-via-netune.md) | HTTP source downloads via `netune` (async streaming, proxy/NO_PROXY, connection reuse) | Accepted |
+| [ADR-0075](0075-single-system-configuration-root.md) | Single system configuration root (`/etc/wright/`) and UID-independent defaults | Accepted |

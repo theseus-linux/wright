@@ -34,7 +34,7 @@ use crate::util::progress::{
 };
 use crate::util::timing::WorkflowTiming;
 use wright_model::pipeline::{
-    CausalOrigin, DepKind, ExecutionRange, PipelineNode, PlanOutcome, ResolutionGroup,
+    CausalOrigin, DepKind, ExecutionRange, PipelineNode, ResolutionGroup, format_plan_triple,
 };
 
 /// Extract the pre-update ABI of an installed plan from its currently deployed files.
@@ -317,7 +317,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
     if build_set.is_empty() {
         if !quiet {
-            crate::cli_output!(
+            crate::cli_action!(
+                if dry_run { "dry-run" } else { "done" },
                 "{} already installed and up to date (use --force to reinstall)",
                 targets.join(", ")
             );
@@ -873,14 +874,9 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         let mut completed = Vec::new();
         // Settle the batch in completion order so a failure is reported the
         // moment it happens rather than when its predecessors finish.
-        // `pending` counts tasks that have not been joined yet; `join_set`
-        // itself can still contain completed-but-unjoined tasks, which must
-        // not suppress the immediate notice.
-        let mut pending = join_set.len();
         let mut failures: Vec<TaskFailure> = Vec::new();
         let mut cancelled = false;
         while let Some(joined) = join_set.join_next().await {
-            pending = pending.saturating_sub(1);
             match joined {
                 Ok((task, Ok(()))) => {
                     let base = BuildExecutionPlan::task_base_name(&task);
@@ -895,21 +891,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         continue;
                     }
                     let base = BuildExecutionPlan::task_base_name(&task);
-                    let drilldown =
-                        crate::util::diagnostic::extract_stage_failure_drilldown(&error);
-                    let failed_node = if drilldown.log_path.is_some()
-                        || matches!(
-                            error,
-                            WrightError::ForgeError(_)
-                                | WrightError::ScriptError(_)
-                                | WrightError::IsolationError(_)
-                        ) {
-                        PipelineNode::Build
-                    } else {
-                        PipelineNode::Fetch
-                    };
-                    deck_fail_plan(base, failed_node, drilldown);
-                    let _ = pending;
+                    deck_fail_plan(base, &error);
                     failures.push(TaskFailure::failed(task, error));
                 }
                 Err(join_error) => {
@@ -922,9 +904,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         .unwrap_or_else(|| "<unknown>".to_string());
                     let base = BuildExecutionPlan::task_base_name(&task);
                     let err_obj = WrightError::ForgeError(join_error.to_string());
-                    let drilldown =
-                        crate::util::diagnostic::extract_stage_failure_drilldown(&err_obj);
-                    deck_fail_plan(base, PipelineNode::Build, drilldown);
+                    deck_fail_plan(base, &err_obj);
                     failures.push(TaskFailure::panicked(task, err_obj));
                 }
             }
@@ -980,28 +960,17 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             bases_in_batch.push(base);
         }
 
-        let seal_word = if bases_in_batch.len() == 1 {
-            "package"
-        } else {
-            "packages"
-        };
-        let seal_target = if total_batches == 1 {
-            format!("{} {}", bases_in_batch.len(), seal_word)
-        } else {
-            format!(
-                "batch {}/{} ({} {})",
-                batch_idx + 1,
-                total_batches,
-                bases_in_batch.len(),
-                seal_word,
-            )
-        };
-        let _seal_span = crate::cli_span!("Sealing", "{}", seal_target);
-
         bail_if_cancelled!();
         for base in &bases_in_batch {
             bail_if_cancelled!();
-            seal_and_cache(base).await?;
+            if let Err(error) = seal_and_cache(base).await {
+                abort_all_prefetch!();
+                let _ = wright_registry::delivery::rollback_delivery(&db, tx_id).await;
+                let _ = wright_registry::delivery::cleanup_delivery(&db, tx_id).await;
+                deck_fail_plan(base, &error);
+                deck_guard.finish_failed(timing.elapsed());
+                return Err(error);
+            }
         }
 
         seal_step.success();
@@ -1316,24 +1285,6 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 wright_registry::delivery::delivery_ready(&db, tx_id).await?;
                 wright_registry::delivery::begin_applying(&db, tx_id).await?;
 
-                let part_word = if archive_paths.len() == 1 {
-                    "part"
-                } else {
-                    "parts"
-                };
-                let deploy_target = if total_batches == 1 {
-                    format!("{} {}", archive_paths.len(), part_word)
-                } else {
-                    format!(
-                        "batch {}/{} ({} {})",
-                        batch_idx + 1,
-                        total_batches,
-                        archive_paths.len(),
-                        part_word,
-                    )
-                };
-                let _deploy_span = crate::cli_span!("Deploying", "{}", deploy_target);
-
                 let result = crate::transaction::deploy_parts_with_explicit_targets(
                     &db,
                     &archive_paths,
@@ -1350,14 +1301,9 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 .await;
 
                 match result {
-                    Ok(()) => {
-                        for base in &bases_in_batch {
-                            deck_finish_plan(base, PlanOutcome::Built);
-                        }
-                        for base in &cas_hit_bases {
-                            if !bases_in_batch.contains(base) {
-                                deck_finish_plan(base, PlanOutcome::Deployed);
-                            }
+                    Ok(results) => {
+                        for (base, result) in results {
+                            deck_finish_plan(&base, result.outcome, &result.version);
                         }
                     }
                     Err(e) => {
@@ -1366,15 +1312,6 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         let _ = wright_registry::delivery::cleanup_delivery(&db, tx_id).await;
                         return Err(WrightError::context("deploy batch", e));
                     }
-                }
-            }
-        }
-        // Any bootstrap-only task in this batch finishes as Built.
-        for task in &active_tasks {
-            if task.ends_with(":bootstrap") {
-                let base = BuildExecutionPlan::task_base_name(task);
-                if !bases_in_batch.iter().any(|b| b == base) && !cas_hit_bases.contains(base) {
-                    deck_finish_plan(task, PlanOutcome::Built);
                 }
             }
         }
@@ -1483,17 +1420,21 @@ async fn build_resolution_rows(
         let new_version = manifest_opt
             .as_ref()
             .map(|manifest| {
-                format!(
-                    "{}-{}",
+                format_plan_triple(
+                    manifest.metadata.epoch.into(),
                     manifest.metadata.version.as_deref().unwrap_or("-"),
-                    manifest.metadata.release
+                    manifest.metadata.release.into(),
                 )
             })
             .unwrap_or_else(|| "-".to_string());
 
         let old_version = match &old_db {
             Some(db) => match db.get_plan(&base).await {
-                Ok(Some(record)) => Some(format!("{}-{}", record.version, record.release)),
+                Ok(Some(record)) => Some(format_plan_triple(
+                    record.epoch,
+                    &record.version,
+                    record.release,
+                )),
                 _ => None,
             },
             None => None,
@@ -1598,14 +1539,6 @@ pub(crate) fn manifest_part_names(manifest: &PlanManifest) -> Vec<String> {
     match manifest.outputs {
         Some(OutputConfig::Multi(ref parts)) => parts.iter().map(|(n, _)| n.clone()).collect(),
         _ => vec![manifest.metadata.name.clone()],
-    }
-}
-
-fn format_plan_triple(epoch: i64, version: &str, release: i64) -> String {
-    if epoch > 0 {
-        format!("{epoch}:{version}-{release}")
-    } else {
-        format!("{version}-{release}")
     }
 }
 

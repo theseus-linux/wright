@@ -14,10 +14,6 @@ pub use wright_sandbox as sandbox;
 
 pub mod delivery {
     pub use wright_registry::delivery::*;
-
-    pub mod store {
-        pub use wright_cache::*;
-    }
 }
 
 /// Compatibility facade for part formats and sealing helpers.
@@ -42,10 +38,6 @@ pub mod util {
         checksum, compact_path, diagnostic, display, download, logging, output, panel, progress,
         sanitize_filename, stdin, term, timing,
     };
-
-    pub mod compress {
-        pub use wright_part::compression::*;
-    }
 
     pub mod lock {
         pub use wright_lock::*;

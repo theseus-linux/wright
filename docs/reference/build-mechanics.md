@@ -11,7 +11,7 @@ when work is skipped or repeated.
 
 | Location | Purpose | Typical contents | Lifecycle |
 |----------|---------|------------------|-----------|
-| `forge_dir` (default `/var/tmp/wright/workshop`) | Live working directory for a build | `source/`, `base/`, `target/`, `layers/`, `staging/`, `outputs/`, `logs/` | Scratch/workspace; may be deleted and recreated freely |
+| `forge_dir` (default `/var/tmp/wright/workshop`) | Live working directory for a build | `source/`, `base/`, `target/`, `layers/`, `staging/`, `logs/` (plus `outputs/` when sealing) | Scratch/workspace; may be deleted and recreated freely |
 | `source_dir` (default `/var/lib/wright/sources`) | Reusable source input cache | Downloaded tarballs, zip files, git source snapshots | Persistent cache across builds |
 
 ### How the two layers relate
@@ -201,10 +201,10 @@ they are the local inventory, not a cache.
 
 ## FHS Validation
 
-After the final staging and output slicing completes, Wright validates every
-file and symlink in `$STAGING_DIR` against the distribution's FHS whitelist before
+During the `seal` step (after output slicing completes, ADR-0072), Wright validates every
+file and symlink in the sliced output against the distribution's FHS whitelist before
 creating the part. This catches silent packaging mistakes
-— such as forgetting `--prefix=/usr` — at build time with a clear error:
+— such as forgetting `--prefix=/usr` — at seal time with a clear error:
 
 ```
 validation error: part 'foo': file '/bin/foo' violates FHS — install to /usr/bin

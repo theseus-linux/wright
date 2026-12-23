@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -18,21 +17,11 @@ pub enum ResolveError {
     #[error("Registry error: {0}")]
     Registry(#[from] wright_registry::StateError),
 
-    #[error("I/O error at {path}: {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
     #[error("Resolution error: {0}")]
     Message(String),
 
     #[error("Validation error: {0}")]
     ValidationError(String),
-
-    #[error("Build/Forge error: {0}")]
-    ForgeError(String),
 
     #[error("{msg}: {source}")]
     Context {

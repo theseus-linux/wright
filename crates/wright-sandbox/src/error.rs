@@ -5,7 +5,7 @@ use wright_model::isolation::IsolationLevel;
 
 /// Errors produced by the process-isolation boundary.
 ///
-/// Keeping this error independent from [`crate::error::WrightError`] prevents
+/// Keeping this error independent from `WrightError` prevents
 /// the low-level Linux runner from depending on foundry or operation errors.
 #[derive(Debug, thiserror::Error)]
 pub enum IsolationError {

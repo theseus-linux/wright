@@ -189,7 +189,7 @@ pub struct PlanManifest {
     /// Link dependencies — ABI-sensitive libraries that trigger reverse rebuilds.
     pub link_deps: Vec<String>,
     /// Runtime dependencies — libraries/tools required after installation.
-    /// Aggregated from all [[output]] entries at parse time.
+    /// Aggregated from all `[[output]]` entries at parse time.
     pub runtime_deps: Vec<String>,
     pub relations: Relations,
     pub sources: Sources,

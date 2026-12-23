@@ -4,12 +4,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use wright_model::pipeline::{
-    CausalOrigin, ExecutionRange, RangeKind, ResolutionGroup, format_version_transition,
+    CausalOrigin, ExecutionRange, PlanOutcome, RangeKind, ResolutionGroup,
+    format_version_transition,
 };
 
 use crate::util::logging::{
-    ANSI_BOLD, ANSI_BOLD_GREEN, ANSI_BOLD_RED, ANSI_DIM, ANSI_DIM_CYAN, ANSI_DIM_GREEN,
-    color_enabled, format_record_with, style, style_padded,
+    ANSI_BOLD, ANSI_BOLD_RED, ANSI_DIM, ANSI_DIM_CYAN, ANSI_DIM_GREEN, color_enabled,
+    format_record_with, style, style_padded,
 };
 use crate::util::term;
 
@@ -55,7 +56,7 @@ impl ResolutionRow {
 ///
 /// Rows are ordered Targets -> Dependencies -> Dependents without group headings.
 /// Explicit targets render bold; `plan` and `version` padding is soft-capped at
-/// [`MAX_ALIGN_COL`] cells.
+/// `MAX_ALIGN_COL` cells.
 pub fn format_resolution_report(rows: &[ResolutionRow]) -> Vec<String> {
     if rows.is_empty() {
         return Vec::new();
@@ -220,59 +221,37 @@ pub struct FailureIndexEntry {
 }
 
 /// Outcome counters for the closing 1-line `done` / `failed` summary (ADR-0068).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SummaryCounts {
-    pub built: usize,
-    pub deployed: usize,
-    pub inhibited: usize,
-    pub failed: usize,
-    pub blocked: usize,
-}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SummaryCounts(std::collections::BTreeMap<PlanOutcome, usize>);
 
 impl SummaryCounts {
+    pub fn add(&mut self, outcome: PlanOutcome, count: usize) {
+        if count > 0 {
+            *self.0.entry(outcome).or_default() += count;
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        self.0.contains_key(&PlanOutcome::Failed)
+    }
+
     pub fn format_plans_line(&self) -> String {
-        let mut parts = Vec::new();
-        if self.built > 0 {
-            parts.push(if color_enabled() {
-                style(&format!("{} built", self.built), ANSI_BOLD_GREEN)
-            } else {
-                format!("{} built", self.built)
-            });
+        if self.0.is_empty() {
+            return "no changes".into();
         }
-        if self.failed > 0 {
-            parts.push(if color_enabled() {
-                style(&format!("{} failed", self.failed), ANSI_BOLD_RED)
-            } else {
-                format!("{} failed", self.failed)
-            });
-        }
-        if self.deployed > 0 {
-            parts.push(format!("{} deployed", self.deployed));
-        }
-        if self.inhibited > 0 {
-            parts.push(if color_enabled() {
-                style(&format!("{} inhibited", self.inhibited), ANSI_DIM)
-            } else {
-                format!("{} inhibited", self.inhibited)
-            });
-        }
-        if self.blocked > 0 {
-            parts.push(if color_enabled() {
-                style(&format!("{} blocked", self.blocked), ANSI_DIM)
-            } else {
-                format!("{} blocked", self.blocked)
-            });
-        }
-        if parts.is_empty() {
-            "0 built".to_string()
-        } else {
-            parts.join(", ")
-        }
+        self.0
+            .iter()
+            .map(|(outcome, n)| format!("{n} {outcome}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
 /// Format elapsed duration for progress and closing summaries (`2m 49s` or `1.4s`).
 pub fn format_summary_elapsed(elapsed: Duration) -> String {
+    if elapsed.as_secs() == 0 {
+        return crate::util::timing::format_duration(elapsed);
+    }
     let total_secs = elapsed.as_secs();
     if total_secs >= 60 {
         let mins = total_secs / 60;
@@ -283,26 +262,29 @@ pub fn format_summary_elapsed(elapsed: Duration) -> String {
     }
 }
 
-/// Render the closing 1-line `done` / `failed` summary (plus optional 2-space
-/// failure index rows when siblings scrolled past a failure) (ADR-0068).
-pub fn format_execution_summary(
-    counts: SummaryCounts,
-    elapsed: Duration,
-    warn_count: usize,
-    failure_index: &[FailureIndexEntry],
-) -> Vec<String> {
-    let verb = if counts.failed > 0 { "failed" } else { "done" };
+pub(crate) fn summary_body(counts: &SummaryCounts, elapsed: Duration, warn_count: usize) -> String {
     let warn_suffix = match warn_count {
         0 => String::new(),
         1 => " (1 warning)".to_string(),
         n => format!(" ({n} warnings)"),
     };
-    let body = format!(
-        "{}{warn_suffix}  {}",
+    format!(
+        "{}{warn_suffix} in {}",
         counts.format_plans_line(),
         style(&format_summary_elapsed(elapsed), ANSI_DIM)
-    );
+    )
+}
 
+/// Render the closing 1-line `done` / `failed` summary (plus optional 2-space
+/// failure index rows when siblings scrolled past a failure) (ADR-0068).
+pub fn format_execution_summary(
+    counts: &SummaryCounts,
+    elapsed: Duration,
+    warn_count: usize,
+    failure_index: &[FailureIndexEntry],
+) -> Vec<String> {
+    let verb = if counts.failed() { "failed" } else { "done" };
+    let body = summary_body(counts, elapsed, warn_count);
     let mut lines = vec![format_record_with(verb, &body, color_enabled())];
 
     if !failure_index.is_empty() {
@@ -465,29 +447,24 @@ mod tests {
 
     #[test]
     fn execution_summary_formats_single_closing_line_and_optional_failure_index() {
-        let counts = SummaryCounts {
-            built: 4,
-            deployed: 2,
-            inhibited: 1,
-            failed: 0,
-            blocked: 0,
-        };
-        let lines = format_execution_summary(counts, Duration::from_secs(169), 0, &[]);
+        let mut counts = SummaryCounts::default();
+        counts.add(PlanOutcome::Installed, 1);
+        assert_eq!(counts.format_plans_line(), "1 installed");
+        counts.add(PlanOutcome::Upgraded, 2);
+        counts.add(PlanOutcome::Inhibited, 1);
+        let lines = format_execution_summary(&counts, Duration::from_secs(169), 0, &[]);
         let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
         assert_eq!(
             plain,
-            vec!["done        4 built, 2 deployed, 1 inhibited  2m 49s"]
+            vec!["done        1 installed, 2 upgraded, 1 inhibited in 2m 49s"]
         );
 
-        let fail_counts = SummaryCounts {
-            built: 2,
-            deployed: 1,
-            inhibited: 0,
-            failed: 1,
-            blocked: 3,
-        };
+        let mut fail_counts = SummaryCounts::default();
+        fail_counts.add(PlanOutcome::Built, 2);
+        fail_counts.add(PlanOutcome::Failed, 1);
+        fail_counts.add(PlanOutcome::Blocked, 3);
         let fail_lines = format_execution_summary(
-            fail_counts,
+            &fail_counts,
             Duration::from_secs(84),
             0,
             &[FailureIndexEntry {
@@ -499,7 +476,7 @@ mod tests {
         let fail_plain: Vec<String> = fail_lines.iter().map(|l| term::strip_ansi(l)).collect();
         assert_eq!(
             fail_plain[0],
-            "failed      2 built, 1 failed, 1 deployed, 3 blocked  1m 24s"
+            "failed      2 built, 1 failed, 3 blocked in 1m 24s"
         );
         assert_eq!(
             fail_plain[1],

@@ -6,17 +6,11 @@ pub enum StateError {
     #[error("database error: {0}")]
     DatabaseError(String),
 
-    #[error("cache error: {0}")]
-    ForgeError(String),
-
     #[error("deploy error: {0}")]
     DeployError(String),
 
     #[error("access denied: {0}. (hint: try running with sudo)")]
     AccessDenied(String),
-
-    #[error("lock error: {0}")]
-    LockError(String),
 
     #[error("part not found: {0}")]
     PartNotFound(String),

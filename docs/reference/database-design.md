@@ -54,6 +54,7 @@ Commands that mutate shared state take process locks in one fixed order
 | 1 | `cmd-wright.lock` | `install`, `upgrade`, `clean` (not `-n`), `launch` (not `-n`), `db repair` (not `-n`), `db restore`, `db provide`, `remove` |
 | 2 | `cmd-build.lock` | `build`; also held by any command that purges caches or deletes forge workspaces |
 | 3 | `db-<file>.lock` | `InstalledDb::open` |
+| — | `sync-<path-hash>.lock` | `sync` (not `-n`); per-repository advisory lock, independent of the database lock (ADR-0070, ADR-0075) |
 
 Locks live under `<db parent>/locks/`. Read-class commands take none. The
 startup crash recovery in dispatch acquires and releases the database lock

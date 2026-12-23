@@ -13,7 +13,7 @@ use crate::error::Result;
                   mutated. Never opens wright.db or modifies the live rootfs."
 )]
 pub struct SyncArgs {
-    /// Repository names to synchronize (all configured [[repos]] if omitted)
+    /// Repository names to synchronize (all configured `[[repos]]` if omitted)
     #[arg(value_name = "REPO")]
     pub repos: Vec<String>,
 

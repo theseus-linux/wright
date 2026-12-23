@@ -41,8 +41,8 @@ pub struct BuildRecord {
     pub full: bool,
     /// Wall-clock seconds for the whole attempt.
     pub duration_secs: f64,
-    /// Per-step seconds in execution order (`charge`, each forge stage that
-    /// ran, `slice`). Cached/skipped stages are absent.
+    /// Per-step seconds in execution order (`charge` and each forge stage that
+    /// ran). Cached/skipped stages are absent.
     pub stages: Vec<StageTiming>,
     /// Total size of the plan's cached source archives (download cost).
     pub source_bytes: Option<u64>,

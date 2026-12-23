@@ -257,6 +257,8 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
     };
     let ledger_dir = crate::ledger::dir(_config, Some(db_path));
 
+    let started = std::time::Instant::now();
+    let warnings = crate::util::logging::cli_warn_count();
     let result = if path {
         crate::transaction::deploy_parts(
             &db,
@@ -287,13 +289,29 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
         .await
     };
 
-    if let Err(e) = result {
-        let _ = wright_registry::delivery::rollback_delivery(&db, tx_id).await;
-        return Err(WrightError::context("merge", e));
-    }
+    let results = match result {
+        Ok(results) => results,
+        Err(e) => {
+            let _ = wright_registry::delivery::rollback_delivery(&db, tx_id).await;
+            return Err(WrightError::context("deploy archives", e));
+        }
+    };
 
     wright_registry::delivery::complete_delivery(&db, tx_id).await?;
     let _ = wright_registry::delivery::cleanup_delivery(&db, tx_id).await;
+    let mut counts = crate::util::panel::SummaryCounts::default();
+    for (plan, result) in results {
+        counts.add(result.outcome, 1);
+        let duration = crate::util::panel::format_summary_elapsed(result.elapsed);
+        crate::cli_action!(
+            result.outcome.label(),
+            "{}  {}  {}",
+            plan,
+            result.version,
+            crate::util::logging::style(&duration, crate::util::logging::ANSI_DIM)
+        );
+    }
+    crate::util::progress::print_summary(&counts, started.elapsed(), warnings);
 
     Ok(())
 }

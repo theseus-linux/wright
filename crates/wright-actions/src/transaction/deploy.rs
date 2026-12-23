@@ -7,6 +7,7 @@ use crate::error::{Result, WrightError};
 use crate::transaction::context::TransactionContext;
 use crate::transaction::fs::{collect_config_paths, collect_file_entries, copy_entries_to_root};
 use crate::transaction::hooks::{log_running_hook, read_hooks, run_deploy_script};
+use wright_model::pipeline::{PlanOutcome, format_plan_triple, format_version_transition};
 use wright_model::version::{self, Version};
 use wright_part::archive;
 use wright_part::archive::PartInfo;
@@ -37,6 +38,20 @@ impl PlanRevision {
         }
     }
 
+    fn display_version(&self) -> String {
+        format_plan_triple(self.epoch.into(), &self.version, self.release.into())
+    }
+
+    fn newer_than(&self, old: &Self) -> bool {
+        if self.epoch != old.epoch {
+            return self.epoch > old.epoch;
+        }
+        match (Version::parse(&self.version), Version::parse(&old.version)) {
+            (Ok(new), Ok(prev)) => (new, self.release) > (prev, old.release),
+            _ => self.version == old.version && self.release > old.release,
+        }
+    }
+
     fn label(&self) -> String {
         if self.version.is_empty() {
             format!("{}-{} epoch {}", self.release, self.arch, self.epoch)
@@ -47,6 +62,20 @@ impl PlanRevision {
             )
         }
     }
+}
+
+/// One result per owning plan, including split-output archives.
+#[derive(Debug)]
+pub struct Deployment {
+    pub outcome: PlanOutcome,
+    pub version: String,
+    pub elapsed: std::time::Duration,
+}
+
+#[derive(Default)]
+struct Batch {
+    retire: Vec<String>,
+    plans: BTreeMap<String, Deployment>,
 }
 
 struct InstallCandidate {
@@ -66,7 +95,7 @@ pub async fn deploy_parts(
     run_hooks: bool,
     session: SessionContext,
     ledger_dir: &Path,
-) -> Result<()> {
+) -> Result<BTreeMap<String, Deployment>> {
     let explicit_targets: HashSet<String> = parts
         .iter()
         .map(|path| part_store.read_part(path).map_err(Into::into))
@@ -102,11 +131,11 @@ pub async fn deploy_parts_with_explicit_targets(
     run_hooks: bool,
     session: SessionContext,
     ledger_dir: &Path,
-) -> Result<()> {
+) -> Result<BTreeMap<String, Deployment>> {
     let candidates = read_install_candidates(parts)?;
-    let to_retire = validate_plan_output_batches(db, &candidates, force).await?;
+    let mut batch = validate_plan_output_batches(db, &candidates, force).await?;
 
-    for retired_name in &to_retire {
+    for retired_name in &batch.retire {
         if db.get_part(retired_name).await?.is_some() {
             info!(
                 event = "deploy.retiring_stale_output",
@@ -145,7 +174,16 @@ pub async fn deploy_parts_with_explicit_targets(
 
     let mut archive_hashes: HashMap<String, String> = HashMap::new();
 
+    let owners: HashMap<_, _> = candidates
+        .iter()
+        .map(|c| (&c.partinfo.name, &c.partinfo))
+        .collect();
+    let mut changed = HashSet::new();
     for name in sorted_names {
+        let started = std::time::Instant::now();
+        let partinfo = owners[&name];
+        let plan = &partinfo.plan.name;
+        let result = batch.plans.get_mut(plan).expect("validated plan");
         let explicit_target = explicit_targets.contains(&name);
 
         if let Some(installed) = db.get_part(&name).await? {
@@ -178,20 +216,12 @@ pub async fn deploy_parts_with_explicit_targets(
                     );
                 }
                 let part = resolved_map.get(&name).expect("resolved part exists");
-                let partinfo = &candidates
-                    .iter()
-                    .find(|candidate| candidate.partinfo.name == name)
-                    .expect("install candidate exists")
-                    .partinfo;
                 guard_plan_reparent(db, partinfo, force).await?;
-                info!(
-                    verb = "Upgrading",
+                debug!(
                     event = "deploy.upgrading",
                     plan_name = %name,
                     version = %part.version,
-                    "{} to {}",
-                    name,
-                    part.version,
+                    "Upgrading"
                 );
                 upgrade_part(
                     db,
@@ -203,7 +233,9 @@ pub async fn deploy_parts_with_explicit_targets(
                     ledger_dir,
                 )
                 .await?;
+                changed.insert(plan);
             }
+            result.elapsed += started.elapsed();
             continue;
         }
 
@@ -240,9 +272,16 @@ pub async fn deploy_parts_with_explicit_targets(
             ledger_dir,
         )
         .await?;
+        changed.insert(plan);
+        result.elapsed += started.elapsed();
     }
 
-    Ok(())
+    for (name, result) in &mut batch.plans {
+        if !changed.contains(name) {
+            result.outcome = PlanOutcome::Unchanged;
+        }
+    }
+    Ok(batch.plans)
 }
 
 fn read_install_candidates(parts: &[PathBuf]) -> Result<Vec<InstallCandidate>> {
@@ -262,7 +301,7 @@ async fn validate_plan_output_batches(
     db: &InstalledDb,
     candidates: &[InstallCandidate],
     force: bool,
-) -> Result<Vec<String>> {
+) -> Result<Batch> {
     let mut by_plan: BTreeMap<&str, Vec<&InstallCandidate>> = BTreeMap::new();
     for candidate in candidates {
         by_plan
@@ -272,6 +311,7 @@ async fn validate_plan_output_batches(
     }
 
     let mut to_retire = Vec::new();
+    let mut plans = BTreeMap::new();
 
     // Collect all parts declared in `replaces` across all candidates in the batch
     let batch_replaces: HashSet<String> = candidates
@@ -303,6 +343,8 @@ async fn validate_plan_output_batches(
             }
         }
 
+        let mut outcome = PlanOutcome::Installed;
+        let mut old_version = None;
         if let Some(installed_plan) = db.get_plan(plan_name).await? {
             let installed_outputs = db.get_parts_by_plan(plan_name).await?;
             let installed_revision = PlanRevision {
@@ -312,6 +354,12 @@ async fn validate_plan_output_batches(
                 arch: installed_plan.arch,
             };
 
+            old_version = Some(installed_revision.display_version());
+            outcome = if expected_revision.newer_than(&installed_revision) {
+                PlanOutcome::Upgraded
+            } else {
+                PlanOutcome::Replaced
+            };
             if installed_revision != expected_revision {
                 let stale_outputs: Vec<_> = installed_outputs
                     .iter()
@@ -380,9 +428,23 @@ async fn validate_plan_output_batches(
                 }
             }
         }
+        plans.insert(
+            plan_name.to_owned(),
+            Deployment {
+                outcome,
+                version: format_version_transition(
+                    old_version.as_deref(),
+                    &expected_revision.display_version(),
+                ),
+                elapsed: std::time::Duration::ZERO,
+            },
+        );
     }
 
-    Ok(to_retire)
+    Ok(Batch {
+        retire: to_retire,
+        plans,
+    })
 }
 
 async fn warn_about_runtime_dependencies(

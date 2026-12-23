@@ -11,12 +11,21 @@ pub async fn execute_lint(targets: Vec<String>, config: &GlobalConfig) -> Result
     } else {
         crate::cli_action!("lint", "{} plan(s)", targets.len());
     }
-    let linted = resolve::lint_dependency_graph_for_targets(config, &targets)
+    let report = resolve::lint_dependency_graph_for_targets(config, &targets)
         .map_err(|e| crate::error::WrightError::ValidationError(format!("lint failed: {}", e)))?;
+    for line in &report.lines {
+        crate::outln!("{line}");
+    }
+    if report.error_count > 0 {
+        return Err(crate::error::WrightError::ValidationError(format!(
+            "lint failed: lint found {} error(s)",
+            report.error_count
+        )));
+    }
     crate::cli_action!(
         "done",
         "{} plans clean  {}",
-        linted,
+        report.linted,
         crate::util::timing::format_duration(t0.elapsed()),
     );
     Ok(())

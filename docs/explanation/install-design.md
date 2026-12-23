@@ -125,7 +125,7 @@ That distinction is preserved even when one plan produces multiple output parts.
 `install` computes a build set with:
 
 - `deps = all`
-- `match = outdated`
+- `match = missing` (already-installed targets are skipped or rejected if outdated unless `--force` is passed; see [ADR-0065](../adr/0065-strict-install-upgrade-boundary-and-rdeps-opt-out.md))
 - `DependentsMode::None`
 - `include_targets = true`
 
@@ -158,8 +158,8 @@ resolution preview ([ADR-0068](../adr/0068-compact-ledger-and-live-deck-cli.md))
 
 - plan name
 - version-release
-- execution range (`fetch..deploy`, `build..deploy`, `deploy`, etc.)
-- causal origin (`explicit`, `dep of <plan>`, etc.)
+- execution range (`fetch..deploy`, `compile..deploy`, `seal..deploy`, `deploy`, etc.)
+- causal origin (blank or `plan changed` for explicit targets, `<domain> dep of <parent>` for forward dependencies, etc.)
 
 Dry-run is therefore a plan inspection tool, not only a yes/no preview.
 
@@ -235,7 +235,7 @@ explicitly.
 
 Use this rule of thumb:
 
-- use `wright build` when you want staging and output directories (add `--seal` for archives)
+- use `wright build` when you want staging directories (`staging/`); add `--seal` when you also want sliced `outputs/` and `.wright.tar.zst` archives ([ADR-0072](../adr/0072-flat-delivery-pipeline-and-seal-owned-slicing.md))
 - use `wright install --no-build` or `wright install <archive.wright.tar.zst>` when you already have archives and want to deploy them without building
 - use `wright install` when you want to install new plans and their missing
   dependencies; use `wright upgrade` to update already-installed plans and

@@ -123,7 +123,6 @@ pub(crate) fn normalize_verb(verb: &str) -> String {
         "staging" => "staging".to_string(),
         "sealing" | "packaging" => "seal".to_string(),
         "deploying" | "installing" => "deploy".to_string(),
-        "installed" => "deployed".to_string(),
         "removing" => "remove".to_string(),
         "cleaning" => "clean".to_string(),
         "purging" => "purge".to_string(),
@@ -140,12 +139,13 @@ pub(crate) fn normalize_verb(verb: &str) -> String {
 /// Status-word colour category (ADR-0068).
 pub(crate) fn verb_style_code(verb: &str) -> &'static str {
     match verb.to_ascii_lowercase().as_str() {
-        "fetch" | "verify" | "extract" | "check" | "lint" | "remove" | "clean" | "purge"
-        | "submodules" | "updating" | "reindex" | "restore" | "snapshot" => ANSI_BOLD_CYAN,
+        "build" | "seal" | "deploy" | "fetch" | "verify" | "extract" | "check" | "lint"
+        | "remove" | "clean" | "purge" | "submodules" | "updating" | "reindex" | "restore"
+        | "snapshot" => ANSI_BOLD_CYAN,
         "failed" | "error" | "aborted" => ANSI_BOLD_RED,
         "warning" => ANSI_BOLD_YELLOW,
         "deployed" => ANSI_DIM_GREEN,
-        "inhibited" | "dry-run" | "progress" => ANSI_DIM,
+        "unchanged" | "inhibited" | "dry-run" | "progress" => ANSI_DIM,
         _ => ANSI_BOLD_GREEN,
     }
 }
@@ -394,6 +394,9 @@ where
         if let Some(line) = line
             && !line.trim().is_empty()
         {
+            if event.metadata().name() == "execution.summary" {
+                crate::util::progress::term_println("");
+            }
             crate::util::progress::term_println(&line);
         }
     }
@@ -549,10 +552,12 @@ impl Visit for SpanFieldExtractor {
 
 // ─── Subscriber Initialization ─────────────────────────────────────────────
 
-pub fn init_logging(
+fn build_file_appender(
     log_dir: &std::path::Path,
-    cli_filter: tracing_subscriber::EnvFilter,
-) -> tracing_appender::non_blocking::WorkerGuard {
+) -> std::result::Result<
+    tracing_appender::rolling::RollingFileAppender,
+    tracing_appender::rolling::InitError,
+> {
     let _ = std::fs::create_dir_all(log_dir);
     crate::util::fs::ensure_public_tree(log_dir, None).ok();
 
@@ -577,20 +582,38 @@ pub fn init_logging(
         }
     }
 
-    let file_appender = tracing_appender::rolling::daily(log_dir, "wright.log");
-    let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+    tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("wright.log")
+        .build(log_dir)
+}
 
-    let file_filter = tracing_subscriber::EnvFilter::try_from_env("WRIGHT_LOG")
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("debug"));
-
-    let file_layer = tracing_subscriber::fmt::layer()
-        .json()
-        .with_timer(tracing_subscriber::fmt::time::UtcTime::rfc_3339())
-        .with_current_span(true)
-        .with_span_list(false)
-        .with_writer(non_blocking)
-        .flatten_event(true)
-        .with_filter(file_filter);
+/// Initialize the global tracing subscriber (file + CLI + progress layers).
+///
+/// File logging is best-effort: if `log_dir` (e.g. `/var/log/wright`) is not
+/// writable by the invoking user (such as an unprivileged read-only query),
+/// the file layer is omitted cleanly instead of panicking.
+pub fn init_logging(
+    log_dir: &std::path::Path,
+    cli_filter: tracing_subscriber::EnvFilter,
+) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    let (file_layer, guard) = match build_file_appender(log_dir) {
+        Ok(file_appender) => {
+            let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+            let file_filter = tracing_subscriber::EnvFilter::try_from_env("WRIGHT_LOG")
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("debug"));
+            let layer = tracing_subscriber::fmt::layer()
+                .json()
+                .with_timer(tracing_subscriber::fmt::time::UtcTime::rfc_3339())
+                .with_current_span(true)
+                .with_span_list(false)
+                .with_writer(non_blocking)
+                .flatten_event(true)
+                .with_filter(file_filter);
+            (Some(layer), Some(guard))
+        }
+        Err(_) => (None, None),
+    };
 
     let cli_layer = CliOutputLayer::new().with_filter(cli_filter.clone());
     let progress_layer = ProgressLayer::new().with_filter(cli_filter);
@@ -821,7 +844,7 @@ mod tests {
     #[test]
     fn status_word_categories_use_basic_ansi_colours() {
         assert_eq!(verb_style_code("fetch"), ANSI_BOLD_CYAN);
-        assert_eq!(verb_style_code("build"), ANSI_BOLD_GREEN);
+        assert_eq!(verb_style_code("build"), ANSI_BOLD_CYAN);
         assert_eq!(verb_style_code("done"), ANSI_BOLD_GREEN);
         assert_eq!(verb_style_code("deployed"), ANSI_DIM_GREEN);
         assert_eq!(verb_style_code("inhibited"), ANSI_DIM);
@@ -880,5 +903,14 @@ mod tests {
         assert!(joined.contains("  [ 45%] Building CXX object"), "{joined}");
         assert!(joined.contains("fatal error: zlib.h"), "{joined}");
         assert!(joined.contains("  log       "), "{joined}");
+    }
+
+    #[test]
+    fn build_file_appender_returns_err_instead_of_panicking_on_unwritable_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocker = tmp.path().join("not-a-dir");
+        std::fs::write(&blocker, "file").unwrap();
+        let unwritable = blocker.join("logs");
+        assert!(build_file_appender(&unwritable).is_err());
     }
 }

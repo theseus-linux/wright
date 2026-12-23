@@ -31,6 +31,7 @@ pub enum LockMode {
 pub enum LockIdentity<'a> {
     Command(&'a str),
     Database(&'a str),
+    Sync(&'a str),
 }
 
 impl<'a> LockIdentity<'a> {
@@ -38,6 +39,7 @@ impl<'a> LockIdentity<'a> {
         match self {
             LockIdentity::Command(name) => format!("cmd-{name}.lock"),
             LockIdentity::Database(name) => format!("db-{name}.lock"),
+            LockIdentity::Sync(name) => format!("sync-{name}.lock"),
         }
     }
 }

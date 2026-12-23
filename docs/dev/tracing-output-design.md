@@ -70,42 +70,42 @@ Proceed with 7 plans (3 build, 2 resume, 2 deploy)? [Y/n] y
 ### Interactive TTY
 
 ```text
-deployed    zlib  0.1s
-built       perl  28.4s
-built       openssl  14.6s
+installed   zlib  1.3.1-1  120ms
+upgraded    openssl  3.3.1-1 -> 3.3.2-1  14.6s
 build       nghttp2  00:19  compile [48/112] cc -O2 -c nghttp2_session.c
 fetch       ripgrep  00:03  ripgrep-14.1.1.tar.gz 3.8/5.4 MiB
-progress    3/7 plans  1m 12s
+progress    2/7 plans  1m 12s
 ```
 
-- Completed plans append once to scrollback (`built`, `deployed`, `inhibited`, `failed`) and never move.
+- Process verbs (`fetch`, `build`, `seal`, `deploy`, `remove`) are reserved for active work; completed plans append once to scrollback using their actual terminal outcome (`fetched`, `built`, `sealed`, `installed`, `upgraded`, `replaced`, `unchanged`, `removed`, `inhibited`, `failed`) with version or transition info and never move.
 - Active workers render strictly **1 line per worker** in the bottom deck, capped at `min(active, (terminal_height / 2).max(4))` ordered by priority (`deploy > seal > build > fetch`), with overflow folded into `+N active` on the `progress` line.
-- Single-plan runs omit the `progress` line and (when warning-free) omit a redundant `done` line.
-- On completion, the live deck is erased cleanly and multi-plan runs emit one `done` line:
+- Single-plan runs omit the `progress` line.
+- On completion, the live deck is erased cleanly and every run emits one blank-line-separated closing `done` line with exact outcome counts (`done        1 installed in 1m 07s`, `done        1 removed in 120ms`, or multi-outcome counts):
 
 ```text
-done        4 built, 2 deployed, 1 inhibited  2m 49s
+done        1 installed, 2 upgraded, 1 inhibited in 2m 49s
 ```
 
 ### Parallel Failure Settlement & Diagnostics
 
 ```text
-deployed    zlib  0.1s
-built       perl  28.4s
+installed   zlib  1.3.1-1  120ms
+built       perl  5.40.0-1  28.4s
 failed      nghttp2  00:19  compile exited with code 2
   nghttp2_http.c:312:18: error: implicit declaration of function 'nghttp2_downcase'
   make[2]: *** [Makefile:894: nghttp2_http.lo] Error 1
-  log       /var/log/wright/build/nghttp2-1.62.0/compile.log
-built       openssl  14.6s
-failed      2 built, 1 failed, 1 deployed, 3 blocked  1m 24s
-  nghttp2   compile exited with code 2 (/var/log/wright/build/nghttp2-1.62.0/compile.log)
+  log       /var/tmp/wright/workshop/nghttp2-1.62.0/logs/compile.log
+built       openssl  3.3.2-1  14.6s
+
+failed      2 built, 1 failed, 1 installed, 3 blocked in 1m 24s
+  nghttp2   compile exited with code 2 (/var/tmp/wright/workshop/nghttp2-1.62.0/logs/compile.log)
 ```
 
 Standalone fatal diagnostics share the identical column-12 spine:
 
 ```text
 error       failed to verify integrity of openssl-3.3.2.tar.gz
-  location  /var/cache/pkg/sources/openssl-3.3.2.tar.gz
+  location  /var/lib/wright/sources/openssl-3.3.2.tar.gz
   expected  e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
   actual    8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4
   help      run `wright clean --sources` to re-fetch corrupted archives

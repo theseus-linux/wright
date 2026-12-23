@@ -254,7 +254,7 @@ async fn test_install_accepts_same_revision_split_outputs() {
     let x = build_split_archive("1.0.0", "x");
     let y = build_split_archive("1.0.0", "y");
 
-    transaction::deploy_parts(
+    let results = transaction::deploy_parts(
         &db,
         &[x.clone(), y.clone()],
         root.path(),
@@ -271,6 +271,8 @@ async fn test_install_accepts_same_revision_split_outputs() {
     .await
     .unwrap();
 
+    assert_eq!(results.len(), 1);
+    assert_eq!(results["split-plan"].outcome.label(), "installed");
     let plan = db.get_plan("split-plan").await.unwrap().unwrap();
     assert_eq!(plan.version, "1.0.0");
     assert!(db.get_part("x").await.unwrap().is_some());

@@ -150,11 +150,12 @@ user only pays the cost of re-deploying.
 
 ## Per-Part Rollback Journal (unchanged)
 
-`RollbackState` (`crates/wright-actions/src/transaction/rollback.rs`) remains active as the
+`FsTransaction` (`crates/wright-actions/src/transaction/fs_tx.rs`) remains active as the
 lowest-level safety net for individual file mutations within each
 `TransactionContext`.  It tracks every file creation, backup, and symlink
-change in a JSON-Lines journal, `fsync`-ed before each mutation.  On crash,
-`replay_journal` undoes all changes in reverse order.
+change in a JSON-Lines journal (`journal.jsonl` under `<root>/var/lib/wright/rollback/`),
+`fsync`-ed before each mutation.  On failure or crash recovery, the journal is
+replayed in reverse order to restore the previous filesystem state.
 
 This is now a *nested* safety net inside the delivery-level WAL.  The WAL
 tracks *which parts* need deployment; the rollback journal tracks *how* each

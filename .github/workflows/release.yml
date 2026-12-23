@@ -125,8 +125,6 @@ jobs:
 
           if [ -f config.toml.example ]; then
             install -Dm644 config.toml.example "${stage}/etc/wright/config.toml.example"
-          elif [ -f wright.toml.example ]; then
-            install -Dm644 wright.toml.example "${stage}/etc/wright/wright.toml.example"
           fi
           install -Dm644 README.md "${stage}/README.md"
 

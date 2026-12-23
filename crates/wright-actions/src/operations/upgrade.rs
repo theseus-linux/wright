@@ -61,9 +61,15 @@ pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
         if targets.is_empty() {
             if !quiet {
                 if no_cache {
-                    crate::cli_output!("no installed plans to rebuild");
+                    crate::cli_action!(
+                        if dry_run { "dry-run" } else { "done" },
+                        "no installed plans to rebuild"
+                    );
                 } else {
-                    crate::cli_output!("all plans are up to date");
+                    crate::cli_action!(
+                        if dry_run { "dry-run" } else { "done" },
+                        "all plans are up to date"
+                    );
                 }
             }
             return Ok(());
@@ -76,7 +82,10 @@ pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
             targets = filter_outdated_targets(&targets, config, db_path).await?;
             if targets.is_empty() {
                 if !quiet {
-                    crate::cli_output!("specified plans are already up to date");
+                    crate::cli_action!(
+                        if dry_run { "dry-run" } else { "done" },
+                        "specified plans are already up to date"
+                    );
                 }
                 return Ok(());
             }
@@ -119,7 +128,10 @@ pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
 
     if build_set.names.is_empty() {
         if !quiet {
-            crate::cli_output!("nothing to upgrade");
+            crate::cli_action!(
+                if dry_run { "dry-run" } else { "done" },
+                "nothing to upgrade"
+            );
         }
         return Ok(());
     }

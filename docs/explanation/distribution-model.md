@@ -1,7 +1,10 @@
 # Distribution Model
 
-Wright has no package repositories, no signing keys, and no binary cache —
-and not because those pieces are missing. This page explains the position;
+Wright has no binary package repositories, no signing keys, and no binary cache —
+and not because those pieces are missing. (Declarative *plan* repositories in
+`[[repos]]` distribute source recipes, not prebuilt binaries — see
+[ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md).) This page
+explains the position;
 [ADR-0023](../adr/0023-parts-as-maintenance-ledger.md) records the decision.
 
 ## The part is a ledger entry, not a product

@@ -161,6 +161,8 @@ pub async fn execute_remove(
 
     let timing = crate::util::timing::WorkflowTiming::new();
 
+    let warnings = crate::util::logging::cli_warn_count();
+    let mut durations = std::collections::HashMap::new();
     let mut batch = RemovalBatch::begin(db, root_dir, session, &refs).await?;
 
     // The batch-wide ignore set: dependents that are themselves being removed
@@ -190,12 +192,7 @@ pub async fn execute_remove(
         if let Some(op_id) = op_ids.get(name) {
             let _ = wright_registry::delivery::op_done(db, *op_id).await;
         }
-        crate::cli_action!(
-            "removed",
-            "{}  {}",
-            name,
-            crate::util::timing::format_duration(part_t0.elapsed())
-        );
+        durations.insert(name, part_t0.elapsed());
     }
 
     let removed = match batch.commit().await {
@@ -210,14 +207,20 @@ pub async fn execute_remove(
     wright_registry::delivery::complete_delivery(db, tx_id).await?;
     let _ = wright_registry::delivery::cleanup_delivery(db, tx_id).await;
 
-    if removed.len() > 1 || crate::util::logging::cli_warn_count() > 0 {
+    for name in &removed {
+        let duration = crate::util::panel::format_summary_elapsed(
+            durations.get(name).copied().unwrap_or_default(),
+        );
         crate::cli_action!(
-            "done",
-            "{} removed  {}",
-            removed.len(),
-            crate::util::timing::format_duration(timing.elapsed()),
+            "removed",
+            "{}  {}",
+            name,
+            crate::util::logging::style(&duration, crate::util::logging::ANSI_DIM)
         );
     }
+    let mut counts = crate::util::panel::SummaryCounts::default();
+    counts.add(wright_model::pipeline::PlanOutcome::Removed, removed.len());
+    crate::util::progress::print_summary(&counts, timing.elapsed(), warnings);
 
     Ok(())
 }

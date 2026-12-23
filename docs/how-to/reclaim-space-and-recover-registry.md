@@ -120,7 +120,7 @@ is preserved only from a best-effort read of the still-openable database.
 Take a manual snapshot before a risky action with `wright db snapshot`, which uses
 the same `VACUUM INTO` mechanism.
 
-## 4. Audit for files Wright does not know about
+## 3. Audit for files Wright does not know about
 
 `wright doctor --drift` walks the managed scope — the same FHS whitelist the seal step
 enforces — and reports files that no deployed part owns. It is the mirror of

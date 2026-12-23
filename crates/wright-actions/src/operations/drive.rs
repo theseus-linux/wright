@@ -12,10 +12,7 @@
 //! settled together once no task is left running — a failed batch then
 //! blocks the next one.
 
-use std::collections::HashSet;
-use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
 
 use crate::error::{BatchFailures, Result, TaskFailure, WrightError};
 use futures_util::stream::{self, StreamExt};
@@ -23,17 +20,8 @@ use tokio::sync::Semaphore;
 use tokio::sync::watch;
 use tracing::info;
 
-use crate::config::GlobalConfig;
 use crate::resolve::BuildExecutionPlan;
-use crate::util::diagnostic::extract_stage_failure_drilldown;
-use crate::util::progress::{LiveDeckGuard, deck_fail_plan, deck_finish_plan};
-use wright_model::pipeline::{PipelineNode, PlanOutcome};
-
-pub struct DriveOptions<'a> {
-    pub config: &'a GlobalConfig,
-    pub db_path: &'a Path,
-    pub quiet: bool,
-}
+use crate::util::progress::deck_fail_plan;
 
 /// Drive a forge plan to completion, executing tasks batch-by-batch.
 ///
@@ -43,7 +31,7 @@ pub struct DriveOptions<'a> {
 /// `concurrency` limits how many tasks within a batch run at once.
 pub async fn drive_batches<F, Fut>(
     plan: &BuildExecutionPlan,
-    options: &DriveOptions<'_>,
+    quiet: bool,
     concurrency: usize,
     task_fn: F,
     cancel: watch::Receiver<bool>,
@@ -52,25 +40,16 @@ where
     F: FnMut(String) -> Fut + Send,
     Fut: std::future::Future<Output = Result<()>> + Send,
 {
-    let started = Instant::now();
     let task_fn = Arc::new(tokio::sync::Mutex::new(task_fn));
     let semaphore = Arc::new(Semaphore::new(concurrency.max(1)));
     let total_batches = plan.batches().len();
-    let total_plans = plan
-        .build_set()
-        .iter()
-        .map(|t| BuildExecutionPlan::task_base_name(t))
-        .collect::<HashSet<_>>()
-        .len();
-    let mut deck_guard = LiveDeckGuard::begin(total_plans, options.quiet);
-
     for (batch_idx, batch) in plan.batches().iter().enumerate() {
         if *cancel.borrow() {
             return Err(WrightError::Cancelled);
         }
 
         let current_batch = batch_idx + 1;
-        if !options.quiet {
+        if !quiet {
             info!(
                 event = "batch.started",
                 batch_num = current_batch,
@@ -80,7 +59,7 @@ where
             );
         }
 
-        if let Err(err) = settle_batch(
+        settle_batch(
             batch,
             current_batch,
             total_batches,
@@ -89,24 +68,10 @@ where
             &task_fn,
             &cancel,
         )
-        .await
-        {
-            if !matches!(err, WrightError::Cancelled) {
-                let blocked = plan
-                    .batches()
-                    .iter()
-                    .skip(batch_idx + 1)
-                    .flat_map(|b| b.iter())
-                    .map(|t| BuildExecutionPlan::task_base_name(t))
-                    .collect::<HashSet<_>>()
-                    .len();
-                deck_guard.finish(started.elapsed(), blocked);
-            }
-            return Err(err);
-        }
+        .await?;
     }
 
-    if !options.quiet {
+    if !quiet {
         info!(
             event = "batch.all_completed",
             total_batches = total_batches,
@@ -114,21 +79,13 @@ where
         );
     }
 
-    deck_guard.finish(started.elapsed(), 0);
-
     Ok(())
 }
 
 /// Run one batch to completion and settle its failures.
 ///
-/// `buffer_unordered` yields results in completion order, so a failure
-/// while siblings are still running is announced the moment it happens
-/// rather than when its predecessors finish; the failure that empties the
-/// batch skips the notice, since the terminal failure report follows
-/// immediately and would repeat it. The stream is always drained — a
-/// failing task never cancels its siblings — then the batch settles:
-/// cancellation wins over failure, a single failure keeps the legacy
-/// terminal report, and multiple failures aggregate into [`BatchFailures`].
+/// Report failures in completion order. Drain siblings before deciding
+/// whether cancellation or the collected errors terminate the build.
 pub(crate) async fn settle_batch<F, Fut>(
     batch: &[String],
     batch_num: usize,
@@ -166,37 +123,15 @@ where
 
     let mut failures: Vec<TaskFailure> = Vec::new();
     let mut cancelled = false;
-    let mut pending = batch.len();
-
     while let Some((task, result)) = stream.next().await {
-        pending -= 1;
-        let _ = pending;
-        match result {
-            Ok(()) => {
-                let base = BuildExecutionPlan::task_base_name(&task);
-                deck_finish_plan(base, PlanOutcome::Built);
+        if let Err(error) = result {
+            if *cancel.borrow() {
+                cancelled = true;
+                continue;
             }
-            Err(error) => {
-                if *cancel.borrow() {
-                    cancelled = true;
-                    continue;
-                }
-                let base = BuildExecutionPlan::task_base_name(&task);
-                let drilldown = extract_stage_failure_drilldown(&error);
-                let failed_node = if drilldown.log_path.is_some()
-                    || matches!(
-                        error,
-                        WrightError::ForgeError(_)
-                            | WrightError::ScriptError(_)
-                            | WrightError::IsolationError(_)
-                    ) {
-                    PipelineNode::Build
-                } else {
-                    PipelineNode::Fetch
-                };
-                deck_fail_plan(base, failed_node, drilldown);
-                failures.push(TaskFailure::failed(task, error));
-            }
+            let base = BuildExecutionPlan::task_base_name(&task);
+            deck_fail_plan(base, &error);
+            failures.push(TaskFailure::failed(task, error));
         }
     }
 

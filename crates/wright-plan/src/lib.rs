@@ -12,4 +12,4 @@ pub use discovery::{Catalog, FolioEntry, PlanEntry, PlanIndex, RepoIssue};
 pub use error::{PlanError, Result};
 pub use lint::{LintDiagnostic, LintLevel, lint_manifest, lint_plan, lint_repository};
 pub use manifest::PlanManifest;
-pub use repo::{PlanRoot, RepoConfig, RepoLayout, shard_for};
+pub use repo::{PlanRoot, RepoDescriptor, RepoLayout, shard_for};

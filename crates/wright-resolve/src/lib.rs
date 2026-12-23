@@ -5,38 +5,7 @@
 //! constructs a `BuildExecutionPlan` — the batched DAG that the build step
 //! executes inside the Foundry.
 //!
-//! This is step 1 of the four-step Delivery flow: resolve → build → seal → deploy.
-
-/// Write one stdout line, treating a closed reader as normal termination.
-///
-/// Resolve reports are a data channel (`wright lint | head`); a broken pipe
-/// must not panic or surface as an internal error.
-pub(crate) fn write_stdout(args: std::fmt::Arguments<'_>) {
-    use std::io::Write;
-
-    let mut stdout = std::io::stdout().lock();
-    let result = stdout
-        .write_fmt(args)
-        .and_then(|()| stdout.write_all(b"\n"))
-        .and_then(|()| stdout.flush());
-    match result {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {
-            std::process::exit(0);
-        }
-        Err(error) => panic!("failed printing to stdout: {error}"),
-    }
-}
-
-macro_rules! outln {
-    () => {
-        $crate::write_stdout(format_args!(""))
-    };
-    ($($arg:tt)*) => {
-        $crate::write_stdout(format_args!($($arg)*))
-    };
-}
-pub(crate) use outln;
+//! This is step 1 of the five-step Delivery flow: resolve → fetch → build → seal → deploy.
 
 mod bootstrap;
 pub mod error;
@@ -590,7 +559,7 @@ pub fn create_execution_plan(
     let plans_to_build = resolve_targets(&targets, &index, &plan_dirs)?;
 
     if plans_to_build.is_empty() {
-        return Err(WrightError::ForgeError(
+        return Err(WrightError::ValidationError(
             "No targets specified to build.".to_string(),
         ));
     }
@@ -685,12 +654,23 @@ pub fn summarize_build_resources(config: &GlobalConfig) -> BuildResourceSummary 
     }
 }
 
-/// Lint `targets` (every indexed plan when empty) and return how many plans
-/// were linted. Fails when any error-level diagnostic is reported.
+/// Structured output of a static lint run.
+///
+/// Returned by [`lint_dependency_graph_for_targets`] so the resolver stays a
+/// pure library while the CLI/operations layer owns terminal rendering.
+#[derive(Debug, Default)]
+pub struct LintReport {
+    pub linted: usize,
+    pub lines: Vec<String>,
+    pub error_count: usize,
+}
+
+/// Lint `targets` (every indexed plan when empty) and return a structured
+/// [`LintReport`] containing formatted diagnostic lines and error counts.
 pub fn lint_dependency_graph_for_targets(
     config: &GlobalConfig,
     targets: &[String],
-) -> Result<usize> {
+) -> Result<LintReport> {
     let plan_dirs = plan_search_dirs(config);
     let index = wright_plan::discovery::PlanIndex::discover(&plan_dirs)?;
     let plans_to_lint: HashSet<PathBuf> = if targets.is_empty() {
@@ -699,13 +679,18 @@ pub fn lint_dependency_graph_for_targets(
         resolve_targets(targets, &index, &plan_dirs)?
     };
 
+    let mut lines = Vec::new();
     let mut repository = wright_plan::lint_repository(&index)?;
     repository.extend(folio_diagnostics(&index)?);
-    let mut errors = report_diagnostics("Repository Structure Report", &repository);
-    errors += lint_static_plan_diagnostics(&index, &plans_to_lint)?;
+    let mut errors = report_diagnostics("Repository Structure Report", &repository, &mut lines);
+    errors += lint_static_plan_diagnostics(&index, &plans_to_lint, &mut lines)?;
 
     if plans_to_lint.is_empty() {
-        return finish_lint(errors, 0);
+        return Ok(LintReport {
+            linted: 0,
+            lines,
+            error_count: errors,
+        });
     }
 
     // Cross-plan naming collisions and dependency-reference integrity
@@ -730,16 +715,20 @@ pub fn lint_dependency_graph_for_targets(
     warnings.sort();
     warnings.dedup();
     for warning in &warnings {
-        crate::outln!("  [warning] {}", warning);
+        lines.push(format!("  [warning] {}", warning));
     }
     ref_errors.sort();
     ref_errors.dedup();
     for error in &ref_errors {
-        crate::outln!("  [error] {}", error);
+        lines.push(format!("  [error] {}", error));
     }
     errors += ref_errors.len();
     if errors > 0 {
-        return finish_lint(errors, plans_to_lint.len());
+        return Ok(LintReport {
+            linted: plans_to_lint.len(),
+            lines,
+            error_count: errors,
+        });
     }
 
     let graph = graph::build_dep_map(
@@ -751,8 +740,12 @@ pub fn lint_dependency_graph_for_targets(
         DepDomain::ALL,
     )?;
 
-    lint_dependency_graph(&graph)?;
-    Ok(plans_to_lint.len())
+    lint_dependency_graph(&graph, &mut lines);
+    Ok(LintReport {
+        linted: plans_to_lint.len(),
+        lines,
+        error_count: 0,
+    })
 }
 
 /// L011: every active folio must parse, declare its own file name, and list
@@ -805,27 +798,25 @@ fn folio_diagnostics(
     Ok(diagnostics)
 }
 
-fn finish_lint(errors: usize, linted: usize) -> Result<usize> {
-    if errors > 0 {
-        return Err(WrightError::ValidationError(format!(
-            "lint found {errors} error(s)"
-        )));
-    }
-    Ok(linted)
-}
-
-/// Print a titled block of diagnostics; returns the number of errors.
-fn report_diagnostics(title: &str, diagnostics: &[wright_plan::LintDiagnostic]) -> usize {
+/// Append a titled block of diagnostics to `lines`; returns the number of errors.
+fn report_diagnostics(
+    title: &str,
+    diagnostics: &[wright_plan::LintDiagnostic],
+    lines: &mut Vec<String>,
+) -> usize {
     if diagnostics.is_empty() {
         return 0;
     }
     let mut sorted: Vec<_> = diagnostics.iter().collect();
     sorted.sort_by(|a, b| (a.level, a.code, &a.message).cmp(&(b.level, b.code, &b.message)));
-    crate::outln!("\n{}", title);
+    lines.push(format!("\n{}", title));
     for diag in sorted {
-        crate::outln!("  [{}] {}: {}", diag.code, diag.level, diag.message);
+        lines.push(format!(
+            "  [{}] {}: {}",
+            diag.code, diag.level, diag.message
+        ));
         if let Some(ref help) = diag.help {
-            crate::outln!("    help  {}", help);
+            lines.push(format!("    help  {}", help));
         }
     }
     diagnostics
@@ -957,6 +948,7 @@ fn namespace_collision_warnings(index: &wright_plan::discovery::PlanIndex) -> Ve
 fn lint_static_plan_diagnostics(
     index: &wright_plan::discovery::PlanIndex,
     plans: &HashSet<PathBuf>,
+    lines: &mut Vec<String>,
 ) -> Result<usize> {
     let mut sorted: Vec<&PathBuf> = plans.iter().collect();
     sorted.sort();
@@ -965,8 +957,8 @@ fn lint_static_plan_diagnostics(
         let manifest = match wright_plan::PlanManifest::from_file(path) {
             Ok(manifest) => manifest,
             Err(e) => {
-                crate::outln!("\nPlan Report: {}", path.display());
-                crate::outln!("  [error] failed to parse: {}", e);
+                lines.push(format!("\nPlan Report: {}", path.display()));
+                lines.push(format!("  [error] failed to parse: {}", e));
                 errors += 1;
                 continue;
             }
@@ -977,7 +969,11 @@ fn lint_static_plan_diagnostics(
             }
             _ => wright_plan::lint_manifest(&manifest),
         };
-        errors += report_diagnostics(&format!("Plan Report: {}", path.display()), &diagnostics);
+        errors += report_diagnostics(
+            &format!("Plan Report: {}", path.display()),
+            &diagnostics,
+            lines,
+        );
     }
     Ok(errors)
 }
@@ -986,38 +982,44 @@ fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
-fn lint_dependency_graph(graph: &bootstrap::PlanGraph) -> Result<()> {
+fn lint_dependency_graph(graph: &bootstrap::PlanGraph, lines: &mut Vec<String>) {
     use bootstrap::{cycle_candidates_for, find_cycles, format_cycle_path, pick_candidate};
     let cycles = find_cycles(&graph.deps_map);
 
-    crate::outln!("Dependency Analysis Report");
-    crate::outln!(
+    lines.push("Dependency Analysis Report".to_string());
+    lines.push(format!(
         "Status: {}",
         if cycles.is_empty() {
             "acyclic"
         } else {
             "cyclic"
         }
-    );
+    ));
 
     if cycles.is_empty() {
-        return Ok(());
+        return;
     }
 
-    crate::outln!();
-    crate::outln!("Cycles ({}):", cycles.len());
+    lines.push(String::new());
+    lines.push(format!("Cycles ({}):", cycles.len()));
     for (idx, cycle) in cycles.iter().enumerate() {
-        crate::outln!("{}: {}", idx + 1, format_cycle_path(cycle, &graph.deps_map));
+        lines.push(format!(
+            "{}: {}",
+            idx + 1,
+            format_cycle_path(cycle, &graph.deps_map)
+        ));
     }
 
-    crate::outln!();
-    crate::outln!("MVP Candidates (deterministic pick = fewest excluded edges, then name):");
-    crate::outln!("Cycle | Candidate | Excludes | Selected");
-    crate::outln!("----- | --------- | -------- | --------");
+    lines.push(String::new());
+    lines.push(
+        "MVP Candidates (deterministic pick = fewest excluded edges, then name):".to_string(),
+    );
+    lines.push("Cycle | Candidate | Excludes | Selected".to_string());
+    lines.push("----- | --------- | -------- | --------".to_string());
     for (idx, cycle) in cycles.iter().enumerate() {
         let candidates = cycle_candidates_for(cycle, graph);
         if candidates.is_empty() {
-            crate::outln!("{} | - | - | no candidates", idx + 1);
+            lines.push(format!("{} | - | - | no candidates", idx + 1));
             continue;
         }
         let chosen = pick_candidate(candidates.clone());
@@ -1026,17 +1028,15 @@ fn lint_dependency_graph(graph: &bootstrap::PlanGraph) -> Result<()> {
                 Some(c) if c.part == cand.part && c.excluded == cand.excluded => "yes",
                 _ => "no",
             };
-            crate::outln!(
+            lines.push(format!(
                 "{} | {} | {} | {}",
                 idx + 1,
                 cand.part,
                 cand.excluded.join(", "),
                 selected
-            );
+            ));
         }
     }
-
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

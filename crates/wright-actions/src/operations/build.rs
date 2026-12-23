@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io::BufRead;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,9 +9,38 @@ use tokio::sync::Semaphore;
 
 use crate::config::GlobalConfig;
 use crate::foundry::{CHARGE_STAGES, FetchOptions, ForgeOptions, Foundry, SourceDigest};
-use crate::operations::drive::{DriveOptions, drive_batches};
+use crate::operations::drive::drive_batches;
 use crate::resolve::{BuildExecutionPlan, BuildPlanOptions, DepDomain, create_execution_plan};
+use crate::util::progress::{LiveDeckGuard, deck_fail_plan, deck_finish_plan, deck_start_node};
+use wright_model::pipeline::{PipelineNode, PlanOutcome, format_plan_triple};
 use wright_plan::manifest::PlanManifest;
+
+async fn finish_build(
+    manifest: &PlanManifest,
+    config: &GlobalConfig,
+    fetch_only: bool,
+    seal: bool,
+) -> Result<()> {
+    let meta = &manifest.metadata;
+    let outcome = if fetch_only {
+        PlanOutcome::Fetched
+    } else if seal {
+        deck_start_node(&meta.name, PipelineNode::Seal);
+        crate::seal::package_manifest(manifest, config, true)
+            .await
+            .map_err(|e| WrightError::context(format!("seal {}", meta.name), e))?;
+        PlanOutcome::Sealed
+    } else {
+        PlanOutcome::Built
+    };
+    let version = format_plan_triple(
+        meta.epoch.into(),
+        meta.version.as_deref().unwrap_or("-"),
+        meta.release.into(),
+    );
+    deck_finish_plan(&meta.name, outcome, &version);
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct BuildRequest {
@@ -67,20 +95,10 @@ pub async fn execute_build(
     )
     .map_err(|e| WrightError::context("failed to acquire build command lock", e))?;
 
-    let mut all_targets = request.targets;
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
-        for line in std::io::stdin().lock().lines() {
-            let line = line.map_err(WrightError::IoError)?;
-            let trimmed = line.trim().to_string();
-            if !trimmed.is_empty() {
-                all_targets.push(trimmed);
-            }
-        }
-    }
+    let all_targets = crate::util::stdin::collect_stdin_args(request.targets)?;
 
     if all_targets.is_empty() {
-        return Err(WrightError::ForgeError("no targets specified".into()));
+        return Err(WrightError::ValidationError("no targets specified".into()));
     }
 
     // The batch options are built before the fast path so `--dry-run` can
@@ -100,6 +118,13 @@ pub async fn execute_build(
         mvp: request.mvp,
         nproc_per_isolation: config.build.nproc_per_isolation,
     };
+
+    let fetch_only = request.fetch_only
+        || request
+            .until_stage
+            .as_deref()
+            .is_some_and(|stage| CHARGE_STAGES.contains(&stage));
+    let seal = request.seal && !fetch_only;
 
     if request.dry_run {
         let plan_dirs = crate::resolve::plan_search_dirs(config);
@@ -149,10 +174,10 @@ pub async fn execute_build(
             let ver = manifest_opt
                 .as_ref()
                 .map(|m| {
-                    format!(
-                        "{}-{}",
+                    format_plan_triple(
+                        m.metadata.epoch.into(),
                         m.metadata.version.as_deref().unwrap_or("-"),
-                        m.metadata.release
+                        m.metadata.release.into(),
                     )
                 })
                 .unwrap_or_else(|| "-".to_string());
@@ -228,7 +253,7 @@ pub async fn execute_build(
                 crate::operations::cache_purge::execute(&purge).await?;
             }
             let started = std::time::Instant::now();
-            let mut deck_guard = crate::util::progress::LiveDeckGuard::begin(1, quiet);
+            let mut deck_guard = LiveDeckGuard::begin(1, quiet);
             let foundry = Foundry::new(config.clone());
             let mut extra_env = HashMap::new();
             if request.mvp {
@@ -245,67 +270,36 @@ pub async fn execute_build(
                         },
                     )
                     .await?;
-                foundry
-                    .forge(
-                        &manifest,
-                        &charge,
-                        std::path::Path::new("/"),
-                        ForgeOptions {
-                            stages: request.stages,
-                            force_stage: request.force_stages,
-                            until_stage: request.until_stage,
-                            skip_check: request.skip_check,
-                            force: request.force,
-                            no_cache: request.no_cache,
-                            extra_env,
-                            verbose: verbose > 0,
-                            nproc_per_isolation: config.build.nproc_per_isolation,
-                            configure_lock: None,
-                            compile_lock: None,
-                        },
-                    )
-                    .await
-                    .map(|_| ())
+                if !fetch_only {
+                    foundry
+                        .forge(
+                            &manifest,
+                            &charge,
+                            std::path::Path::new("/"),
+                            ForgeOptions {
+                                stages: request.stages,
+                                force_stage: request.force_stages,
+                                until_stage: request.until_stage,
+                                skip_check: request.skip_check,
+                                force: request.force,
+                                no_cache: request.no_cache,
+                                extra_env,
+                                verbose: verbose > 0,
+                                nproc_per_isolation: config.build.nproc_per_isolation,
+                                configure_lock: None,
+                                compile_lock: None,
+                            },
+                        )
+                        .await?;
+                }
+                finish_build(&manifest, config, fetch_only, seal).await
             }
             .await;
             if let Err(err) = step_result {
-                let drilldown = crate::util::diagnostic::extract_stage_failure_drilldown(&err);
-                let failed_node = if drilldown.log_path.is_some()
-                    || matches!(
-                        err,
-                        WrightError::ForgeError(_)
-                            | WrightError::ScriptError(_)
-                            | WrightError::IsolationError(_)
-                    ) {
-                    wright_model::pipeline::PipelineNode::Build
-                } else {
-                    wright_model::pipeline::PipelineNode::Fetch
-                };
-                crate::util::progress::deck_fail_plan(
-                    &manifest.metadata.name,
-                    failed_node,
-                    drilldown,
-                );
+                deck_fail_plan(&manifest.metadata.name, &err);
                 deck_guard.finish(started.elapsed(), 0);
                 return Err(err);
             }
-            if request.seal {
-                crate::util::progress::deck_start_node(
-                    &manifest.metadata.name,
-                    wright_model::pipeline::PipelineNode::Seal,
-                );
-                crate::seal::package_manifest(&manifest, config, true)
-                    .await
-                    .map_err(|e| WrightError::context(format!("seal {}", target), e))?;
-                crate::util::progress::deck_finish_node(
-                    &manifest.metadata.name,
-                    wright_model::pipeline::PipelineNode::Seal,
-                );
-            }
-            crate::util::progress::deck_finish_plan(
-                &manifest.metadata.name,
-                wright_model::pipeline::PlanOutcome::Built,
-            );
             deck_guard.finish(started.elapsed(), 0);
             return Ok(());
         }
@@ -343,13 +337,20 @@ pub async fn execute_build(
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     crate::cancellation::spawn_signal_handler(cancel_tx, quiet);
 
-    drive_batches(
+    let total = plan
+        .build_set()
+        .iter()
+        .map(|task| BuildExecutionPlan::task_base_name(task))
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let started = std::time::Instant::now();
+    let mut deck = LiveDeckGuard::begin(total, quiet);
+    // Keep the original manifests until every forge succeeds. Archive paths
+    // on stdout can feed another command, so never publish them prematurely.
+    let pending = std::sync::Mutex::new(HashMap::new());
+    let result = drive_batches(
         &plan,
-        &DriveOptions {
-            config,
-            db_path,
-            quiet,
-        },
+        quiet,
         resources.concurrent_tasks,
         |task| {
             let plan = Arc::clone(&plan);
@@ -357,7 +358,7 @@ pub async fn execute_build(
             let options = options.clone();
             let configure_lock = Arc::clone(&configure_lock);
             let compile_lock = Arc::clone(&compile_lock);
-            let config = config.clone();
+            let pending = &pending;
 
             async move {
                 let plan_path = plan
@@ -399,101 +400,100 @@ pub async fn execute_build(
                     .ok_or_else(|| WrightError::ForgeError("plan path has no parent".into()))?
                     .to_path_buf();
 
-                // Intra-step idempotence: skip when staging/ is already
-                // populated AND its output matches the manifest recorded in
-                // the checkpoint.  Verifying the manifest is essential — a
-                // prior hard crash leaves root-owned partial content in
-                // staging/ that a bare existence check would mistake for a
-                // complete deliverable.
-                let build_root = foundry.build_root(&manifest)?;
-                let can_short_circuit = !force
+                // A checkpoint hit skips forging, but a requested seal still runs.
+                let reuse = !force
                     && !options.no_cache
+                    && !options.clean
                     && options.stages.is_empty()
+                    && options.force_stage.is_empty()
                     && options.until_stage.is_none()
-                    && !options.fetch_only;
-                if can_short_circuit {
-                    let digest = foundry.resolve_sources(&manifest, &plan_dir)?;
-                    if staging_matches_checkpoint(&build_root, &manifest, &digest) {
-                        info!(event = "build.short_circuited", plan_name = %base, reason = "staging_verified", "Build short-circuited — staging output verified against checkpoint");
-                        return Ok(());
+                    && !fetch_only
+                    && staging_matches_checkpoint(
+                        &foundry.build_root(&manifest)?,
+                        &manifest,
+                        &foundry.resolve_sources(&manifest, &plan_dir)?,
+                    );
+                if reuse {
+                    info!(
+                        event = "build.short_circuited",
+                        plan_name = %base,
+                        reason = "staging_verified",
+                        "Verified staging checkpoint"
+                    );
+                } else {
+                    let charge = foundry
+                        .fetch(
+                            &manifest,
+                            &plan_dir,
+                            FetchOptions {
+                                clean: options.clean,
+                                no_cache: options.no_cache,
+                            },
+                        )
+                        .await?;
+
+                    if !fetch_only {
+                        foundry
+                            .forge(
+                                &manifest,
+                                &charge,
+                                std::path::Path::new("/"),
+                                ForgeOptions {
+                                    stages: options.stages.clone(),
+                                    force_stage: options.force_stage.clone(),
+                                    until_stage: options.until_stage.clone(),
+                                    skip_check: options.skip_check,
+                                    force,
+                                    no_cache: options.no_cache,
+                                    extra_env,
+                                    verbose: options.verbose,
+                                    nproc_per_isolation: config.build.nproc_per_isolation,
+                                    configure_lock: Some(configure_lock),
+                                    compile_lock: Some(compile_lock),
+                                },
+                            )
+                            .await?;
                     }
                 }
-
-                let charge = foundry
-                    .fetch(
-                        &manifest,
-                        &plan_dir,
-                        FetchOptions {
-                            clean: options.clean,
-                            no_cache: options.no_cache,
-                        },
-                    )
-                    .await?;
-
-                let stop_after_fetch = options.fetch_only
-                    || options
-                        .until_stage
-                        .as_deref()
-                        .is_some_and(|s| CHARGE_STAGES.contains(&s));
-                if stop_after_fetch {
+                // A bootstrap is an intermediate of the full plan.
+                if is_bootstrap && plan.build_set().contains(base) {
                     return Ok(());
                 }
-
-                foundry
-                    .forge(
-                        &manifest,
-                        &charge,
-                        std::path::Path::new("/"),
-                        ForgeOptions {
-                            stages: options.stages.clone(),
-                            force_stage: options.force_stage.clone(),
-                            until_stage: options.until_stage.clone(),
-                            skip_check: options.skip_check,
-                            force,
-                            no_cache: options.no_cache,
-                            extra_env,
-                            verbose: options.verbose,
-                            nproc_per_isolation: config.build.nproc_per_isolation,
-                            configure_lock: Some(configure_lock),
-                            compile_lock: Some(compile_lock),
-                        },
-                    )
-                    .await
-                    .map(|_| ())
-                // NB: no `build {base}` context wrap here — batch settlement
-                // attaches the task name to the failure report itself.
+                if seal {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(base.to_owned(), manifest);
+                    Ok(())
+                } else {
+                    finish_build(&manifest, config, fetch_only, false).await
+                }
             }
         },
-        cancel_rx,
+        cancel_rx.clone(),
     )
-    .await?;
-
-    // Optionally seal every forged base into a part archive.  Bootstrap
-    // tasks are skipped: their staging trees are MVP intermediates, and the
-    // post-bootstrap full forge of the same base seals the real output.
-    if request.seal {
-        let mut sealed = std::collections::HashSet::new();
-        for batch in plan.batches() {
-            for task in batch {
-                if task.ends_with(":bootstrap") {
-                    continue;
-                }
-                let base = BuildExecutionPlan::task_base_name(task).to_string();
-                if !sealed.insert(base.clone()) {
-                    continue;
-                }
-                let plan_path = plan
-                    .plan_path_for_task(task)
-                    .ok_or_else(|| WrightError::ForgeError(format!("no plan path for {}", base)))?;
-                let manifest = PlanManifest::from_file(plan_path)
-                    .map_err(|e| WrightError::context(format!("read plan {}", base), e))?;
-                crate::seal::package_manifest(&manifest, config, true)
-                    .await
-                    .map_err(|e| WrightError::context(format!("seal {}", base), e))?;
+    .await;
+    if let Err(error) = result {
+        if !matches!(error, WrightError::Cancelled) {
+            deck.finish_failed(started.elapsed());
+        }
+        return Err(error);
+    }
+    let mut pending = pending.into_inner().unwrap_or_else(|e| e.into_inner());
+    for task in plan.batches().iter().flatten() {
+        let base = BuildExecutionPlan::task_base_name(task);
+        if let Some(manifest) = pending.remove(base) {
+            if *cancel_rx.borrow() {
+                return Err(WrightError::Cancelled);
+            }
+            if let Err(error) = finish_build(&manifest, config, false, true).await {
+                deck_fail_plan(base, &error);
+                deck.finish_failed(started.elapsed());
+                return Err(error);
             }
         }
     }
-
+    deck.finish(started.elapsed(), 0);
     Ok(())
 }
 

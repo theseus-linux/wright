@@ -24,7 +24,6 @@ libc = "0.2"
 netune = { git = "https://github.com/ming2k/netune", tag = "v0.1.4", default-features = false, features = ["http2"] }
 nix = { version = "0.29", features = ["sched", "mount", "user", "fs"] }
 owo-colors = "4"
-regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.149"
 sha2 = "0.10"

@@ -1,6 +1,6 @@
 # First Steps with Wright
 
-This tutorial walks you through the core Wright workflows after you have completed the [Getting Started](../tutorials/getting-started.md) guide.
+This tutorial walks you through the core Wright workflows after you have completed the [Getting Started](getting-started.md) guide.
 
 ## Overview
 
