@@ -42,7 +42,7 @@ name = "official"
 path = "/var/lib/wright/repos/official"
 [repos.sync]
 type = "git"
-url = "https://github.com/ming2k/wright-repo.git"
+url = "https://github.com/theseus-linux/theseus-repo.git"
 ref = "main"
 depth = 1
 ```
