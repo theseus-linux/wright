@@ -8,10 +8,8 @@ use crate::operations::image::{ImageFormat, ImageRequest, ImageTools, execute_im
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
 pub enum ImageFormatArg {
-    /// A squashfs of the launched root filesystem.
+    /// A squashfs image of the launched root filesystem.
     Squashfs,
-    /// A hybrid BIOS/UEFI ISO with the squashfs, kernel, initramfs, and GRUB.
-    Iso,
 }
 
 #[derive(Args, Debug)]
@@ -20,13 +18,9 @@ pub struct ImageArgs {
     #[arg(long, required = true, value_name = "FILE")]
     pub output: PathBuf,
 
-    /// Image format.
-    #[arg(long, value_enum, default_value_t = ImageFormatArg::Iso)]
+    /// RootFS image format.
+    #[arg(long, value_enum, default_value_t = ImageFormatArg::Squashfs)]
     pub format: ImageFormatArg,
-
-    /// Volume label used by the ISO and the default live-boot command line.
-    #[arg(long, default_value = "WRIGHT_LIVE", value_name = "LABEL")]
-    pub label: String,
 
     /// Keep parts/store/source/ledger/workshop directories in the image.
     #[arg(long)]
@@ -47,30 +41,23 @@ pub struct ImageArgs {
     /// mksquashfs executable.
     #[arg(long, hide = true, default_value = "mksquashfs")]
     pub mksquashfs: PathBuf,
-
-    /// grub-mkrescue executable.
-    #[arg(long, hide = true, default_value = "grub-mkrescue")]
-    pub grub_mkrescue: PathBuf,
 }
 
 #[cfg(with_handlers)]
 pub async fn run(args: ImageArgs, root: PathBuf) -> Result<()> {
     let format = match args.format {
         ImageFormatArg::Squashfs => ImageFormat::Squashfs,
-        ImageFormatArg::Iso => ImageFormat::Iso,
     };
     let outcome = execute_image(ImageRequest {
         root,
         output: args.output,
         format,
-        label: args.label,
         keep_build_state: args.keep_build_state,
         manifest: args.manifest,
         dry_run: args.dry_run,
         force: args.force,
         tools: ImageTools {
             mksquashfs: args.mksquashfs,
-            grub_mkrescue: args.grub_mkrescue,
         },
     })
     .await?;

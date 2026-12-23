@@ -350,7 +350,7 @@ fn forward_output_lines(
 
 /// Configure the repository to run non-interactively so fetching never blocks
 /// waiting for credentials or host confirmation on `/dev/tty`.
-fn apply_repo_non_interactive_defaults(repo: &mut gix::Repository) {
+pub(crate) fn apply_repo_non_interactive_defaults(repo: &mut gix::Repository) {
     let mut config = repo.config_snapshot_mut();
     let _ = config.set_value(
         &gix::config::tree::gitoxide::Credentials::TERMINAL_PROMPT,
@@ -366,7 +366,7 @@ fn apply_repo_non_interactive_defaults(repo: &mut gix::Repository) {
 
 /// Check if a git error is an authentication failure, private repository 404,
 /// or timeout so that fallback full-mirror fetches can be skipped immediately.
-fn is_terminal_fetch_error(err: &WrightError) -> bool {
+pub(crate) fn is_terminal_fetch_error(err: &WrightError) -> bool {
     let msg = err.to_string();
     msg.contains("authentication required")
         || msg.contains("repository not found")
@@ -428,7 +428,8 @@ fn map_git_error(
 }
 
 /// Fetch the given refspecs from `git_url` into `repo`.
-fn fetch_refs(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fetch_refs(
     repo: &gix::Repository,
     git_url: &str,
     refspec_strings: &[String],
@@ -700,11 +701,11 @@ fn write_directory_snapshot(src_dir: &Path, out_tar_zst: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-fn os_str_from_bytes(bytes: &[u8]) -> &std::ffi::OsStr {
+pub(crate) fn os_str_from_bytes(bytes: &[u8]) -> &std::ffi::OsStr {
     std::os::unix::ffi::OsStrExt::from_bytes(bytes)
 }
 
-fn mirror_refspecs() -> Vec<String> {
+pub(crate) fn mirror_refspecs() -> Vec<String> {
     vec![
         "+refs/heads/*:refs/heads/*".to_string(),
         "+refs/tags/*:refs/tags/*".to_string(),
@@ -816,7 +817,7 @@ impl gix::progress::NestedProgress for FetchProgress {
     }
 }
 
-fn is_commit_hash(git_ref: &str) -> bool {
+pub(crate) fn is_commit_hash(git_ref: &str) -> bool {
     git_ref.len() == 40 && git_ref.chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -825,7 +826,7 @@ fn is_commit_hash(git_ref: &str) -> bool {
 /// Fetches store the single ref they request here instead of mirroring
 /// upstream's `refs/heads/*` and `refs/tags/*`. Encoding the ref keeps
 /// different refs of the same repo from colliding.
-pub(super) fn local_fetch_ref(git_ref: &str) -> String {
+pub(crate) fn local_fetch_ref(git_ref: &str) -> String {
     format!("refs/wright/{}", sanitize_ref_component(git_ref))
 }
 

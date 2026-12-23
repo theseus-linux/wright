@@ -59,6 +59,21 @@ inhibit_abi_rebuild = true
 download_timeout = 300
 retry_count = 3
 max_concurrent_downloads = 8
+
+# Optional ordered declarative plan repositories (ADR-0070).
+# When non-empty, [[repos]] takes precedence over plans_dir / extra_plans_dirs.
+[[repos]]
+name = "local"
+path = "/data/projects/theseus-plans"
+
+[[repos]]
+name = "official"
+path = "/var/lib/wright/repos/official"
+[repos.sync]
+type = "git"
+url = "https://github.com/ming2k/wright-repo.git"
+ref = "main"
+depth = 1
 ```
 
 ## Important Paths
@@ -67,6 +82,7 @@ max_concurrent_downloads = 8
 |------|---------|---------|
 | `plans_dir` | `/var/lib/wright/repo` | primary plan repository root |
 | `extra_plans_dirs` | `[]` | additional plan repository roots, searched in order after `plans_dir` |
+| `repos` | `[]` | ordered declarative plan repositories (`[[repos]]`, ADR-0070); when non-empty, supersedes `plans_dir` and `extra_plans_dirs` |
 | `parts_dir` | `/var/lib/wright/parts` | local archive store |
 | `store_dir` | `/var/lib/wright/store` | content-addressed storage for delivery recovery |
 | `source_dir` | `/var/lib/wright/sources` | source cache (downloads and git source snapshots) |
@@ -94,7 +110,7 @@ Wright rejects a configuration in which a cache root overlaps durable state.
 `source_dir` and `store_dir` must be disjoint from each other; they must not be
 equal to, contain, or be contained by `parts_dir`, `db_path`, `ledger_dir`,
 `logs_dir`, or `build.forge_dir`; and they must not contain `plans_dir`,
-`executors_dir`, or any `extra_plans_dirs` entry. Existing paths
+`executors_dir`, any `extra_plans_dirs` entry, or any `repos[].path` entry. Existing paths
 are canonicalised before comparison, so symlinks cannot hide an overlap. The
 check runs at config load and again before a cold purge (ADR-0057).
 

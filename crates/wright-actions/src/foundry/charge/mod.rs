@@ -11,7 +11,7 @@ use wright_plan::manifest::{PlanManifest, Source};
 
 mod extract;
 mod fetch;
-mod git;
+pub(crate) mod git;
 mod identity;
 mod update_hashes;
 mod verify;

@@ -65,9 +65,11 @@
 | [ADR-0061](0061-three-phase-pipeline-viewport-and-gutterless-diagnostics.md) | Three-phase pipeline viewport, causal resolution table, and gutterless diagnostics | Superseded by ADR-0068 |
 | [ADR-0062](0062-install-route-column-in-resolution-table.md) | Install-route column in the resolution table | Superseded by ADR-0068 |
 | [ADR-0063](0063-bare-name-containment-resolution.md) | Bare names that name a plan's own output resolve to the plan | Accepted |
-| [ADR-0064](0064-system-closure-boot-contract-and-image-output.md) | System closure: rooted target state, boot contracts, and image output | Accepted |
+| [ADR-0064](0064-system-closure-boot-contract-and-image-output.md) | System closure: rooted target state, boot contracts, and image output | Accepted (ISO output superseded by ADR-0071) |
 | [ADR-0065](0065-strict-install-upgrade-boundary-and-rdeps-opt-out.md) | Strict command boundary between `install` and `upgrade`, and explicit `--no-rdeps` | Accepted |
 | [ADR-0066](0066-scalable-plan-repository-architecture.md) | Scalable plan repository architecture (flat identity, sharded layout, and tier policy) | Accepted |
 | [ADR-0067](0067-folios-live-in-plan-repositories.md) | Folios live in plan repositories | Accepted |
 | [ADR-0068](0068-compact-ledger-and-live-deck-cli.md) | Compact dual-axis CLI: flat preview, append-only ledger, and live deck | Accepted |
 | [ADR-0069](0069-atomic-orthogonal-cli-surface.md) | Atomic orthogonal 12-command CLI surface and strict privilege separation | Accepted |
+| [ADR-0070](0070-declarative-plan-repositories-and-sync.md) | Declarative plan repositories (`[[repos]]`) and pure-Rust `wright sync` | Accepted |
+| [ADR-0071](0071-decouple-iso-media-assembly-from-wright-image.md) | Decouple ISO media assembly from `wright image` | Accepted |

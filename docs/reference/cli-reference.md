@@ -1,9 +1,10 @@
 # CLI Reference
 
 Wright provides a single unified `wright` binary. All functionality is accessed
-through **12 atomic, orthogonal subcommands** organized strictly by privilege
+through **13 atomic, orthogonal subcommands** organized strictly by privilege
 class ([ADR-0044](../adr/0044-command-privilege-classes-and-read-only-query-path.md),
-[ADR-0069](../adr/0069-atomic-orthogonal-cli-surface.md)):
+[ADR-0069](../adr/0069-atomic-orthogonal-cli-surface.md),
+[ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md)):
 
 - **System Management (`System`)** — mutate target rootfs and/or `wright.db`
 - **Build & Workspace (`Local`)** — operate exclusively on local build workspaces, caches, or image files
@@ -16,7 +17,7 @@ Every command belongs to **exactly one** class, with no mixed-privilege flags:
 | Class | Guarantee | Commands |
 |-------|-----------|----------|
 | **System** | Mutates the live/target root and/or the installed-state database; runs crash recovery and migrations (except dry runs). Requires privilege. | `install`, `upgrade`, `remove`, `launch`, `db` |
-| **Local** | Writes only local build workspaces, part archives, source/CAS caches, logs, or explicit image files. Never mutates live root or `wright.db`, runs no crash recovery. | `build`, `image`, `clean` |
+| **Local** | Writes only local build workspaces, part archives, source/CAS caches, plan repositories, logs, or explicit image files. Never mutates live root or `wright.db`, runs no crash recovery. | `build`, `image`, `clean`, `sync` |
 | **Read** | Never writes. Opens the database strictly read-only, creates no files, takes no process lock, runs no migrations or crash recovery. Safe for unprivileged users and concurrent with builds. | `list`, `info`, `doctor`, `lint` |
 
 A Read command against a missing database fails cleanly rather than creating
@@ -244,21 +245,22 @@ wright info openssl --rdeps | wright build
 
 ### `wright image`
 
-Package a launched staging root (containing `var/lib/wright/system.toml`) into
-a squashfs or hybrid BIOS/UEFI live ISO
-([ADR-0064](../adr/0064-system-closure-boot-contract-and-image-output.md)).
+Export a launched staging root (containing `var/lib/wright/system.toml`) into
+a read-only rootfs image
+([ADR-0064](../adr/0064-system-closure-boot-contract-and-image-output.md),
+[ADR-0071](../adr/0071-decouple-iso-media-assembly-from-wright-image.md)).
+Bootable media assembly (ISO9660, GRUB/UEFI menus) is handled by downstream
+distribution tooling such as `theseus-live`.
 Requires global `--root <DIR>`.
 
 ```bash
 wright image --root /mnt/staging --format squashfs --output rescue.squashfs
-wright image --root /mnt/staging --format iso --output rescue.iso
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--output <FILE>` | Required. Output image path outside the source root |
-| `--format squashfs\|iso` | Output format (`iso` requires a complete `[boot]` contract) |
-| `--label <LABEL>` | ISO volume label (default `WRIGHT_LIVE`) |
+| `--format squashfs` | RootFS image format (default `squashfs`) |
 | `--keep-build-state` | Keep build/store/source/ledger/logs directories in the image |
 | `--manifest <FILE>` | Manifest path (defaults to `<output>.wright-image.toml`) |
 | `-n`, `--dry-run` | Print tool invocations without building |
@@ -292,6 +294,28 @@ wright clean --all -n
 | `--logs` | Also remove Wright command log files |
 | `--all` | Clean all standard reclaimable buckets (workspaces, stale archives, orphaned store, sources, ledger rotation, and logs) |
 | `-n`, `--dry-run` | Preview deletions with byte totals without removing anything |
+
+### `wright sync [REPO...]`
+
+Synchronize remote-backed `[[repos]]` entries declared in `wright.toml` using
+Wright's built-in `gix` transport ([ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md)).
+Purely local repositories (without `[repos.sync]`) are skipped and never
+mutated.
+
+```bash
+wright sync
+wright sync official
+wright sync --dry-run
+wright sync official --force
+wright sync --json
+```
+
+| Flag | Description |
+|------|-------------|
+| `REPO` | Specific repository name(s) from `[[repos]]` to synchronize (all if omitted) |
+| `-n`, `--dry-run` | Preview planned clone/update/skip actions without modifying disk |
+| `-f`, `--force` | Allow resetting managed repositories with uncommitted edits or diverged `HEAD` |
+| `--json` | Emit a structured JSON synchronization report |
 
 ---
 

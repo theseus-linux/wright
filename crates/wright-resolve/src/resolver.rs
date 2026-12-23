@@ -8,13 +8,7 @@ use wright_plan::discovery::PlanIndex;
 use wright_plan::manifest::PlanManifest;
 
 pub fn plan_search_dirs(config: &GlobalConfig) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    dirs.push(config.general.plans_dir.clone());
-    for extra_dir in &config.general.extra_plans_dirs {
-        dirs.push(extra_dir.clone());
-    }
-
-    dirs
+    config.plan_dirs()
 }
 
 /// Folio search directories: `<root>/folios` of every plan root, in plan

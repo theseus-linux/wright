@@ -126,7 +126,7 @@ inside the target.
 | `initramfs`      | array    | no       | Initramfs paths; each must be a non-empty regular file |
 | `bootloader`     | string   | no       | Bootloader file or directory path |
 | `required_paths` | array    | no       | Additional files or directories that must exist |
-| `cmdline`        | string   | no       | Kernel command line used by `wright image --format iso` |
+| `cmdline`        | string   | no       | Kernel command line recorded in the boot contract for downstream image assemblers |
 
 A declared contract that is not satisfied fails launch. Launch stores the
 contract at `/etc/wright/boot.toml`; `doctor` verifies it and, for targets

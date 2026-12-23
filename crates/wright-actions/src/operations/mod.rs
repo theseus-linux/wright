@@ -9,6 +9,7 @@ pub mod launch;
 pub mod lint;
 pub mod list;
 pub mod remove;
+pub mod sync;
 pub mod upgrade;
 
 mod cache_purge;

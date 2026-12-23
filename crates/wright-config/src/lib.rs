@@ -26,6 +26,47 @@ pub struct GlobalConfig {
     pub build: ForgeConfig,
     #[serde(default)]
     pub network: NetworkConfig,
+    /// Ordered declarative plan repositories (ADR-0070). When non-empty,
+    /// takes precedence over `general.plans_dir` and `general.extra_plans_dirs`.
+    #[serde(default)]
+    pub repos: Vec<RepoConfig>,
+}
+
+/// A declarative plan repository entry (`[[repos]]`, ADR-0070).
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RepoConfig {
+    /// Unique repository identifier (`^[a-z0-9][a-z0-9._-]*$`).
+    pub name: String,
+    /// Local filesystem directory holding this repository's plans and folios.
+    pub path: PathBuf,
+    /// Optional remote synchronization configuration. When omitted, the
+    /// repository is purely local and skipped by `wright sync`.
+    #[serde(default)]
+    pub sync: Option<RepoSyncConfig>,
+}
+
+/// Remote synchronization settings for a `[[repos]]` entry (ADR-0070).
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RepoSyncConfig {
+    /// Synchronization backend (`"git"`).
+    #[serde(rename = "type", default = "default_sync_kind")]
+    pub kind: RepoSyncKind,
+    /// Remote repository URL (`https://`, `http://`, `ssh://`, `git://`, `file://`, or local path).
+    pub url: String,
+    /// Branch, tag, or commit hash to track. Defaults to `"main"`.
+    #[serde(rename = "ref", default = "default_sync_ref")]
+    pub git_ref: String,
+    /// Shallow fetch depth. Defaults to `1`; set `0` for full history.
+    #[serde(default = "default_sync_depth")]
+    pub depth: u32,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RepoSyncKind {
+    Git,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -247,6 +288,15 @@ fn default_retry() -> u32 {
 fn default_max_concurrent_downloads() -> usize {
     8
 }
+fn default_sync_kind() -> RepoSyncKind {
+    RepoSyncKind::Git
+}
+fn default_sync_ref() -> String {
+    "main".to_string()
+}
+fn default_sync_depth() -> u32 {
+    1
+}
 
 impl Default for GlobalConfig {
     fn default() -> Self {
@@ -254,6 +304,7 @@ impl Default for GlobalConfig {
             general: default_general(),
             build: ForgeConfig::default(),
             network: NetworkConfig::default(),
+            repos: Vec::new(),
         }
     }
 }
@@ -330,8 +381,86 @@ impl GlobalConfig {
                     config.build.default_isolation
                 ))
             })?;
+        config.validate_repos()?;
         config.validate_storage_layout(&config.general.db_path)?;
         Ok(config)
+    }
+
+    /// Return ordered plan repository roots (highest precedence first).
+    ///
+    /// When `[[repos]]` is configured, its `path` entries are returned in
+    /// declaration order; otherwise falls back to `[general.plans_dir, ..general.extra_plans_dirs]`.
+    pub fn plan_dirs(&self) -> Vec<PathBuf> {
+        if !self.repos.is_empty() {
+            return self.repos.iter().map(|r| r.path.clone()).collect();
+        }
+        let mut dirs = Vec::with_capacity(1 + self.general.extra_plans_dirs.len());
+        dirs.push(self.general.plans_dir.clone());
+        dirs.extend(self.general.extra_plans_dirs.iter().cloned());
+        dirs
+    }
+
+    /// Validate declarative `[[repos]]` entries (ADR-0070).
+    pub fn validate_repos(&self) -> Result<()> {
+        if !self.repos.is_empty() && !self.general.extra_plans_dirs.is_empty() {
+            return Err(ConfigError::Message(
+                "cannot combine [[repos]] with general.extra_plans_dirs; \
+                 declare every plan repository inside [[repos]] instead"
+                    .to_string(),
+            ));
+        }
+
+        let mut seen_names = std::collections::HashSet::new();
+        let mut normalized_paths: Vec<(String, PathBuf)> = Vec::with_capacity(self.repos.len());
+
+        for (idx, repo) in self.repos.iter().enumerate() {
+            if !is_valid_repo_name(&repo.name) {
+                return Err(ConfigError::Message(format!(
+                    "invalid repos[{idx}].name '{}': must match ^[a-z0-9][a-z0-9._-]*$",
+                    repo.name
+                )));
+            }
+            if !seen_names.insert(repo.name.as_str()) {
+                return Err(ConfigError::Message(format!(
+                    "duplicate repository name '{}' in [[repos]]",
+                    repo.name
+                )));
+            }
+            if repo.path.as_os_str().is_empty() {
+                return Err(ConfigError::Message(format!(
+                    "repos[{}].path must not be empty",
+                    repo.name
+                )));
+            }
+            let norm = normalize_path(&repo.path);
+            for (prev_name, prev_path) in &normalized_paths {
+                if paths_overlap(prev_path, &norm) {
+                    return Err(ConfigError::Message(format!(
+                        "repository paths overlap: repos['{prev_name}'] ({}) and repos['{}'] ({})",
+                        prev_path.display(),
+                        repo.name,
+                        norm.display()
+                    )));
+                }
+            }
+            normalized_paths.push((repo.name.clone(), norm));
+
+            if let Some(sync) = &repo.sync {
+                if sync.url.trim().is_empty() {
+                    return Err(ConfigError::Message(format!(
+                        "repos['{}'].sync.url must not be empty",
+                        repo.name
+                    )));
+                }
+                if sync.git_ref.trim().is_empty() {
+                    return Err(ConfigError::Message(format!(
+                        "repos['{}'].sync.ref must not be empty",
+                        repo.name
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Reject storage layouts where a cache purge could delete something that
@@ -405,6 +534,13 @@ impl GlobalConfig {
                 Overlap::ContainedOnly,
             ));
         }
+        for repo in &self.repos {
+            protected.push((
+                format!("repos['{}'].path", repo.name),
+                repo.path.clone(),
+                Overlap::ContainedOnly,
+            ));
+        }
 
         // The two cache roots must not overlap each other.
         let (source_key, source) = &cache_roots[0];
@@ -461,6 +597,7 @@ impl GlobalConfig {
         out.general.ledger_dir = root.join("var/lib/wright/ledger");
         out.general.executors_dir = root.join("etc/wright/executors");
         out.general.extra_plans_dirs.clear();
+        out.repos.clear();
         out.build.forge_dir = root.join("var/tmp/wright/workshop");
         out
     }
@@ -484,6 +621,17 @@ impl GlobalConfig {
         out.build.forge_dir = root.join("var/tmp/wright/workshop");
         out
     }
+}
+
+fn is_valid_repo_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn storage_conflict(cache_key: &str, other_key: &str, a: &Path, b: &Path) -> ConfigError {
@@ -836,5 +984,115 @@ mod tests {
             config.general.db_path,
             root.join("var/lib/wright/wright.db")
         );
+    }
+
+    #[test]
+    fn repos_config_parses_local_and_remote_and_overrides_plan_dirs() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file(
+                "wright.toml",
+                r#"
+[[repos]]
+name = "local"
+path = "/data/projects/theseus-plans"
+
+[[repos]]
+name = "official"
+path = "/var/lib/wright/repos/official"
+[repos.sync]
+type = "git"
+url = "https://github.com/ming2k/wright-repo.git"
+ref = "main"
+depth = 1
+"#,
+            )?;
+            let config = load_jailed().unwrap();
+            assert_eq!(config.repos.len(), 2);
+            assert!(config.repos[0].sync.is_none());
+            let sync = config.repos[1].sync.as_ref().unwrap();
+            assert_eq!(sync.kind, super::RepoSyncKind::Git);
+            assert_eq!(sync.git_ref, "main");
+            assert_eq!(sync.depth, 1);
+            assert_eq!(
+                config.plan_dirs(),
+                vec![
+                    PathBuf::from("/data/projects/theseus-plans"),
+                    PathBuf::from("/var/lib/wright/repos/official"),
+                ]
+            );
+            let target = config.rooted_for_target(Path::new("/mnt/target"));
+            assert!(target.repos.is_empty());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn repos_config_rejects_duplicate_names_invalid_names_and_overlapping_paths() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file(
+                "wright.toml",
+                r#"
+[[repos]]
+name = "BadName"
+path = "/tmp/r1"
+"#,
+            )?;
+            let err = load_jailed().unwrap_err().to_string();
+            assert!(err.contains("invalid repos[0].name"), "{err}");
+            Ok(())
+        });
+
+        figment::Jail::expect_with(|jail| {
+            jail.create_file(
+                "wright.toml",
+                r#"
+[[repos]]
+name = "official"
+path = "/tmp/r1"
+
+[[repos]]
+name = "official"
+path = "/tmp/r2"
+"#,
+            )?;
+            let err = load_jailed().unwrap_err().to_string();
+            assert!(err.contains("duplicate repository name"), "{err}");
+            Ok(())
+        });
+
+        figment::Jail::expect_with(|jail| {
+            jail.create_file(
+                "wright.toml",
+                r#"
+[[repos]]
+name = "parent"
+path = "/tmp/repos"
+
+[[repos]]
+name = "child"
+path = "/tmp/repos/official"
+"#,
+            )?;
+            let err = load_jailed().unwrap_err().to_string();
+            assert!(err.contains("repository paths overlap"), "{err}");
+            Ok(())
+        });
+
+        figment::Jail::expect_with(|jail| {
+            jail.create_file(
+                "wright.toml",
+                r#"
+[general]
+extra_plans_dirs = ["/tmp/extra"]
+
+[[repos]]
+name = "local"
+path = "/tmp/r1"
+"#,
+            )?;
+            let err = load_jailed().unwrap_err().to_string();
+            assert!(err.contains("cannot combine [[repos]]"), "{err}");
+            Ok(())
+        });
     }
 }

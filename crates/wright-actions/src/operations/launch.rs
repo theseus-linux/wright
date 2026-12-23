@@ -119,6 +119,7 @@ pub async fn execute_launch(
     // then the configured ones. Resolution, folios, and the target mirror
     // must all see the same repositories.
     if let Some((primary, extra)) = plan.plans_dirs.split_first() {
+        launch_config.repos.clear();
         launch_config.general.plans_dir = primary.clone();
         launch_config.general.extra_plans_dirs = extra.to_vec();
     }
@@ -299,8 +300,7 @@ fn host_plans_dirs(config: &GlobalConfig, override_: Option<&Path>) -> Vec<PathB
     if let Some(o) = override_ {
         dirs.push(o.to_path_buf());
     }
-    dirs.push(config.general.plans_dir.clone());
-    dirs.extend(config.general.extra_plans_dirs.iter().cloned());
+    dirs.extend(config.plan_dirs());
     dedup(dirs)
 }
 

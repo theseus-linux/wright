@@ -52,3 +52,21 @@ inhibit_abi_rebuild = true
 download_timeout         = 300
 retry_count              = 3
 max_concurrent_downloads = 8
+
+# Ordered declarative plan repositories (ADR-0070).
+# When [[repos]] is non-empty, it takes precedence over general.plans_dir and
+# general.extra_plans_dirs in declaration order (earlier entries shadow later).
+# Entries without [repos.sync] are purely local and skipped by `wright sync`.
+#
+# [[repos]]
+# name = "local"
+# path = "/data/projects/theseus-plans"
+#
+# [[repos]]
+# name = "official"
+# path = "/var/lib/wright/repos/official"
+# [repos.sync]
+# type  = "git"
+# url   = "https://github.com/ming2k/wright-repo.git"
+# ref   = "main"
+# depth = 1

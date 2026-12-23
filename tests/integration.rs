@@ -26,5 +26,6 @@ mod integration {
     mod plan_snapshot_test;
     mod remove_test;
     mod support;
+    mod sync_test;
     mod system_e2e_test;
 }

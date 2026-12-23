@@ -10,6 +10,7 @@ pub mod launch;
 pub mod lint;
 pub mod list;
 pub mod remove;
+pub mod sync;
 pub mod upgrade;
 
 use clap::{ArgAction, Parser, Subcommand};
@@ -110,13 +111,17 @@ pub enum LocalCommands {
     #[command(display_order = 10)]
     Build(build::BuildArgs),
 
-    /// Package a launched root into a squashfs or live ISO (requires `--root`)
+    /// Package a launched root into a read-only rootfs image (requires `--root`)
     #[command(display_order = 11)]
     Image(image::ImageArgs),
 
     /// Reclaim local disk space (build workspaces, archives, caches, and logs)
     #[command(display_order = 12)]
     Clean(clean::CleanArgs),
+
+    /// Synchronize remote-backed [[repos]] entries declared in wright.toml
+    #[command(display_order = 13)]
+    Sync(sync::SyncArgs),
 }
 
 #[derive(Subcommand)]
@@ -318,6 +323,7 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
             let ctx = ctx_default(top_db, config, verbose, quiet).await;
             clean::run(args, &ctx).await
         }
+        Commands::Local(LocalCommands::Sync(args)) => sync::run(args, config).await,
 
         // ── Inspect & Diagnostics (Read class: strictly read-only) ──
         Commands::Inspect(InspectCommands::List(args)) => {
@@ -420,6 +426,19 @@ mod tests {
         };
         assert!(args.stale);
         assert!(args.dry_run);
+    }
+
+    #[test]
+    fn sync_command_parses_repos_and_flags() {
+        let cli = Cli::try_parse_from(["wright", "sync", "official", "-n", "-f", "--json"])
+            .unwrap();
+        let Commands::Local(LocalCommands::Sync(args)) = cli.command else {
+            panic!("expected sync command");
+        };
+        assert_eq!(args.repos, vec!["official"]);
+        assert!(args.dry_run);
+        assert!(args.force);
+        assert!(args.json);
     }
 
     #[test]
@@ -612,19 +631,44 @@ mod tests {
             "--root",
             "/mnt/staging",
             "--output",
-            "rescue.iso",
+            "rootfs.squashfs",
             "--format",
-            "iso",
-            "--label",
-            "RESCUE",
+            "squashfs",
         ])
         .unwrap();
         assert_eq!(cli.root, Some(PathBuf::from("/mnt/staging")));
         let Commands::Local(LocalCommands::Image(args)) = cli.command else {
             panic!("expected image");
         };
-        assert_eq!(args.label, "RESCUE");
-        assert_eq!(args.format, crate::cli::image::ImageFormatArg::Iso);
+        assert_eq!(args.format, crate::cli::image::ImageFormatArg::Squashfs);
+
+        // Removed ISO flags and format are rejected cleanly (ADR-0071).
+        assert!(
+            Cli::try_parse_from([
+                "wright",
+                "image",
+                "--root",
+                "/mnt/staging",
+                "--output",
+                "rescue.iso",
+                "--format",
+                "iso",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "wright",
+                "image",
+                "--root",
+                "/mnt/staging",
+                "--output",
+                "rootfs.squashfs",
+                "--label",
+                "RESCUE",
+            ])
+            .is_err()
+        );
 
         let cli =
             Cli::try_parse_from(["wright", "build", "zlib", "--no-cache", "--dry-run"]).unwrap();
