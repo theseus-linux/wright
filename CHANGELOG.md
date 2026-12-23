@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.10.4] - 2026-12-23
+
+### Changed
+- **Single system configuration root (ADR-0075).** Removed the per-user `$XDG_CONFIG_HOME/wright/` layer, UID-branching cache/state defaults, and implicit `./wright.toml` discovery so Wright consistently loads `/etc/wright/{config.toml,conf.d/,repos.d/}` regardless of UID (unless `--config` is passed).
+- **Pipeline output and action cleanup.** Simplified build/install/drive progress reporting, logging, and deployment accounting; removed unused error variants, crate dependencies, and re-exports; updated documentation and added end-to-end integration tests.
+
 ## [5.10.3] - 2026-12-23
 
 ### Changed

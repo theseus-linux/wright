@@ -4461,7 +4461,7 @@ dependencies = [
 
 [[package]]
 name = "wright"
-version = "5.10.3"
+version = "5.10.4"
 dependencies = [
  "clap",
  "clap_complete",
@@ -4486,7 +4486,7 @@ dependencies = [
 
 [[package]]
 name = "wright-actions"
-version = "5.10.3"
+version = "5.10.4"
 dependencies = [
  "chrono",
  "futures-util",
@@ -4528,7 +4528,7 @@ dependencies = [
 
 [[package]]
 name = "wright-cache"
-version = "5.10.3"
+version = "5.10.4"
 dependencies = [
  "libc",
  "sha2",
@@ -4539,7 +4539,7 @@ dependencies = [
 
 [[package]]
 name = "wright-config"
-version = "5.10.3"
+version = "5.10.4"
 dependencies = [
  "figment",
  "serde",
@@ -4550,7 +4550,7 @@ dependencies = [
 
 [[package]]
 name = "wright-ledger"
-version = "5.10.3"
+version = "5.10.4"
 dependencies = [
  "chrono",
  "tempfile",
@@ -4559,7 +4559,7 @@ dependencies = [
 
 [[package]]
 name = "wright-lock"
-version = "5.10.3"
+version = "5.10.4"
 dependencies = [
  "libc",
  "tempfile",
@@ -4568,11 +4568,11 @@ dependencies = [
 
 [[package]]
 name = "wright-model"
-version = "5.10.3"
+version = "5.10.4"
 
 [[package]]
 name = "wright-part"
-version = "5.10.3"
+version = "5.10.4"
 dependencies = [
  "bzip2",
  "chrono",
@@ -4598,7 +4598,7 @@ dependencies = [
 
 [[package]]
 name = "wright-plan"
-version = "5.10.3"
+version = "5.10.4"
 dependencies = [
  "proptest",
  "regex",
@@ -4614,7 +4614,7 @@ dependencies = [
 
 [[package]]
 name = "wright-registry"
-version = "5.10.3"
+version = "5.10.4"
 dependencies = [
  "chrono",
  "futures-util",
@@ -4630,7 +4630,7 @@ dependencies = [
 
 [[package]]
 name = "wright-resolve"
-version = "5.10.3"
+version = "5.10.4"
 dependencies = [
  "sha2",
  "tempfile",
@@ -4646,7 +4646,7 @@ dependencies = [
 
 [[package]]
 name = "wright-sandbox"
-version = "5.10.3"
+version = "5.10.4"
 dependencies = [
  "libc",
  "nix 0.29.0",
