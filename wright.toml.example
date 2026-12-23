@@ -60,7 +60,7 @@ max_concurrent_downloads = 8
 #
 # [[repos]]
 # name = "local"
-# path = "/data/projects/theseus-plans"
+# path = "/data/projects/theseus-repo"
 #
 # [[repos]]
 # name = "official"

@@ -34,7 +34,7 @@ Wright's resolution, build, install, and lint engines continue to consume a sing
 # Purely local repository — skipped by `wright sync`, never mutated by Wright
 [[repos]]
 name = "local"
-path = "/data/projects/theseus-plans"
+path = "/data/projects/theseus-repo"
 
 # Remote-managed repository — cloned and updated by `wright sync`
 [[repos]]

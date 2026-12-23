@@ -64,7 +64,7 @@ max_concurrent_downloads = 8
 # When non-empty, [[repos]] takes precedence over plans_dir / extra_plans_dirs.
 [[repos]]
 name = "local"
-path = "/data/projects/theseus-plans"
+path = "/data/projects/theseus-repo"
 
 [[repos]]
 name = "official"

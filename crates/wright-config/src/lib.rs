@@ -994,7 +994,7 @@ mod tests {
                 r#"
 [[repos]]
 name = "local"
-path = "/data/projects/theseus-plans"
+path = "/data/projects/theseus-repo"
 
 [[repos]]
 name = "official"
@@ -1016,7 +1016,7 @@ depth = 1
             assert_eq!(
                 config.plan_dirs(),
                 vec![
-                    PathBuf::from("/data/projects/theseus-plans"),
+                    PathBuf::from("/data/projects/theseus-repo"),
                     PathBuf::from("/var/lib/wright/repos/official"),
                 ]
             );
