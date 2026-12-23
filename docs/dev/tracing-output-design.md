@@ -12,7 +12,7 @@ For the decision history see
 
 Wright separates terminal output along two orthogonal axes:
 
-1. **Channel separation:** `stdout` carries pure pipeable data for query commands (`list`, `files`, `owner`, `history`, `storage`, `resolve`, `plan`, `graph`). `stderr` carries transaction previews, confirmation prompts, append-only event records, the transient live deck, warnings, and diagnostics.
+1. **Channel separation:** `stdout` carries pure pipeable data for query commands (`list`, `info`, `doctor`, `lint`). `stderr` carries transaction previews, confirmation prompts, append-only event records, the transient live deck, warnings, and diagnostics.
 2. **Lifecycle separation on `stderr`:** Completed facts append permanently into native terminal scrollback (**Append-Only Ledger**); active workers render in a height-capped transient bottom block (**Ephemeral Live Deck**) on interactive TTYs and disappear on completion.
 
 | Component | Purpose | Surface |

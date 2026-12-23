@@ -4,22 +4,27 @@ A **plan** is a directory containing a `plan.toml` file that describes how to fe
 
 ## Directory Structure
 
-Plans live in a flat directory tree. Each plan is a directory named after the part:
+Plans live in a plan repository using either the `scan` layout (flat or nested
+directories) or the `sharded-v1` layout (`repo.toml` + `plans/<shard>/<name>/plan.toml`,
+[ADR-0066](../adr/0066-scalable-plan-repository-architecture.md)). Each plan is
+a directory named after the plan:
 
 ```
-plans/
-├── hello/
-│  └── plan.toml
-├── nginx/
-│  ├── plan.toml
-│  ├── mvp.toml
-│  └── patches/
-│    └── fix-headers.patch
-└── python/
-  ├── plan.toml
-  └── patches/
-    ├── 001-fix-paths.patch
-    └── 002-no-rpath.patch
+repo/
+├── repo.toml
+└── plans/
+    ├── he/hello/
+    │   └── plan.toml
+    ├── ng/nginx/
+    │   ├── plan.toml
+    │   ├── mvp.toml
+    │   └── patches/
+    │       └── fix-headers.patch
+    └── py/python/
+        ├── plan.toml
+        └── patches/
+            ├── 001-fix-paths.patch
+            └── 002-no-rpath.patch
 ```
 
 The directory name should match the `name` field in `plan.toml`. Local files referenced in `[[sources]]` URIs are relative to the plan directory and must not escape it.
@@ -225,13 +230,13 @@ make -j$(nproc)
 """
 ```
 
-The default pipeline order is: `fetch`, `verify`, `extract`, `prepare`, `configure`, `compile`, `check`, `staging`.
+The default forge stage order is: `prepare`, `configure`, `compile`, `check`, `staging` (source `fetch`, `verify`, and `extract` run in the preceding `Fetch`/`Charge` step per [ADR-0072](../adr/0072-flat-delivery-pipeline-and-seal-owned-slicing.md)).
 
-Override this order if your build needs a different pipeline:
+Override this order if your build needs a different forge stage sequence:
 
 ```toml
 [pipeline_order]
-stages = ["fetch", "verify", "extract", "configure", "compile", "staging"]
+stages = ["prepare", "configure", "compile", "staging"]
 ```
 
 ### Pre/Post Hooks
@@ -630,9 +635,12 @@ include = ["/usr/share/doc/**"]
 
 ### Multi-Output Examples
 
-#### Library + Development Headers
+#### Runtime + Documentation Split
 
-Split runtime libraries from headers and static archives:
+Wright intentionally does **not** split `-dev` headers/pkg-config files from
+runtime libraries ([ADR-0008](../adr/0008-no-dev-splitting.md)). When a plan
+needs multiple outputs, split genuinely optional heavy artifacts such as
+documentation or standalone CLI tools:
 
 ```toml
 name = "libfoo"
@@ -649,17 +657,16 @@ make DESTDIR=${STAGING_DIR} install
 
 [[output]]
 name = "libfoo"
-description = "Foo runtime libraries"
-include = ["/usr/lib/libfoo.so*"]
 runtime_deps = ["glibc"]
 
 [[output]]
-name = "libfoo-dev"
-description = "Foo development files"
-include = ["/usr/include/**", "/usr/lib/libfoo.a", "/usr/lib/pkgconfig/libfoo*"]
+name = "libfoo-doc"
+description = "Foo documentation"
+arch = "any"
+include = ["/usr/share/doc/**", "/usr/share/man/**"]
 ```
 
-In this example, `libfoo` is the catch-all and packages files not claimed by `libfoo-dev`.
+In this example, `libfoo` is the catch-all (including runtime libraries and headers) and `libfoo-doc` claims only documentation files.
 
 #### Meta-part with Sub-parts
 
@@ -773,26 +780,20 @@ To write reliable, maintainable, and idiomatic plans:
 
 - **Name patches clearly**: Use numeric prefixes and descriptive names, e.g. `0001-fix-path-traversal.patch`.
 - **Store patches locally**: Place patches in a `patches/` subdirectory inside the plan folder and include them via `type = "local"`.
-- **Apply with explicit strip levels**: Use `patch -Np1 < ${WORKDIR}/patches/0001-fix-path.patch` inside `[pipeline.prepare]`.
+- **Apply with explicit strip levels**: Local sources are placed directly in `${WORKDIR}` by their original basename ([ADR-0024](../adr/0024-workdir-source-names-are-original-basenames.md)), so apply them with `patch -Np1 < ${WORKDIR}/0001-fix-path.patch` inside `[pipeline.prepare]`.
 
 ### Explicit Discard Reasons
 
 - **Always specify `reason`**: When using `[[discard]]`, provide a clear human-readable explanation of why files (such as static libraries or duplicate documentation) are excluded.
 
-### Standard Library Split Pattern
+### Keep Headers Together with Libraries
 
-- **Separate runtime from development files**: For library plans, split files into a runtime package (`libfoo`), headers/development files (`libfoo-dev`), and documentation (`libfoo-doc`):
+- **Do not split `-dev` outputs**: Per [ADR-0008](../adr/0008-no-dev-splitting.md), headers, `pkg-config` files, and libraries stay in the main library output so source-based builds always have headers available. Split only optional bulk outputs such as documentation (`-doc`) or independent tools:
 
 ```toml
 [[output]]
 name = "libfoo"
-description = "Foo runtime library"
-include = ["/usr/lib/libfoo.so*"]
-
-[[output]]
-name = "libfoo-dev"
-description = "Foo development files"
-include = ["/usr/include/**", "/usr/lib/pkgconfig/**", "/usr/lib/*.a"]
+runtime_deps = ["glibc"]
 
 [[output]]
 name = "libfoo-doc"
@@ -811,11 +812,11 @@ Follow this workflow to validate and test your new plan:
    ```
    This checks TOML syntax, field requirements, local plan existence, and referenced `plan:output` validity.
 
-2. **Execute a test build**:
+2. **Execute a test build and seal**:
    ```bash
-   wright build myplan
+   wright build --seal myplan
    ```
-   This executes source fetching, stage execution in isolation, and output slicing.
+   This executes source fetching, stage execution in isolation, output slicing (`Mold`), FHS validation, and archive sealing.
 
 3. **Inspect slicing errors (if any)**:
    If slicing fails due to unassigned or ambiguous files, inspect

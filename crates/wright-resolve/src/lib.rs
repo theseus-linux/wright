@@ -645,10 +645,6 @@ impl BuildExecutionPlan {
         construction_plan_label(task_name, &self.build_set, &self.rebuild_reasons, opts)
     }
 
-    pub fn describe_task(&self, task_name: &str, opts: &BuildPlanOptions) -> String {
-        describe_task_action(task_name, self.label_for_task(task_name, opts))
-    }
-
     pub fn task_base_name(task: &str) -> &str {
         task.trim_end_matches(":bootstrap")
     }
@@ -673,38 +669,6 @@ impl BuildExecutionPlan {
     }
 }
 
-impl wright_scheduler::PackageGraphPlan for BuildExecutionPlan {
-    fn build_set(&self) -> &HashSet<String> {
-        &self.build_set
-    }
-
-    fn deps_for_task(&self, task: &str) -> &[String] {
-        self.deps_for_task(task)
-    }
-
-    fn is_post_bootstrap_full(&self, task: &str) -> bool {
-        self.is_post_bootstrap_full(task)
-    }
-}
-
-impl BuildExecutionPlan {
-    #[doc(hidden)]
-    pub fn for_testing(
-        build_set: HashSet<String>,
-        deps_map: HashMap<String, Vec<String>>,
-        name_to_path: HashMap<String, PathBuf>,
-    ) -> Self {
-        Self {
-            name_to_path,
-            deps_map,
-            build_set,
-            bootstrap_excluded: HashMap::new(),
-            rebuild_reasons: HashMap::new(),
-            batches: Vec::new(),
-        }
-    }
-}
-
 pub fn summarize_build_resources(config: &GlobalConfig) -> BuildResourceSummary {
     let available_cpus = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -719,51 +683,6 @@ pub fn summarize_build_resources(config: &GlobalConfig) -> BuildResourceSummary 
         total_cpus,
         concurrent_tasks: total_cpus,
     }
-}
-
-pub fn describe_build_resources(resources: BuildResourceSummary) -> String {
-    let task_word = if resources.concurrent_tasks == 1 {
-        "task"
-    } else {
-        "tasks"
-    };
-    let cpu_word = if resources.total_cpus == 1 {
-        "cpu"
-    } else {
-        "cpus"
-    };
-    if resources.concurrent_tasks == resources.total_cpus {
-        format!("{} {}", resources.total_cpus, cpu_word)
-    } else {
-        format!(
-            "{} {}, {} {}",
-            resources.concurrent_tasks, task_word, resources.total_cpus, cpu_word
-        )
-    }
-}
-
-pub fn describe_task_action(task_name: &str, label: &str) -> String {
-    let plan_name = BuildExecutionPlan::task_base_name(task_name);
-    match label {
-        "build" => format!("forge {}", plan_name),
-        "rebuild" => format!("rebuild {}", plan_name),
-        "relink" => format!("relink {}", plan_name),
-        "build:mvp" => format!("bootstrap {}", plan_name),
-        "build:full" => format!("full rebuild {}", plan_name),
-        _ => format!("process {}", plan_name),
-    }
-}
-
-pub fn describe_batch_actions(
-    plan: &BuildExecutionPlan,
-    tasks: &[String],
-    opts: &BuildPlanOptions,
-) -> String {
-    let mut actions = Vec::with_capacity(tasks.len());
-    for task in tasks {
-        actions.push(plan.describe_task(task, opts));
-    }
-    actions.join(", ")
 }
 
 /// Lint `targets` (every indexed plan when empty) and return how many plans

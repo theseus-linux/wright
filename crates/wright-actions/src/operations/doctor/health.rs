@@ -7,7 +7,7 @@ use wright_part::elf;
 use wright_registry::database::{FileType, InstalledPart, Origin, ReadOnlyDb};
 
 /// A single structured finding from the standard checks. Serialized as an
-/// element of the `issues` array in `wright check --json` output; the `check`
+/// element of the `issues` array in `wright doctor --json` output; the `check`
 /// tag names the check that produced the finding.
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "check", rename_all = "kebab-case")]

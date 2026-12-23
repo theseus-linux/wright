@@ -7,7 +7,7 @@ pipeline enforces. Read it once before opening a pull request.
 
 | Tool | Version | Notes |
 |------|---------|-------|
-| Rust | 1.89 or newer | `edition = "2024"`, `zip`, and `rusqlite` require it |
+| Rust | 1.95 or newer | `edition = "2024"`, `netune`, `zip`, and `rusqlite` require it |
 | C toolchain | any | `cc` / `gcc` / `clang`, for vendored C deps |
 | CMake | any | Builds `aws-lc-sys`, pulled in by the TLS transport |
 | pkg-config | any | Locates system libraries at build time |
@@ -46,7 +46,6 @@ cargo test --test integration        # only tests/integration/
 cargo test build_test                # filter by test name substring
 cargo test -p wright-actions         # use cases, foundry, seal, and deploy
 cargo test -p wright-resolve         # target resolution and build waves
-cargo test -p wright-scheduler       # action graph and executor
 cargo test -p wright-registry        # installed state and delivery transactions
 cargo test -p wright-sandbox         # namespace and OverlayFS mechanics
 cargo test -p wright-part            # archives and package validation
@@ -62,7 +61,7 @@ skips into failures; the nightly system job does this. No test contacts the
 network: the `nginx` fixture only validates manifest structure and never
 downloads the tarball.
 
-The CLI system path (`install -> list -> files -> remove`) runs in a disposable
+The CLI system path (`install -> list -> info --files -> remove`) runs in a disposable
 target root:
 
 ```bash
@@ -157,7 +156,7 @@ land before opening non-trivial PRs:
   layers, dependency direction, and architectural red-lines
 - [Module Layout](module-layout.md) — where each subsystem lives
 - [CLI Output & Tracing Design](tracing-output-design.md) — the
-  Cargo-style output model every command must follow
+  Compact Ledger and Live Deck output model every command must follow
 - [Isolation Race Handling](isolation-pitfalls.md) — OverlayFS and
   ETXTBSY traps that bite sandboxed builds
 

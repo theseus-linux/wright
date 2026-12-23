@@ -8,8 +8,8 @@ Wright does not use a single dependency graph for everything.  It maintains **tw
 
 | DAG | Lives In | Edges From | Used For |
 |-----|----------|-----------|----------|
-| **Build Dependency DAG** | `src/resolve/graph.rs` | `build_deps`, `link_deps`, `runtime_deps` | Grouping plans into parallel-safe batches |
-| **Runtime Dependency DAG** | `src/transaction/dag.rs` | `runtime_deps` (from archive metadata) | Ordering part installation within a batch |
+| **Build Dependency DAG** | `crates/wright-resolve/src/graph.rs` | `build_deps`, `link_deps`, `runtime_deps` | Grouping plans into parallel-safe batches |
+| **Runtime Dependency DAG** | `crates/wright-actions/src/transaction/dag.rs` | `runtime_deps` (from archive metadata) | Ordering part installation within a batch |
 
 A build-only dependency (for example a header-only library needed only at compile time) appears in the build DAG but may not need to be deployed before the dependent's runtime files are copied.  Keeping the two DAGs separate lets Wright parallelize compilation as aggressively as possible while still installing runtime dependencies in a safe order.
 
@@ -19,7 +19,7 @@ A build-only dependency (for example a header-only library needed only at compil
 
 ### Edge Construction
 
-`build_dep_map` (`src/resolve/graph.rs`) constructs the graph from the current build set:
+`build_dep_map` (`crates/wright-resolve/src/graph.rs`) constructs the graph from the current build set:
 
 1. Load every plan manifest in the build set.
 2. Build a `part_to_plan` map so that multi-output plans (e.g. `gcc` producing both `gcc` and `libstdc++`) resolve correctly.
@@ -61,7 +61,7 @@ Some valid toolchains contain cycles (e.g. `gcc` needs `binutils`, which needs `
 
 - `collect_phase_deps` computes the full dependency set and, optionally, the MVP (Minimum Viable Product) dependency set.
 - Plans that differ between the two sets are flagged as bootstrap candidates.
-- `inject_bootstrap_passes` (`src/resolve/bootstrap.rs`) adds tasks like `gcc:bootstrap` to the graph.  The bootstrap pass builds with fewer dependencies, breaking the cycle.  A second full `gcc` build then uses the bootstrapped compiler.
+- `inject_bootstrap_passes` (`crates/wright-resolve/src/bootstrap.rs`) adds tasks like `gcc:bootstrap` to the graph.  The bootstrap pass builds with fewer dependencies, breaking the cycle.  A second full `gcc` build then uses the bootstrapped compiler.
 
 ### Rebuild Propagation
 
@@ -81,7 +81,7 @@ When a batch is deployed, the individual parts within that batch may still have 
 
 ### Construction and Sort
 
-`sort_dependencies` (`src/transaction/dag.rs`) performs a DFS-based topological sort on the `ResolvedPart` metadata extracted from the archives:
+`sort_dependencies` (`crates/wright-actions/src/transaction/dag.rs`) performs a DFS-based topological sort on the `ResolvedPart` metadata extracted from the archives:
 
 ```rust
 fn visit_resolved(name, map, visited, visiting, sorted) {

@@ -13,7 +13,7 @@ impl<'a> Forge<'a> {
     pub(super) async fn run_ordered_stage_in_target(&self, stage_name: &str) -> Result<()> {
         if stage_name == "configure" {
             let _permit = if let Some(ref s) = self.configure_lock {
-                Some(s.acquire().await.expect("configure semaphore closed"))
+                Some(s.acquire().await.map_err(|_| WrightError::Cancelled)?)
             } else {
                 None
             };
@@ -25,7 +25,7 @@ impl<'a> Forge<'a> {
                 Some(
                     s.acquire_many(effective_cpu)
                         .await
-                        .expect("compile semaphore closed"),
+                        .map_err(|_| WrightError::Cancelled)?,
                 )
             } else {
                 None
@@ -69,7 +69,7 @@ impl<'a> Forge<'a> {
     pub(super) async fn run_ordered_stage(&self, stage_name: &str) -> Result<()> {
         if stage_name == "configure" {
             let _permit = if let Some(ref s) = self.configure_lock {
-                Some(s.acquire().await.expect("configure semaphore closed"))
+                Some(s.acquire().await.map_err(|_| WrightError::Cancelled)?)
             } else {
                 None
             };
@@ -80,7 +80,7 @@ impl<'a> Forge<'a> {
                 Some(
                     s.acquire_many(effective_cpu)
                         .await
-                        .expect("compile semaphore closed"),
+                        .map_err(|_| WrightError::Cancelled)?,
                 )
             } else {
                 None

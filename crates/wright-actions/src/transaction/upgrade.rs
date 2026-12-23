@@ -1,16 +1,14 @@
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tracing::{debug, info, warn};
 
 use crate::error::{Result, WrightError};
 use crate::transaction::context::TransactionContext;
 use crate::transaction::fs::{collect_config_paths, collect_file_entries, copy_entries_to_root};
 use crate::transaction::hooks::{log_running_hook, read_hooks, run_deploy_script};
-use wright_model::version::{self, Version};
+use wright_model::version::Version;
 use wright_part::archive;
-use wright_registry::database::{
-    Dependency, FileType, HistoryAction, InstalledDb, NewPart, SessionContext,
-};
+use wright_registry::database::{FileType, HistoryAction, InstalledDb, NewPart, SessionContext};
 
 use super::{ensure_plan_registered, self_replace_relations};
 
@@ -326,39 +324,11 @@ pub async fn upgrade_part(
         .await?
         .expect("updated package exists");
 
-    for (path, owner_name) in shadows {
-        if let Some(owner_part) = db.get_part(&owner_name).await? {
-            let diverted_to = if divert_paths.contains(&path) {
-                let mut p = PathBuf::from(&path);
-                let mut os = p.file_name().unwrap().to_os_string();
-                os.push(".wright-diverted");
-                p.set_file_name(os);
-                Some(p.to_string_lossy().to_string())
-            } else {
-                None
-            };
-            let _ = db
-                .record_shadowed_file(
-                    &path,
-                    owner_part.id,
-                    updated_part.id,
-                    diverted_to.as_deref(),
-                )
-                .await;
-        }
-    }
+    super::record_shadowed_files(db, updated_part.id, &shadows, &divert_paths).await?;
 
     db.replace_files(updated_part.id, &new_entries).await?;
 
-    let mut deps = Vec::new();
-    for d in &partinfo.runtime_deps {
-        let (name, constraint) = version::parse_dependency(d).unwrap_or_else(|_| (d.clone(), None));
-        deps.push(Dependency {
-            // See deploy: edges key on the deployed part (output) name.
-            name: version::dep_output_name(&name).to_string(),
-            version_constraint: constraint.map(|c| c.to_string()),
-        });
-    }
+    let deps = super::parse_runtime_deps(&partinfo.runtime_deps);
     db.replace_dependencies(updated_part.id, &deps).await?;
 
     self_replace_relations(db, updated_part.id, &partinfo).await?;

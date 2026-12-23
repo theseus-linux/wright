@@ -31,13 +31,10 @@ build_deps = ["binutils:default", "glibc:default", "gcc:default"]  # gcc needs i
 build_deps = ["binutils:default", "glibc:default"]     # MVP: build without gcc in deps
 ```
 
-Wright detects the cycle automatically and schedules:
+Wright detects the cycle automatically and schedules two passes across two waves:
 
-```
-    Planning 2 packages across 2 batches
-    Building batch 1/2: bootstrap gcc, build binutils    ← first pass, no gcc dep
-    Building batch 2/2: full rebuild gcc                 ← second pass, full deps
-```
+1. **Wave 1**: `gcc:bootstrap` (MVP pass without `gcc` in `build_deps`) and `binutils`
+2. **Wave 2**: `gcc` (full rebuild with all dependencies restored)
 
 ## Test the MVP Pass Explicitly
 

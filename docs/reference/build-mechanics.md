@@ -11,7 +11,7 @@ when work is skipped or repeated.
 
 | Location | Purpose | Typical contents | Lifecycle |
 |----------|---------|------------------|-----------|
-| `forge_dir` (default `/var/tmp/wright/workshop`) | Live working directory for a build | `work/`, `staging/`, `outputs/`, `logs/` | Scratch/workspace; may be deleted and recreated freely |
+| `forge_dir` (default `/var/tmp/wright/workshop`) | Live working directory for a build | `source/`, `base/`, `target/`, `layers/`, `staging/`, `outputs/`, `logs/` | Scratch/workspace; may be deleted and recreated freely |
 | `source_dir` (default `/var/lib/wright/sources`) | Reusable source input cache | Downloaded tarballs, zip files, git source snapshots | Persistent cache across builds |
 
 ### How the two layers relate
@@ -90,9 +90,6 @@ output directories are created:
 During sub-part staging, the main part's output is mounted read-only at
 `/main-part` (and available via `${MAIN_STAGING_DIR}`).
 
-
-set to that subdirectory (the common case for tarballs that unpack into
-
 ## Log Files
 
 Every pipeline stage writes a log file under `logs/`:
@@ -110,7 +107,7 @@ Each file contains:
 ```
 === Stage: compile ===
 === Exit code: 0 ===
-=== Working dir: /var/tmp/wright/workshop/zlib-1.3.1/work ===
+=== Working dir: /var/tmp/wright/workshop/zlib-1.3.1/target ===
 
 --- script ---
 make
@@ -140,10 +137,11 @@ Even when builds and installations are triggered under privileged execution (`su
 
 ### On failure
 
-When a stage exits non-zero, the last 40 lines of stderr (or stdout if stderr
-is empty) are printed to the terminal directly. The full output is always in
-the log file. Logs from the failed run are **preserved** — they are only
-overwritten on the next build attempt.
+When a stage exits non-zero, the last lines of stderr (or stdout if stderr
+is empty) are printed to the terminal directly (12 lines inline in the
+completion ledger, up to 20 lines in the fatal diagnostic panel). The full
+output is always in the log file. Logs from the failed run are **preserved** —
+they are only overwritten on the next build attempt.
 
 **Golden Standard:** Wright automatically maps internal sandbox paths back to
 their corresponding variables in error messages. If a script fails, you will
@@ -161,10 +159,8 @@ path.
 | `--fresh` then build | deleted first | recreated | recreated | recreated | cleared |
 | `--no-cache` build | **purged first** | recreated | recreated | recreated | cleared |
 
-On a build-cache hit, Wright recreates the working directories first, then
-extracts the cached snapshot into `build_root`. Because `work/` is not part of
-that snapshot, the resulting `work/` directory exists but contains no restored
-source tree.
+On a build-cache hit, Wright skips `Fetch` and `Forge` and restores the cached
+archive directly into `parts_dir`.
 
 ## Source Cache
 
@@ -189,8 +185,9 @@ Before extraction, each source is verified against its `sha256` checksum from
 re-downloaded. Local path sources use `"SKIP"` as their checksum and bypass
 verification.
 
-The source cache is only consulted when Wright needs to materialize `work/`
-again. If `work/` is reusable, it is not used in that run.
+The source cache is only consulted when Wright needs to materialize `source/`
+again. If `source/` is reusable (`.charge_prepared` matches and no source is
+volatile), the source cache is not used in that run.
 
 `--no-cache` transactionally purges this directory and the CAS `store_dir`
 before building. Verified pinned `http` entries — files whose bytes hash to the
@@ -234,9 +231,9 @@ After a successful build the part is packed into a part file and placed in
 
 ```
 <parts_dir>/
-├── zlib-1.3.1-1-x86_64.wright.tar.zst
-├── zlib-devel-1.3.1-1-x86_64.wright.tar.zst  # sub-part
-└── ...
+└── zlib/
+    ├── zlib-1.3.1-1-x86_64.wright.tar.zst
+    └── zlib-devel-1.3.1-1-x86_64.wright.tar.zst  # sub-part
 ```
 
 part filename format:
@@ -291,7 +288,7 @@ directory is left intact for inspection after the build completes.
 
 `--fresh` and `--force` address orthogonal concerns and compose naturally:
 - `--fresh` — force a clean `layers/` re-extraction; clears all stage checkpoints
-- `--force` — force seal to re-slice `outputs/` from `staging/` (the archive itself is always rewritten) **and** re-run all pipeline stages even when their checkpoints exist
+- `--force` — re-run all forge stages even when their checkpoints exist (and bypass CAS during `install`/`upgrade`). Note that `seal` always slices `outputs/` freshly from `staging/` and rewrites the archive (ADR-0072).
 - `--fresh --force` — "start completely from scratch": re-extract sources, re-run all stages, and always write a new part
 - `--no-cache` — a strictly stronger, explicit mode (ADR-0057): transactionally purge the unverifiable source cache and the CAS store (verified pinned inputs are kept), refetch every unproven source, and deny every reuse decision. `--force` and `--fresh` keep their meanings; `--no-cache` does not redefine them.
 

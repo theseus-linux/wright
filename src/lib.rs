@@ -1,17 +1,16 @@
 pub mod cli;
 
+pub use wright_actions::{cli_action, cli_output, cli_span, cli_warn, errln, out, outln};
 pub use wright_actions::{
-    action, config, error, foundry, identify, isolation, ledger, operations, query, resolve, seal,
+    config, error, foundry, identify, isolation, ledger, operations, query, resolve, seal,
     transaction,
 };
-pub use wright_actions::{cli_action, cli_output, cli_span, cli_warn, errln, out, outln};
 
 pub use wright_cache as cache;
 pub use wright_plan as plan;
 pub use wright_registry as registry;
 pub use wright_registry::database;
 pub use wright_sandbox as sandbox;
-pub use wright_scheduler as scheduler;
 
 pub mod delivery {
     pub use wright_registry::delivery::*;

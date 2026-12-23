@@ -10,7 +10,7 @@
 
 | Artifact | Default path | Lookup method | Role |
 |----------|--------------|---------------|------|
-| Part archives | `/var/lib/wright/parts/*.wright.tar.zst` | scan `parts_dir` and read `.PARTINFO` | Local archive inventory for install, upgrade, merge |
+| Part archives | `/var/lib/wright/parts/<plan>/*.wright.tar.zst` | scan `parts_dir` and read `.PARTINFO` | Local archive inventory for install, upgrade, and repair |
 | Ledger | `/var/lib/wright/ledger/` | plain files per plan (ADR-0041) | build-cost records (`<plan>/builds.jsonl`) and plan-source snapshots (`<plan>/snapshots/`) |
 
 ## Migration System
@@ -51,7 +51,7 @@ Commands that mutate shared state take process locks in one fixed order
 
 | Order | Lock file | Held by |
 |-------|-----------|---------|
-| 1 | `cmd-wright.lock` | `install`, `upgrade`, `clean` (not `-n`), `launch` (not `-n`), `doctor --repair` (not `-n`), `doctor --restore`, `remove`, `merge`, `provide` |
+| 1 | `cmd-wright.lock` | `install`, `upgrade`, `clean` (not `-n`), `launch` (not `-n`), `db repair` (not `-n`), `db restore`, `db provide`, `remove` |
 | 2 | `cmd-build.lock` | `build`; also held by any command that purges caches or deletes forge workspaces |
 | 3 | `db-<file>.lock` | `InstalledDb::open` |
 
@@ -217,7 +217,7 @@ erDiagram
 | `history.part_name` | `parts.name` at transaction time | Historical install, upgrade, remove subject |
 | `history.session_id` | `delivery_transactions.id` (legacy) | Logical grouping for history records |
 | `plans.plan_checksum` | ledger snapshot file `<plan>/snapshots/*-<checksum>.toml` | Seal-time provenance hash; the ledger file holds the matching raw plan source when a deployed part carried `.PLANSRC` (ADR-0041). Soft pointer — NULL or a missing file is valid. |
-| `plans.source_checksums` | `.PARTINFO` `[provenance] source_checksums` in the deployed parts | Per-source audit lines, content-addressed for `local` sources (ADR-0023, ADR-0055). Rebuilt from part archives by `wright db reindex` (ADR-0043). A set that is absent or not content-addressed makes drift comparison abstain rather than report a false "up to date". |
+| `plans.source_checksums` | `.PARTINFO` `[provenance] source_checksums` in the deployed parts | Per-source audit lines, content-addressed for `local` sources (ADR-0023, ADR-0055). Rebuilt from part archives by `wright db repair` (ADR-0043). A set that is absent or not content-addressed makes drift comparison abstain rather than report a false "up to date". |
 
 ## Removed Databases
 

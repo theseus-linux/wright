@@ -1,7 +1,7 @@
 # Isolation Race Handling
 
 Known race conditions and filesystem traps that every contributor should
-understand before touching `src/isolation/`, pipeline execution, or build
+understand before touching `crates/wright-sandbox/`, pipeline execution, or build
 output slicing.
 
 For the user-facing architecture model, see
@@ -83,15 +83,15 @@ during tight parallel exec windows.
 
 ### Fix layered defence
 
-1. **Multi-lowerdir OverlayFS with per-task upper** (`src/isolation/native/run.rs`):
+1. **Multi-lowerdir OverlayFS with per-task upper** (`crates/wright-sandbox/src/native/run.rs`):
    host system directories are mounted as lower layers and each task gets a
    private upper/work pair.  If a file is opened for writing through the
    overlay path, copy-up moves it to the task-private upper layer.
 
-2. **execvp retry loop** (`src/isolation/native/run.rs`): 8 retries with
+2. **execvp retry loop** (`crates/wright-sandbox/src/native/run.rs`): 8 retries with
    exponential backoff for the top-level `execvp(command)` call.
 
-3. **Stage-level retry** (`src/foundry/forge/execute.rs`): when a pipeline stage
+3. **Stage-level retry** (`crates/wright-actions/src/foundry/forge/execute.rs`): when a pipeline stage
    exits with code 126 and its output contains "Text file busy", the stage
    is retried up to 10 times with capped exponential backoff (200ms-1000ms
    base) and randomized jitter on each delay.  This catches ETXTBSY from
@@ -190,7 +190,7 @@ you cannot `rmdir` a directory that is itself a mount point.
 
 ### Fix in place
 
-`force_clean_dir` (`src/foundry/layers.rs`) wraps every `Foundry::clean` removal:
+`force_clean_dir` (`crates/wright-actions/src/foundry/layers.rs`) wraps every `Foundry::clean` removal:
 
 1. Attempt `remove_dir_all`. Return on success or `NotFound`.
 2. On `EBUSY`, call `detach_mounts_under(path)`:
@@ -216,7 +216,7 @@ mode here is exactly that the original process is gone.
 
 ### Prevention
 
-- Do not bypass `Forger::clean` with a direct `remove_dir_all` of build
+- Do not bypass `Foundry::clean` with a direct `remove_dir_all` of build
   artifacts. The helper is the right entry point for forge-directory
   cleanup.
 - When adding new mounts under the forge directory, ensure they are
@@ -247,7 +247,7 @@ trap remains live for unprivileged builds on resume and cleanup.
 
 ### Fix in place
 
-`remove_tree_force` (`src/foundry/layers.rs`) restores owner `rwx` on every
+`remove_tree_force` (`crates/wright-actions/src/foundry/layers.rs`) restores owner `rwx` on every
 directory in a tree before removing it.  All forge-side recursive
 removals (layer dirs, isolation scratch dirs, `base/`, `force_clean_dir`)
 route through it.

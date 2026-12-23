@@ -1,6 +1,17 @@
+pub(crate) fn write_stderr_line(args: std::fmt::Arguments<'_>) {
+    let mut stderr = std::io::stderr().lock();
+    let _ = stderr
+        .write_fmt(args)
+        .and_then(|()| stderr.write_all(b"\n"))
+        .and_then(|()| stderr.flush());
+}
+
 macro_rules! errln {
+    () => {
+        $crate::write_stderr_line(format_args!(""))
+    };
     ($($arg:tt)*) => {
-        eprintln!($($arg)*)
+        $crate::write_stderr_line(format_args!($($arg)*))
     };
 }
 pub(crate) use errln;

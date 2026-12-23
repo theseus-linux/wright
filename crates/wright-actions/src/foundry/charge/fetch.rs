@@ -3,7 +3,7 @@ use tracing::{debug, warn};
 
 use crate::error::{Result, WrightError};
 use crate::foundry::variables;
-use crate::util::{checksum, download, progress};
+use crate::util::{checksum, progress};
 use wright_plan::manifest::{PlanManifest, Source};
 
 use super::Charge;
@@ -62,7 +62,7 @@ impl Charge {
                         .network_pool
                         .acquire()
                         .await
-                        .expect("network semaphore closed");
+                        .map_err(|_| WrightError::Cancelled)?;
                     let charge = self.clone();
                     let url = processed_url.clone();
                     let r#ref = processed_ref.clone();
@@ -141,16 +141,10 @@ impl Charge {
                         .network_pool
                         .acquire()
                         .await
-                        .expect("network semaphore closed");
-                    let url = processed_url.clone();
-                    let dest_owned = dest.clone();
-                    let timeout = self.download_timeout;
-                    let scope = manifest.metadata.name.clone();
-                    tokio::task::spawn_blocking(move || {
-                        download::download_file(&url, &dest_owned, timeout, &scope)
-                    })
-                    .await
-                    .map_err(|e| WrightError::context("download join", e))??;
+                        .map_err(|_| WrightError::Cancelled)?;
+                    self.downloader
+                        .download_file(&processed_url, &dest, &manifest.metadata.name)
+                        .await?;
                     if !skip_verify {
                         let actual_hash = checksum::sha256_file(&dest).map_err(|error| {
                             WrightError::diagnostic_with_source(

@@ -118,8 +118,8 @@ pub fn lint_repository(index: &PlanIndex) -> Result<Vec<LintDiagnostic>> {
                     .join(", ")
             ),
             help: Some(
-                "the earliest root in plans_dir/extra_plans_dirs wins; remove or rename the \
-                 duplicate if the override is unintended"
+                "the earliest configured repository ([[repos]] / repos.d/, or plans_dir/extra_plans_dirs) wins; \
+                 remove or rename the duplicate if the override is unintended"
                     .to_string(),
             ),
         });
@@ -142,8 +142,8 @@ pub fn lint_repository(index: &PlanIndex) -> Result<Vec<LintDiagnostic>> {
                     .join(", ")
             ),
             help: Some(
-                "the earliest root in plans_dir/extra_plans_dirs wins; remove or rename the \
-                 duplicate if the override is unintended"
+                "the earliest configured repository ([[repos]] / repos.d/, or plans_dir/extra_plans_dirs) wins; \
+                 remove or rename the duplicate if the override is unintended"
                     .to_string(),
             ),
         });

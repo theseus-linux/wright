@@ -1,9 +1,10 @@
 # Delivery Recovery Design
 
 Wright's delivery workflow (`wright install`, `wright upgrade`, `wright launch`)
-runs three phases for each DAG wave: **build** (foundry), **seal** (package), and
-**deploy** (install to system).  A crash during delivery must not leave the
-system corrupted or require the user to manually undo half-finished work.
+runs four execution phases for each DAG wave: **fetch** (charge), **build**
+(forge), **seal** (mold + archive), and **deploy** (install to system).  A crash
+during delivery must not leave the system corrupted or require the user to
+manually undo half-finished work.
 
 The recovery architecture has two layers, each with a different source of truth:
 
@@ -149,7 +150,7 @@ user only pays the cost of re-deploying.
 
 ## Per-Part Rollback Journal (unchanged)
 
-`RollbackState` (`src/transaction/rollback.rs`) remains active as the
+`RollbackState` (`crates/wright-actions/src/transaction/rollback.rs`) remains active as the
 lowest-level safety net for individual file mutations within each
 `TransactionContext`.  It tracks every file creation, backup, and symlink
 change in a JSON-Lines journal, `fsync`-ed before each mutation.  On crash,

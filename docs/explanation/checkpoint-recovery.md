@@ -41,7 +41,7 @@ Plans whose sources are **volatile** — `git_metadata = true`, or an `http`
 chain in. The forge does not honour checkpoints for them at all: every stage
 re-runs.
 
-## The `.wright-pipeline.json` state machine
+## The `.wright-checkpoint.json` state machine
 
 Each build sandbox stores its execution history in a JSON file at the build
 root:
@@ -149,33 +149,33 @@ For each stage N, the engine performs an atomic three-step cycle:
 
 ### Global source cache
 
-The `fetch` stage does not copy source tarballs into the sandbox.  Instead it
-creates **hard-links** from the global source cache into `layers/01-fetch/`.
+The `Fetch` (`Charge`) step does not copy source tarballs into the sandbox
+working tree. Instead it caches downloaded tarballs and git snapshots in
+`source_dir` and extracts or hard-links them into `build_root/source/`.
 
-The global cache lives at `~/.cache/wright/sources/` (or `/var/cache/wright/sources/`
-for the system instance) and uses CAS filenames: `[sha256_hash]-[filename]`.
+The global cache lives at `/var/lib/wright/sources/` by default (configurable
+via `general.source_dir`) and uses CAS filenames: `[sha256_hash]-[filename]`.
 
 ```
-~/.cache/wright/sources/
+/var/lib/wright/sources/
 ├── a51897bf1d2e-nginx-1.25.3.tar.gz
 ├── b3f4a6219c8d-zlib-1.3.1.tar.xz
 └── linux-master-1a2b3c4d.tar.zst   # git source snapshot
 ```
 
-This design decouples network downloads from sandbox pipeline:
+This design decouples network downloads from sandbox execution:
 
-- Deleting a build sandbox (or running `wright clean`) removes only the
-  hard-links in `layers/01-fetch/`.
-- The global cache files remain safe because each hard-link increments the
-  inode's reference count — the file is only deleted when **all** hard-links
-  (including the global cache's own directory entry) are removed.
-- Multiple concurrent builds of the same source share the same inode,
-  saving disk space.
+- Deleting a build sandbox (or running `wright clean`) removes only
+  `build_root/source/` and the stage directories.
+- The global cache files remain safe until explicitly reclaimed with
+  `wright clean --sources` or a cold `--no-cache` build.
+- Multiple concurrent builds of the same source share the same cached
+  archive, saving disk space and bandwidth.
 
 ## Smart resume algorithm
 
-When `wright build` runs (with or without the `--resume` flag), the engine
-performs a four-step protocol:
+When `wright build` runs (resuming automatically from valid checkpoints unless
+`--fresh` or `--force` is passed), the engine performs a four-step protocol:
 
 ### 1. Compute expected hashes
 
@@ -189,7 +189,7 @@ for each stage in pipeline order:
 
 ### 2. Find the rewind point
 
-Walk through `.wright-pipeline.json` from first stage to last, comparing
+Walk through `.wright-checkpoint.json` from first stage to last, comparing
 stored records against expected hashes:
 
 ```
@@ -211,7 +211,7 @@ Corresponding layer directories are deleted:
 
 ```
 for each stage from rewind_point to end:
-    .wright-pipeline.json: set status = PENDING, clear input_hash
+    .wright-checkpoint.json: set status = PENDING, clear input_hash
     rm -rf layers/<stage>/
 ```
 
@@ -220,16 +220,16 @@ and JSON records remain intact, avoiding redundant work.
 
 ### 4. Execute from N
 
-The engine begins the mount/execute/commit cycle starting at the rewind
-point and continues through the last stage.  The accumulated lowerdir stack
-already contains all preserved layers.
+The engine rebuilds `base/` from `source/` plus all preserved layers, then runs
+the populate/execute/harvest cycle starting at the rewind point and continuing
+through the last stage.
 
 ## Resilience guarantees
 
 | Scenario | Cost |
 |----------|------|
-| Delete build sandbox | Only hard-links in `01-fetch` are removed; global cache untouched |
-| Failed `make` | Dirty `.o` files in `06-compile` are erased; clean upperdir on retry |
+| Delete build sandbox | Only `build_root/` is removed; global `source_dir` cache untouched |
+| Failed `make` | Dirty `.o` files in `layers/03-compile/` are erased; pristine `target/` populated from `base/` on retry |
 | Changed `./configure` flags | Everything from `configure` forward is rewound and rebuilt; `fetch` and `extract` are preserved |
 | Changed source URL | The source digest changes, so charge re-materializes and the whole pipeline is rewound |
 | Edited a `local` source file | The source digest changes, so charge re-copies the file and every stage is rewound (ADR-0054) |

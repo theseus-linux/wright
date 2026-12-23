@@ -1,29 +1,31 @@
 # Logging
 
 Where Wright writes logs and how to control verbosity. For the design rationale
-see [ADR-0021](../adr/0021-cargo-style-span-driven-output.md).
+see [ADR-0068](../adr/0068-compact-ledger-and-live-deck-cli.md) and
+[ADR-0060](../adr/0060-typed-diagnostics-and-single-fatal-error-boundary.md).
 
 ## Output Surfaces
 
 | Surface | What | Where |
 |---------|------|-------|
-| Scrolling CLI lines | Cargo-style 12-col verb-aligned actions and `warning:` / `error:` messages | stderr |
-| Transient CLI row | One aggregate progress line for all in-flight spans | bottom of terminal (stderr) |
+| Append-only completion ledger | Column-12 aligned completed macro events, previews, and `warning:` / `error:` messages | stderr |
+| Ephemeral Live Deck | Height-capped transient bottom block for in-flight `fetch` / `build` / `seal` / `deploy` workers | bottom of terminal (stderr) |
 | Diagnostic file log | Structured JSON, full event/field context | `<logs_dir>/wright.log.YYYY-MM-DD` |
 | Build tool log | Per-stage stdout/stderr from build commands (`make`, etc.) | `<forge_dir>/<plan>-<version>/logs/<stage>.log` |
 
-When stderr is not a TTY, the transient row is disabled: Wright writes only
-the persistent lines, without carriage returns or erase sequences. stdout is
-reserved for machine-readable query output and pipeline data.
+When stderr is not a TTY, the Live Deck is disabled: Wright writes a plain
+real-time macro lifecycle stream without carriage returns or ANSI cursor
+control. stdout is reserved for machine-readable query output (`list`, `info`,
+`doctor`, `lint`).
 
 ## Colour
 
 `--color=auto|always|never` controls colour output. `auto` (the default) emits
 colour only when stderr is a TTY and `NO_COLOR` is unset. `always` forces
 colour even when stderr is redirected; `never` emits no colour escapes.
-Dynamic progress erase/redraw sequences remain when the row is active on a
-TTY. Only the 12-column status word, the `warning:` / `error:` prefix, and the
-blue diagnostic symbols are coloured.
+Dynamic Live Deck erase/redraw sequences remain active only on interactive
+TTYs. Only the status column, `warning:` / `error:` prefixes, and diagnostic
+markers are coloured.
 
 ## Verbosity
 
@@ -74,13 +76,13 @@ diagnostic file log for cross-run history.
 
 ## Field Conventions
 
-Events and spans use the following well-known fields. The CLI layers (scroll
-and aggregate progress) read them; the file layer logs them all.
+Events and spans use the following well-known fields. The CLI layers (ledger
+and Live Deck) read them; the file layer logs them all.
 
 | Field | Type | Purpose |
 |-------|------|---------|
-| `verb` | string | Drives the 12-col scrolling verb column and the aggregate row's status word |
-| `target` | string | The thing being acted on (plan, file, batch) — span field, rendered as `target(stage)` on the aggregate row |
+| `verb` | string | Drives the column-12 ledger verb and Live Deck stage label |
+| `target` | string | The thing being acted on (plan, file, batch) — span field rendered on the Live Deck |
 | `plan_name` | string | Plan scope |
 | `stage_name` | string | Forge stage |
 | `event` | string | Stable event slug for aggregation (e.g. `forge.started`) |

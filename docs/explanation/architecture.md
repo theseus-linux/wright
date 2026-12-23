@@ -10,17 +10,18 @@ execution without exposing additional commands to users. See
 
 | CLI surface | Role |
 |-------------|------|
+| `wright sync` | synchronize declarative remote plan repositories (`[[repos]]`) |
 | `wright build` | build plan outputs and (with `--seal`) maintain archives in `parts_dir` |
 | `wright install`, `wright upgrade`, `wright remove`, `wright launch`, `wright db` | apply locally available parts or maintain the registry on a target root |
-| `wright image` | package a launched root as squashfs or a hybrid BIOS/UEFI ISO |
+| `wright image` | export a launched root as a read-only squashfs rootfs image and manifest |
 
 ## Data Flow
 
 ```mermaid
 flowchart LR
     Plan["plan.toml"] --> Resolve["wright-resolve"]
-    Resolve --> ActionGraph["Action DAG"]
-    ActionGraph --> Fetch["wright-actions (Fetch)"]
+    Resolve --> Waves["Build Waves"]
+    Waves --> Fetch["wright-actions (Fetch)"]
     Fetch --> Build["wright-actions (Build / Forge)"]
     Build --> Staging["staging/"]
     Staging --> Seal["wright-actions (Seal / Mold)"]
@@ -29,30 +30,29 @@ flowchart LR
 ```
 
 `wright install` and `wright launch` are source-first convergence operations. They
-resolve requested plans into a Package DAG, lower that plan into an Action DAG with
-point-to-point pipelining edges, and execute atomic actions concurrently through the
-scheduler before committing state.
+resolve requested plans into a Package DAG and topological build waves, then
+execute `Fetch → Build → Seal → Deploy` concurrently per wave before committing
+state.
 
 ## Internal Layers (ADR-0048)
 
 ```text
 Layer 5: CLI (wright)
 Layer 4: Application Actions (wright-actions)
-Layer 3: Planning & Scheduling (wright-resolve, wright-scheduler)
+Layer 3: Planning & Resolution (wright-resolve)
 Layer 2: Infrastructure & Storage (wright-registry, wright-cache, wright-ledger,
                                   wright-lock, wright-sandbox, wright-config,
                                   wright-part, wright-plan)
 Layer 1: Shared Values (wright-model)
 ```
 
-Within Layer 3, `wright-resolve` depends on `wright-scheduler`: resolution produces the
-package graph that the scheduler lowers into an action graph. `wright-actions` sits above both
-and owns the use cases that drive them.
+`wright-resolve` produces the Package DAG and topological build waves.
+`wright-actions` sits above it and owns the command use cases that drive
+`Fetch → Build → Seal → Deploy`.
 
 - **`cli`**: Subcommand argument definitions and terminal rendering.
-- **`wright-scheduler`**: Action DAG representation, compiler (`ActionPlanner`), and async concurrency executor (`ActionScheduler`).
 - **`wright-resolve`**: Pure-computation Package DAG solver, cycle breaking, and dependency closure expansion.
-- **`wright-actions`**: Execution handlers for the 9 canonical action atoms (Foundry sandbox builds, sealing archives, and live-system deployment transactions).
+- **`wright-actions`**: Command workflows and physical execution (Foundry fetch/forge, Mold/Seal archives, and live-system deployment transactions).
 - **`wright-sandbox`**: Low-level Linux container mechanics (Mount/PID/User namespaces, OverlayFS, and resource cgroups).
 - **`wright-registry`**: SQLite relational index of deployed parts, files, and dependencies (`InstalledDb`, `RegistryQuery`).
 - **`wright-cache`**: Build artifact reuse cache (`BuildCache`) for zero-second compilation bypass.
@@ -77,7 +77,7 @@ and owns the use cases that drive them.
 - remove parts and cascade orphan cleanup
 - verify and inspect the live system
 - run `install` as the high-level convergence operation:
-  resolve targets, compile action graph, and execute pipelined actions
+  resolve targets, compute build waves, and execute `Fetch → Build → Seal → Deploy`
 - run `launch` to fill a fresh target root from plans or folios, sharing
   the deploy transaction code with the live-system commands
 

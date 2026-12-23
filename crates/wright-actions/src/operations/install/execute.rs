@@ -1433,7 +1433,6 @@ fn compute_cas_hits(
 /// Build the flat 4-column preview rows (ADR-0068), preserving DFS order and
 /// computing each plan's exact start-to-end execution range from CAS and forge
 /// checkpoints.
-#[allow(clippy::too_many_arguments)]
 async fn build_resolution_rows(
     plan: &BuildExecutionPlan,
     foundry: &Foundry,

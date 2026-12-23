@@ -100,7 +100,7 @@ workspaces into the new root:
 
 ```mermaid
 flowchart LR
-    Work["host work/"] -->|read-write| Build["/build"]
+    Target["host target/"] -->|read-write| Build["/build"]
     Staging["host staging/"] -->|read-write| Output["/output"]
     Deps["dependency outputs"] -->|read-only| Mounts["declared dependency mount points"]
 ```

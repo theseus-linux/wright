@@ -517,7 +517,7 @@ mod tests {
         .unwrap();
 
         // Plan-level queries back the universal plan/output identifier used
-        // by `wright files` and `wright remove`; the parts above exercise
+        // by `wright info --files` and `wright remove`; the parts above exercise
         // the lookup across two plans.
         let toolchain_parts = db.get_parts_by_plan("toolchain").await.unwrap();
         assert_eq!(toolchain_parts.len(), 2);

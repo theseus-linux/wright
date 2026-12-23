@@ -11,7 +11,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use crate::error::{Result, WrightError};
 use wright_part::system::SystemManifest;
@@ -260,7 +259,7 @@ pub async fn execute_image(request: ImageRequest) -> Result<ImageOutcome> {
     let bytes = fs::metadata(&output)
         .map_err(|e| WrightError::context(format!("stat {}", output.display()), e))?
         .len();
-    let sha256 = sha256_file(&output)?;
+    let sha256 = crate::util::checksum::sha256_file(&output)?;
     let image_manifest = ImageManifest {
         format: IMAGE_MANIFEST_FORMAT,
         image_format: request.format.as_str().to_string(),
@@ -365,24 +364,6 @@ fn require_nonempty_file(path: &Path, label: &str) -> Result<()> {
         )));
     }
     Ok(())
-}
-
-fn sha256_file(path: &Path) -> Result<String> {
-    use std::io::Read;
-    let mut file = fs::File::open(path)
-        .map_err(|e| WrightError::context(format!("open {} for hashing", path.display()), e))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|e| WrightError::context(format!("read {} for hashing", path.display()), e))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
 }
 
 #[cfg(test)]

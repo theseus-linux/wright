@@ -172,18 +172,6 @@ impl From<crate::isolation::IsolationError> for WrightError {
     }
 }
 
-impl From<wright_scheduler::SchedulerError> for WrightError {
-    fn from(error: wright_scheduler::SchedulerError) -> Self {
-        match error {
-            wright_scheduler::SchedulerError::Cancelled => Self::Cancelled,
-            wright_scheduler::SchedulerError::Io { path, source } => {
-                Self::context(format!("I/O error at {}", path.display()), source)
-            }
-            error => Self::ForgeError(error.to_string()),
-        }
-    }
-}
-
 /// A single task that failed (or panicked) while its batch ran in parallel.
 ///
 /// Tasks within one batch have no inter-dependencies, so a failure never

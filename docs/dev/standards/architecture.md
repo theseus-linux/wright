@@ -21,10 +21,8 @@ a higher layer may depend on lower layers, never the reverse.
 │ Layer 4: Application actions                                         │
 │   `wright-actions`  Foundry, Seal, Deploy use cases                  │
 ├──────────────────────────────────────────────────────────────────────┤
-│ Layer 3: Planning and scheduling                                     │
+│ Layer 3: Planning and resolution                                     │
 │   `wright-resolve`    target resolution, Package DAG, build waves    │
-│   `wright-scheduler`  Action DAG and planner                         │
-│   (within this layer `wright-resolve` depends on `wright-scheduler`) │
 ├──────────────────────────────────────────────────────────────────────┤
 │ Layer 2: Infrastructure and storage                                  │
 │   `wright-registry`   installed index and delivery transactions      │
@@ -45,18 +43,16 @@ The actual internal edges are:
 
 | Crate | May depend on |
 | :--- | :--- |
-| `wright` (root) | every workspace crate except `wright-model` |
-| `wright-actions` | `wright-{cache,config,ledger,lock,model,part,plan,registry,resolve,sandbox,scheduler}` |
-| `wright-resolve` | `wright-{config,ledger,model,part,plan,registry,scheduler}` |
-| `wright-scheduler` | nothing internal |
-| `wright-registry` | `wright-{ledger,lock}` |
+| `wright` (root) | `wright-{actions,cache,lock,part,plan,registry,sandbox}` (and re-exports from `wright-actions`) |
+| `wright-actions` | `wright-{cache,config,ledger,lock,model,part,plan,registry,resolve,sandbox}` |
+| `wright-resolve` | `wright-{config,model,part,plan,registry}` |
+| `wright-registry` | `wright-lock` |
 | `wright-part`, `wright-plan`, `wright-config`, `wright-sandbox` | `wright-model` |
 | `wright-cache`, `wright-ledger`, `wright-lock`, `wright-model` | nothing internal |
 
 Cargo rejects cycles, but it permits an edge that inverts a layer. Adding such an edge is an
-architectural change: it requires an ADR and an update to this table. Two edges stay inside
-their layer: `wright-resolve` depends on `wright-scheduler`, and `wright-registry` depends on
-`wright-ledger` and `wright-lock`.
+architectural change: it requires an ADR and an update to this table. Within Layer 2,
+`wright-registry` depends on `wright-lock`.
 
 ---
 

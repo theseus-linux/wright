@@ -11,7 +11,6 @@ mod integration {
     mod cli_test;
     mod diagnostic_test;
     mod diversion_test;
-    mod dual_dag_scheduler_test;
     mod force_test;
     mod install_pipeline_test;
     mod install_test;

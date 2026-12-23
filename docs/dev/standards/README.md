@@ -26,7 +26,7 @@ For hands-on work, start with:
 
 - [`../contributing.md`](../contributing.md) — build prerequisites, test commands, commit style, and the PR workflow.
 - [`../module-layout.md`](../module-layout.md) — the living crate-by-crate layout and placement rules.
-- [`../tracing-output-design.md`](../tracing-output-design.md) — the Cargo-style output model every command follows.
+- [`../tracing-output-design.md`](../tracing-output-design.md) — the Compact Ledger and Live Deck output model every command follows.
 - [`../isolation-pitfalls.md`](../isolation-pitfalls.md) — OverlayFS and `ETXTBSY` traps in sandboxed builds.
 
 ---

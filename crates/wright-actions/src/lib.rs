@@ -8,7 +8,6 @@ pub use wright_config as config;
 pub use wright_resolve as resolve;
 pub use wright_sandbox as isolation;
 pub use wright_sandbox::cancellation;
-pub mod action;
 pub mod error;
 pub mod foundry;
 pub mod identify;

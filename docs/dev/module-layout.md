@@ -6,15 +6,13 @@
 ├── crates/
 │   ├── wright-actions/                # application use cases and physical actions
 │   │   └── src/
-│   │       ├── operations/            # 12 command-aligned use cases (install/, upgrade, remove, launch, db/, build, image, clean, list, info/, doctor/, lint)
+│   │       ├── operations/            # 13 command-aligned use cases (install/, upgrade, remove, launch, db/, build, image, clean, sync, list, info/, doctor/, lint)
 │   │       ├── foundry/               # charge (fetch) and forge (stage execution)
-│   │       ├── action/                # action atoms and their execution handlers
 │   │       ├── seal/                  # mold output slicing and archive sealing
 │   │       ├── transaction/           # deploy, upgrade, and remove
 │   │       ├── ledger/                # build records and ledger paths
 │   │       ├── query/                 # system analysis
 │   │       └── util/                  # output, filesystem, logging utilities
-│   ├── wright-scheduler/              # Action DAG and planner
 │   ├── wright-resolve/                # target resolution, Package DAG, build waves
 │   ├── wright-registry/               # installed index and delivery transactions
 │   │   └── migrations/                # immutable schema migrations
@@ -36,10 +34,9 @@
 The dependency direction is:
 
 ```text
-wright           -> wright-{actions,cache,config,ledger,lock,part,plan,registry,resolve,sandbox,scheduler}
-wright-actions   -> wright-{cache,config,ledger,lock,model,part,plan,registry,resolve,sandbox,scheduler}
-wright-resolve   -> wright-{config,model,part,plan,registry,scheduler}
-wright-scheduler -> (no workspace dependencies)
+wright           -> wright-{actions,cache,lock,part,plan,registry,sandbox}
+wright-actions   -> wright-{cache,config,ledger,lock,model,part,plan,registry,resolve,sandbox}
+wright-resolve   -> wright-{config,model,part,plan,registry}
 wright-registry  -> wright-lock
 wright-part      -> wright-model
 wright-plan      -> wright-model
@@ -62,9 +59,7 @@ Choose an owner by responsibility, not by which caller needs the code first.
 | Responsibility | Owner | Examples |
 |----------------|-------|----------|
 | Command syntax and argument translation | root `src/cli/` | clap `Args`, command dispatch, CLI-only enums |
-| Command use cases and orchestration | `wright-actions` | build, install, upgrade, launch, image, seal, deploy |
-| Action DAG and planning | `wright-scheduler` | `ActionGraph`, `ActionPlanner` |
-| Concurrent action execution | `wright-actions` | `ActionScheduler` |
+| Command use cases and orchestration | `wright-actions` | build, install, upgrade, launch, image, sync, seal, deploy |
 | Target and dependency resolution | `wright-resolve` | target expansion, bootstrap passes, build waves |
 | Persistent installed state | `wright-registry` | SQLite queries, migrations, delivery transactions |
 | Build artefact reuse | `wright-cache` | closure fingerprints, CAS entries |
@@ -122,10 +117,6 @@ src/bin/wright.rs -> src/cli/mod.rs::dispatch -> src/cli/<cmd>::run -> wright-ac
   launch. Operations accept request types, not clap types.
 - `crates/wright-resolve/` owns target expansion, bootstrap cycle handling,
   and build-wave planning.
-- `crates/wright-scheduler/` owns the Action DAG and the planner that lowers
-  a package graph into it. The concurrent executor (`ActionScheduler`) lives
-  in `crates/wright-actions/src/action/`, where it can call the Foundry and
-  registry; the scheduler crate stays dependency-free.
 - `crates/wright-actions/src/foundry/` owns source acquisition and build
   execution. `crates/wright-part/` owns archive and output validation
   mechanics.

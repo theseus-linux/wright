@@ -22,7 +22,7 @@
 | [ADR-0018](0018-unified-cli-porcelain-plumbing.md) | Unified CLI with porcelain–plumbing separation and convergent file layout | Accepted (file layout superseded by ADR-0020) |
 | [ADR-0019](0019-cas-delivery-recovery.md) | Two-layer CAS + WAL recovery for delivery | Accepted |
 | [ADR-0020](0020-merge-cli-and-commands-directories.md) | Merge `src/cli/` and `src/commands/` into a single directory | Accepted |
-| [ADR-0021](0021-cargo-style-span-driven-output.md) | Cargo-style span-driven CLI output (+ companion correctness fixes) | Accepted (live-row, colour, and failure-report sections refined by ADR-0059) |
+| [ADR-0021](0021-cargo-style-span-driven-output.md) | Cargo-style span-driven CLI output (+ companion correctness fixes) | Accepted (superseded in presentation by ADR-0068) |
 | [ADR-0022](0022-git-fetch-via-libgit2-no-system-git.md) | Git source fetching via libgit2, never the system `git` | Superseded by ADR-0035 |
 | [ADR-0023](0023-parts-as-maintenance-ledger.md) | Parts are maintenance-ledger artifacts, not distribution products | Accepted |
 | [ADR-0024](0024-workdir-source-names-are-original-basenames.md) | Work-directory source names are original basenames | Accepted |
@@ -73,5 +73,6 @@
 | [ADR-0069](0069-atomic-orthogonal-cli-surface.md) | Atomic orthogonal 12-command CLI surface and strict privilege separation | Accepted |
 | [ADR-0070](0070-declarative-plan-repositories-and-sync.md) | Declarative plan repositories (`[[repos]]`) and pure-Rust `wright sync` | Accepted |
 | [ADR-0071](0071-decouple-iso-media-assembly-from-wright-image.md) | Decouple ISO media assembly from `wright image` | Accepted |
-| [ADR-0073](0073-configuration-layout-and-drop-in-directories.md) | Configuration directory layout (`config.toml`, `conf.d/`, and `repos.d/`) | Accepted |
 | [ADR-0072](0072-flat-delivery-pipeline-and-seal-owned-slicing.md) | Flat delivery pipeline and seal-owned output slicing | Accepted |
+| [ADR-0073](0073-configuration-layout-and-drop-in-directories.md) | Configuration directory layout (`config.toml`, `conf.d/`, and `repos.d/`) | Accepted |
+| [ADR-0074](0074-http-downloads-via-netune.md) | HTTP source downloads via `netune` (async streaming, proxy/NO_PROXY, connection reuse) | Accepted |

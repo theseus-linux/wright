@@ -4,7 +4,7 @@ Wright stores built parts as `.wright.tar.zst` archives in `parts_dir` (default:
 
 ## Current Model
 
-- `wright build --seal` builds plans into staging directories (`work/` and `staging/`), then seals outputs into `.wright.tar.zst` archives in `parts_dir`
+- `wright build --seal` builds plans into staging directories (`source/`, `target/`, and `staging/`), then seals outputs into `.wright.tar.zst` archives in `parts_dir`
 - Archives seal under a per-plan subdirectory, `parts_dir/<plan>/<output>-<version>-<release>-<arch>.wright.tar.zst` (ADR-0034): several plans may declare the same output name, and the directory keeps their artifacts distinct. Store scans are recursive and identity always comes from `.PARTINFO`, so flat archives sealed before ADR-0034 remain readable
 - `wright install --no-build` resolves plan names to expected archives in `parts_dir` and deploys them without forging
 - `wright install <archive.wright.tar.zst>` reads explicit archive paths and their `.PARTINFO` metadata directly
@@ -91,7 +91,7 @@ operations (ADR-0041):
 
 | Path | Contents |
 |------|----------|
-| `<ledger_dir>/<plan>/builds.jsonl` | one JSON record per build attempt, success or failure: per-step and total durations, host summary, cached-source bytes, staging-tree bytes and file count, error on failure. Partial runs (`--stage`, `--fetch-only`, `--until-stage`) are marked `full: false`. |
+| `<ledger_dir>/<plan>/builds.jsonl` | one JSON record per build attempt, success or failure: per-step and total durations, host summary, cached-source bytes, staging-tree bytes and file count, error on failure. Partial runs (`--stage`, `--fetch`, `--until-stage`) are marked `full: false`. |
 | `<ledger_dir>/<plan>/snapshots/` | plan-source history; a new `<timestamp>-<checksum>.toml` is written only when the checksum changes |
 
 The builds ledger answers "what will the next upgrade of this plan cost?"

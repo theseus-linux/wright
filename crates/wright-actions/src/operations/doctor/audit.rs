@@ -2,7 +2,7 @@
 //! about (ADR-0043).
 //!
 //! Every other verification surface Wright has runs registry → disk:
-//! `check --files` and `lint --verify` find owned files that were deleted or
+//! `doctor --files` and `doctor --deep` find owned files that were deleted or
 //! modified. None of them walk the root, so none of them can find files that
 //! were *added*. `audit` closes that gap. It is read-only and never deletes:
 //! `unowned` does not imply `safe`, and the residue includes hook-created
@@ -40,7 +40,7 @@ pub struct AuditReport {
     /// Paths that are in scope but owned by no part.
     pub unowned: Vec<DriftFinding>,
     /// External parts found in the registry. Their files are unknown to the
-    /// registry by construction (`wright provide` records no paths), so audit
+    /// registry by construction (`wright db provide` records no paths), so audit
     /// cannot distinguish their content from genuine drift.
     pub external_parts: Vec<String>,
     /// A human-readable statement of the external-part blind spot, or `None`

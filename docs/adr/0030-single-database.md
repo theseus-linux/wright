@@ -35,7 +35,7 @@ retired.
 
 Wright keeps exactly one database per target root: `wright.db` (default
 `/var/lib/wright/wright.db`, overridable with `general.db_path` or `--db`),
-owned by the `wright-state` crate. It holds installed state, file ownership,
+owned by the `wright-registry` crate (formerly `wright-state`). It holds installed state, file ownership,
 advisory dependency edges, transactions, and history.
 
 The local archive inventory has no database. It is derived on demand by

@@ -7,7 +7,7 @@ order produces binaries that link against the old runtime.
 
 ## Required rebuild order
 
-Run `wright install` for each plan in this exact sequence. Do not skip steps.
+Run `wright upgrade` for each plan in this exact sequence (use `--force --no-rdeps` when forcing a same-version rebuild so each step runs in the order you control; per [ADR-0065](../adr/0065-strict-install-upgrade-boundary-and-rdeps-opt-out.md), `wright install` skips or rejects already-installed plans). Do not skip steps.
 
 1. **binutils** — assembler, linker, and ELF tools.
 2. **gcc** — compiler and runtime libraries. Needs the new binutils.
@@ -44,16 +44,16 @@ sequence in a single shell loop:
 
 ```bash
 for plan in binutils gcc glibc linux-api-headers linux; do
-    wright install "$plan"
+    wright upgrade --force --no-rdeps "$plan"
 done
 
 # After the toolchain is updated, rebuild the rest of the system.
-wright install $(wright list | grep -v -E '^(binutils|gcc|glibc|linux-api-headers|linux)$')
+wright upgrade --force --no-rdeps $(wright list --plan-only | grep -v -E '^(binutils|gcc|glibc|linux-api-headers|linux)$')
 ```
 
-Wright's `install` command will automatically remove the old parts produced by
-each plan and install the new ones, because the database now tracks which
-`plan_name` each installed part belongs to.
+Wright's `upgrade` command replaces the old parts produced by each plan and
+deploys the new ones, retiring any dropped outputs atomically because the
+database tracks which `plan_name` each installed part belongs to.
 
 ## Verifying the update
 

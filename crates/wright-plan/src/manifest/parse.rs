@@ -159,7 +159,14 @@ fn parse_output_section(
                     runtime_deps: all_runtime_deps,
                 }),
                 1 => {
-                    let (_, catchall) = parts.iter().find(|(_, s)| s.include.is_none()).unwrap();
+                    let (_, catchall) = parts
+                        .iter()
+                        .find(|(_, s)| s.include.is_none())
+                        .ok_or_else(|| {
+                            WrightError::ParseError(
+                                "expected a catch-all [[output]] entry".to_string(),
+                            )
+                        })?;
                     let relations = Relations {
                         replaces: catchall.replaces.clone(),
                         conflicts: catchall.conflicts.clone(),
@@ -240,11 +247,11 @@ impl PlanManifest {
             flattened_metadata.merge(plan)
         } else {
             // If no [plan] section, we expect all required fields in the flattened metadata.
-            if flattened_metadata.name.is_none() {
-                return Err(WrightError::ParseError("missing field `name`".to_string()));
-            }
+            let name = flattened_metadata
+                .name
+                .ok_or_else(|| WrightError::ParseError("missing field `name`".to_string()))?;
             PlanMetadata {
-                name: flattened_metadata.name.unwrap(),
+                name,
                 version: flattened_metadata.version,
                 release: flattened_metadata.release.ok_or_else(|| {
                     WrightError::ParseError("missing field `release`".to_string())

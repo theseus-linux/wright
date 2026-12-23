@@ -199,7 +199,7 @@ Override the default stage order:
 
 ```toml
 [pipeline_order]
-stages = ["fetch", "verify", "extract", "configure", "compile", "staging"]
+stages = ["prepare", "configure", "compile", "staging"]
 ```
 
 ## MVP Overrides (`mvp.toml`)
@@ -304,22 +304,21 @@ Files listed in `backup` are treated as user-owned config files. Each entry must
 - **On upgrade:** if the live file exists on disk, it is left intact and the new default is written as `<path>.wnew` (any prior `.wnew` is backed up inside the transaction so rollback restores it). If the live file was deleted, the incoming default is installed directly.
 - **On remove:** config files are not deleted.
 
-## Default Stages
+## Default Forge Stages
+
+Source acquisition (`fetch`, `verify`, `extract`) is handled before Forge by
+the `Fetch` (`Charge`) macro step ([ADR-0072](../adr/0072-flat-delivery-pipeline-and-seal-owned-slicing.md)).
+Inside `Build` (`Forge`), user-defined stages execute in this default order:
 
 | Stage | Type | Description |
 |-------|------|-------------|
-| `fetch` | built-in (Charge) | Download sources and copy local files |
-| `verify` | built-in (Charge) | Verify SHA-256 checksums |
-| `extract` | built-in (Charge) | Extract archives, copy non-archives to `${WORKDIR}` |
 | `prepare` | user | Pre-build setup (e.g. apply patches) |
 | `configure` | user | Run configure scripts |
 | `compile` | user | Compile the software |
 | `check` | user | Run test suites |
 | `staging` | user | Install files into `${STAGING_DIR}` |
 
-Built-in stages are handled automatically. User stages are only run if defined.
-
-Override with `[pipeline_order]`.
+User stages are only run if defined. Override the forge stage order with `[pipeline_order]`.
 
 ## Pre/Post Hooks
 
@@ -346,7 +345,7 @@ Variables use `${VAR_NAME}` syntax and are expanded in scripts, source URIs, and
 
 | Variable | Host value (Default) | Isolation value | Description |
 |----------|----------------------|-----------------|-------------|
-| `${WORKDIR}` | `/var/tmp/wright/workshop/<name>-<version>/work`¹ | `/build` | Root container for all sources |
+| `${WORKDIR}` | `/var/tmp/wright/workshop/<name>-<version>/target`¹ | `/build` | Stage working tree populated from `base/` |
 | `${STAGING_DIR}` | `/var/tmp/wright/workshop/<name>-<version>/staging`¹ | `/output` | Installation target directory (DESTDIR) |
 
 ¹ When `version` is omitted, the directory uses `<name>-noversion`.
@@ -464,8 +463,10 @@ canonical path that declares a different `name` is an error on lookup.
 
 - Two `plan.toml` files declaring the same `name` within one root are an
   error: every command that indexes plans fails, naming both files.
-- Across roots, the earliest root in `plans_dir`, `extra_plans_dirs` order
-  wins. Later copies are shadowed and reported by `wright lint`.
+- Across roots, the earliest root in configured `[[repos]]` / `repos.d/` order
+  (or `plans_dir`, `extra_plans_dirs` when `[[repos]]` is empty;
+  [ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md)) wins.
+  Later copies are shadowed and reported by `wright lint`.
 
 ### Tier policy
 

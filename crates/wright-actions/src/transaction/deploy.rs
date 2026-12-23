@@ -13,7 +13,7 @@ use wright_part::archive::PartInfo;
 use wright_part::store::LocalPartStore;
 use wright_plan::manifest::PlanManifest;
 use wright_registry::database::{
-    Dependency, FileType, HistoryAction, InstalledDb, NewPart, Origin, SessionContext,
+    FileType, HistoryAction, InstalledDb, NewPart, Origin, SessionContext,
 };
 
 use super::{ensure_plan_registered, guard_plan_reparent, remove_part, upgrade_part};
@@ -782,36 +782,11 @@ pub async fn deploy_part_with_origin(
         })
         .await?;
 
-    for (path, owner_name) in shadows {
-        if let Some(owner_part) = db.get_part(&owner_name).await? {
-            let diverted_to = if divert_paths.contains(&path) {
-                let mut p = PathBuf::from(&path);
-                let mut os = p.file_name().unwrap().to_os_string();
-                os.push(".wright-diverted");
-                p.set_file_name(os);
-                Some(p.to_string_lossy().to_string())
-            } else {
-                None
-            };
-            let _ = db
-                .record_shadowed_file(&path, owner_part.id, part_id, diverted_to.as_deref())
-                .await;
-        }
-    }
+    super::record_shadowed_files(db, part_id, &shadows, &divert_paths).await?;
 
     db.insert_files(part_id, &file_entries).await?;
 
-    let mut deps = Vec::new();
-    for d in &partinfo.runtime_deps {
-        let (name, constraint) = version::parse_dependency(d).unwrap_or_else(|_| (d.clone(), None));
-        deps.push(Dependency {
-            // Edges key on the deployed part name: `plan:output` deps are
-            // stored as their output component so dependent/orphan queries
-            // match them literally.
-            name: version::dep_output_name(&name).to_string(),
-            version_constraint: constraint.map(|c| c.to_string()),
-        });
-    }
+    let deps = super::parse_runtime_deps(&partinfo.runtime_deps);
 
     if !deps.is_empty() {
         db.insert_dependencies(part_id, &deps).await?;

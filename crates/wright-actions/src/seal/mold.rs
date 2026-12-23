@@ -394,11 +394,6 @@ impl Mold {
             split_dirs,
         })
     }
-
-    /// Standalone: regenerate outputs from an existing staging dir.
-    pub async fn reslice(manifest: &PlanManifest, build_root: &Path) -> Result<MoldResult> {
-        Self::slice(manifest, build_root).await
-    }
 }
 
 async fn ensure_clean_dir(dir: &Path) -> Result<()> {

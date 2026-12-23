@@ -68,7 +68,7 @@ with `-n`, and never touches `parts` (ADR-0057).
   plans; `--stale` removes only superseded versions. Neither is a cache — an
   archive is inventory, rollback, and audit. Prefer `--stale`.
 
-## 3. When the registry is damaged
+## 2. When the registry is damaged
 
 A failed migration or a corrupted database file leaves `wright.db` unreadable.
 `wright.db` is a **derived index**: part identity, file ownership,

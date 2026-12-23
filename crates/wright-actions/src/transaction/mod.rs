@@ -103,7 +103,7 @@ pub(super) async fn ensure_plan_registered(
 /// behind as an empty shell. Re-parenting proceeds only when the incoming
 /// archive declares the part in `replaces` (the documented rename/migration
 /// path) or when the operation is forced — and the forced path warns loudly.
-/// External placeholders (`wright provide`) are exempt: they carry no
+/// External placeholders (`wright db provide`) are exempt: they carry no
 /// provenance and exist to be replaced by a real deployment.
 pub(super) async fn guard_plan_reparent(
     db: &InstalledDb,
@@ -147,6 +147,65 @@ pub(super) async fn guard_plan_reparent(
         partinfo.name,
         partinfo.plan.name,
     )))
+}
+
+/// Record shadowed-file diversions and return parsed runtime dependencies for
+/// a newly deployed or upgraded part.
+pub(super) async fn record_shadowed_files(
+    db: &InstalledDb,
+    part_id: i64,
+    shadows: &[(String, String)],
+    divert_paths: &std::collections::HashSet<String>,
+) -> Result<()> {
+    for (path, owner_name) in shadows {
+        if let Some(owner_part) = db.get_part(owner_name).await? {
+            let diverted_to = if divert_paths.contains(path) {
+                let mut p = std::path::PathBuf::from(path);
+                if let Some(name) = p.file_name() {
+                    let mut os = name.to_os_string();
+                    os.push(".wright-diverted");
+                    p.set_file_name(os);
+                    Some(p.to_string_lossy().to_string())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Err(error) = db
+                .record_shadowed_file(path, owner_part.id, part_id, diverted_to.as_deref())
+                .await
+            {
+                tracing::warn!(
+                    path = %path,
+                    owner = %owner_name,
+                    error = %error,
+                    "failed to record shadowed file"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Convert raw `PartInfo::runtime_deps` strings into registry `Dependency` rows.
+///
+/// Edges key on the deployed part (output) name: `plan:output` deps are stored
+/// as their output component so dependent/orphan queries match them literally.
+pub(super) fn parse_runtime_deps(
+    runtime_deps: &[String],
+) -> Vec<wright_registry::database::Dependency> {
+    runtime_deps
+        .iter()
+        .map(|d| {
+            let (name, constraint) =
+                wright_model::version::parse_dependency(d).unwrap_or_else(|_| (d.clone(), None));
+            wright_registry::database::Dependency {
+                name: wright_model::version::dep_output_name(&name).to_string(),
+                version_constraint: constraint.map(|c| c.to_string()),
+            }
+        })
+        .collect()
 }
 
 pub mod dag;
@@ -238,7 +297,7 @@ mod tests {
 
     #[tokio::test]
     async fn external_placeholder_is_exempt() {
-        // A `wright provide` placeholder carries no provenance; deploying the
+        // A `wright db provide` placeholder carries no provenance; deploying the
         // real part over it is the intended un-provide flow.
         let db = InstalledDb::open_in_memory().await.unwrap();
         db.provide_part("x", "1.0").await.unwrap();

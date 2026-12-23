@@ -1194,16 +1194,17 @@ async fn run_finalize_hook(root_dir: &Path, hook: &Hook) -> Result<()> {
 
     let root_c = CString::new(root.as_os_str().as_encoded_bytes())
         .map_err(|e| forge_err(format!("target root is not a valid C string: {e}")))?;
-    let slash = CString::new("/").unwrap();
+    let slash = CString::new("/").map_err(|e| forge_err(format!("invalid root path: {e}")))?;
     let binds: Vec<(CString, CString)> = ["dev", "proc", "sys"]
         .into_iter()
         .map(|name| {
-            let source = CString::new(format!("/{name}")).unwrap();
-            let target =
-                CString::new(root.join(name).as_os_str().as_encoded_bytes().to_vec()).unwrap();
-            (source, target)
+            let source = CString::new(format!("/{name}"))
+                .map_err(|e| forge_err(format!("invalid mount source /{name}: {e}")))?;
+            let target = CString::new(root.join(name).as_os_str().as_encoded_bytes().to_vec())
+                .map_err(|e| forge_err(format!("invalid mount target {name}: {e}")))?;
+            Ok((source, target))
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
 
     let mut command = tokio::process::Command::new("/bin/sh");
     command

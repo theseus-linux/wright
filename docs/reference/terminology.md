@@ -19,7 +19,7 @@ Wright uses the Ship of Theseus metaphor: the ship keeps sailing while its parts
 | **Boot contract** | The optional `[boot]` section of a folio, persisted as `<root>/etc/wright/boot.toml`. Declares the kernel, initramfs, bootloader, and required paths that launch must verify before reporting success. |
 | **Finalize hook** | A `[[hook]]` with `stage = "finalize"` that runs inside the target after deployment. Used for bootloader installation, initramfs generation, and fstab writing. |
 | **System manifest** | `<root>/var/lib/wright/system.toml`, written by launch. Records the resolved plan set with provenance, provided externals, boot contract, architecture, and wright version. Consumed by `wright image`. |
-| **Image** | A squashfs or hybrid BIOS/UEFI ISO built by `wright image` from a launched root. A local recovery artifact with a SHA-256 manifest, not a distribution channel. |
+| **Image** | A read-only squashfs rootfs image and SHA-256 manifest exported by `wright image` from a launched root ([ADR-0071](../adr/0071-decouple-iso-media-assembly-from-wright-image.md)). Bootable media assembly (ISO/GRUB) belongs to downstream tooling. |
 | **Overlay** | An optional `/-rooted` tree that used to ship inside a pack for base config like `/etc/hostname` and `/etc/fstab`. In the folio era, post-install config is handled by folio `[[hook]]` post-launch or finalize scripts instead. |
 
 ## Dependency Terms
@@ -74,7 +74,7 @@ Resolve ──▶ Fetch (Charge) ──▶ Build (Forge) ──▶ Seal (Mold + 
 
 | Step | Subsystem / Owner | Responsibility |
 |------|-------------------|----------------|
-| **Resolve** | `wright-resolve`, `wright-scheduler` | Discover plans, expand dependencies, compute waves and Action DAG edges. |
+| **Resolve** | `wright-resolve` | Discover plans, expand dependencies, and compute topological build waves. |
 | **Fetch** | **Charge** (`Foundry::fetch`) | Resolve source content addresses, fetch, verify checksums, and extract into `source/`. |
 | **Build** | **Forge** (`Foundry::forge`) | Execute user-defined `[pipeline.<stage>]` stages (`prepare`, `configure`, `compile`, `check`, `staging`) inside sandboxes with real-directory stage layers and hash-chain checkpoints, producing `staging/`. |
 | **Seal** | **Mold** + Pack (`seal::package_manifest`) | Slice `staging/` into `outputs/<name>/` per `[[output]]` and `[[discard]]` rules, FHS-validate, and pack `.wright.tar.zst` archives. |
@@ -97,7 +97,7 @@ Resolve ──▶ Fetch (Charge) ──▶ Build (Forge) ──▶ Seal (Mold + 
 | **MVP build** | A reduced first-pass **pipeline** run that excludes certain dependencies to break a cycle. Defined by `mvp.toml` alongside `plan.toml`. |
 | **Full build** | The second pass after an MVP build; runs with all dependencies restored. |
 | **Isolation** | A sandboxed environment for running forge stages. Levels: `none`, `relaxed`, `strict`. |
-| **Sysroot** | A read-only copy of the host's `/usr`, `/bin`, and `/lib` trees used as the root for `strict`-isolation builds. |
+| **Sysroot** | Historical term from [ADR-0010](../adr/0010-pre-copied-sysroot-isolation.md); replaced by multi-lowerdir OverlayFS over host system directories ([ADR-0013](../adr/0013-multi-lowerdir-isolation.md)). |
 | **Merged base** | The `base/` directory under a build root: a reflink/hard-link union of the extracted source and all completed stage layers, used to populate the next stage's `target/` working tree. Rebuilt from the surviving layers whenever `.base_manifest` disagrees with the checkpoints. See [ADR-0037](../adr/0037-real-directory-stage-trees.md). |
 | **Source digest** | The content address of a plan's resolved sources: a hash over each source's own content (a `local` file's bytes, an `http` source's checksum, a `git` snapshot's pinned ref). The single source-derived input to every cache key — the charge marker, the build key, and the root of the forge stage hash chain. See [ADR-0054](../adr/0054-content-addressed-source-identity.md). |
 | **Volatile plan** | A plan with a source whose content cannot be known before it is fetched (`git_metadata = true`, or an `http` `sha256 = "SKIP"` source not yet cached). A volatile plan is granted no reuse: charge always re-materializes, no checkpoint is honoured, and the CAS is neither read nor written. See [ADR-0054](../adr/0054-content-addressed-source-identity.md). |

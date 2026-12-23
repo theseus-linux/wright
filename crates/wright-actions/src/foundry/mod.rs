@@ -200,11 +200,6 @@ impl Foundry {
         Ok(())
     }
 
-    pub async fn update_hashes(&self, manifest: &PlanManifest, manifest_path: &Path) -> Result<()> {
-        let charge = Charge::new(&self.config, self.network_pool.clone());
-        charge.update_hashes(manifest, manifest_path).await
-    }
-
     pub async fn prefetch_sources(
         &self,
         manifest: &PlanManifest,
@@ -525,7 +520,6 @@ impl Foundry {
     /// Predict the start-to-end [`wright_model::pipeline::ExecutionRange`] for
     /// a plan before execution (ADR-0068), using the exact same CAS and
     /// hash-chain checkpoint predicates that the executor relies on.
-    #[allow(clippy::too_many_arguments)]
     pub fn predict_execution_range(
         &self,
         manifest: &PlanManifest,
@@ -630,7 +624,6 @@ impl Foundry {
         }
     }
 }
-
 
 async fn ensure_clean_dir(dir: &Path) -> Result<()> {
     if tokio::fs::metadata(dir).await.is_ok() {

@@ -15,7 +15,7 @@ Each step owns a single physical tree boundary and has one clear responsibility:
 
 | Step | Input → Output | What happens | Code home |
 |------|----------------|--------------|-----------|
-| **Resolve** | Targets + `plan.toml` → execution plan / Action DAG | Discover plans, expand dependencies, compute waves / DAG edges | `crates/wright-resolve/`, `crates/wright-scheduler/` |
+| **Resolve** | Targets + `plan.toml` → execution plan (waves) | Discover plans, expand dependencies, compute topological waves | `crates/wright-resolve/` |
 | **Fetch** (`Charge`) | `plan.toml` + `source_dir/` → `build_root/source/` + `SourceDigest` | Resolve source content addresses, fetch, verify checksums, extract | `crates/wright-actions/src/foundry/charge/`, `Foundry::fetch` |
 | **Build** (`Forge`) | `build_root/source/` + `SourceDigest` → `build_root/staging/` | Run user-defined `[pipeline.<stage>]` scripts inside sandboxes with stage layers and hash-chain checkpoints | `crates/wright-actions/src/foundry/forge/`, `Foundry::forge` |
 | **Seal** (`Mold` + Pack) | `build_root/staging/` → `build_root/outputs/` → `parts_dir/*.wright.tar.zst` | Slice `staging/` per `[[output]]` / `[[discard]]` rules, FHS-validate, write `.wright.tar.zst` archives | `crates/wright-actions/src/seal/`, `seal::package_manifest` |
@@ -32,10 +32,10 @@ Why this split?
   `Seal` exclusively owns `Mold::slice` (`staging/` → `outputs/<name>/`) and
   archive creation, so `outputs/` can never drift from `staging/` or from edited
   `[[output]]` rules.
-- **Fetch/Build concurrency**: In the Action DAG ([ADR-0048](../adr/0048-action-graph-scheduler-and-domain-storage.md)),
-  cross-package dependencies connect `Deploy(A) → Build(B)` rather than blocking
-  `Fetch(B)`, allowing downstream sources to materialize while upstream packages
-  compile.
+- **Explicit Fetch boundary**: `Fetch` (`Foundry::fetch`) materializes and
+  verifies sources into `build_root/source/` and returns a content-addressed
+  `SourceDigest` before `Build` (`Foundry::forge`) begins, so network I/O is
+  cleanly separated from sandboxed stage execution.
 
 ## Forge Stages (Inside Build)
 
@@ -64,7 +64,7 @@ is stored in `.wright-checkpoint.json` in the build root.
 
 | Command | Steps engaged |
 |---------|---------------|
-| `wright build --fetch-only` | Resolve + Fetch (`Foundry::fetch`) |
+| `wright build --fetch` | Resolve + Fetch (`Foundry::fetch`) |
 | `wright build` | Resolve + Fetch + Build (`Foundry::fetch` → `Foundry::forge`) |
 | `wright build --seal` | Resolve + Fetch + Build + Seal (`seal::package_manifest`) |
 | `wright install --no-build` / `wright install <archive>` | Deploy (from existing archive) |

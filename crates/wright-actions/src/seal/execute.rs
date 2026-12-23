@@ -163,13 +163,8 @@ pub async fn package_outputs(
             if !manifest.options.skip_fhs_check {
                 fhs::validate(staging_dir, &manifest.metadata.name)?;
             }
-            let part_path = create_part_with_isolation(
-                staging_dir,
-                manifest,
-                &output_dir,
-                None,
-                isolation,
-            )?;
+            let part_path =
+                create_part_with_isolation(staging_dir, manifest, &output_dir, None, isolation)?;
             let file_name = part_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             info!(
                 event = "seal.packed",
@@ -577,7 +572,9 @@ include = ["/usr/share/doc/**"]
         archive::extract_part(&main_archive, &main_extract).unwrap();
         assert!(main_extract.join("usr/bin/demo").exists());
         assert!(
-            !main_extract.join("usr/share/doc/split-demo/README").exists(),
+            !main_extract
+                .join("usr/share/doc/split-demo/README")
+                .exists(),
             "catch-all archive must not include files claimed by split outputs"
         );
 
@@ -622,7 +619,9 @@ script = "true"
         std::fs::write(staging_dir.join("usr/bin/tool"), "bin").unwrap();
         std::fs::write(staging_dir.join("usr/share/doc/reslice-demo/README"), "doc").unwrap();
 
-        package_manifest(&manifest_v1, &config, false).await.unwrap();
+        package_manifest(&manifest_v1, &config, false)
+            .await
+            .unwrap();
 
         // Now add a split doc output without touching staging/.
         let manifest_v2 = PlanManifest::parse(
@@ -650,7 +649,9 @@ include = ["/usr/share/doc/**"]
         )
         .unwrap();
 
-        package_manifest(&manifest_v2, &config, false).await.unwrap();
+        package_manifest(&manifest_v2, &config, false)
+            .await
+            .unwrap();
 
         let doc_archive = config
             .general

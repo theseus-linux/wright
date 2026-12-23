@@ -52,15 +52,17 @@ wright launch --root /mnt/new --folio ./core.toml
 ### Target mode (`--plans` or positional targets)
 
 Plan names and `@folio` references both resolve from the plan repositories:
-`--plans <DIR>` first, then `plans_dir` and `extra_plans_dirs`. Folios come
+`--plans <DIR>` first, then configured `[[repos]]` / `repos.d/` (or
+`plans_dir` and `extra_plans_dirs` when `[[repos]]` is empty). Folios come
 from each repository's `folios/`
-([ADR-0067](../adr/0067-folios-live-in-plan-repositories.md)). This is the
+([ADR-0067](../adr/0067-folios-live-in-plan-repositories.md),
+[ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md)). This is the
 path for experimentation and ad-hoc target roots.
 
 ```bash
 wright launch --root /mnt/new --plans ./repo bash coreutils glibc
 wright launch --root /mnt/new --plans ./repo @core @desktop
-wright launch --root /mnt/new @core # uses plans_dir and extra_plans_dirs
+wright launch --root /mnt/new @core # uses configured [[repos]] or plans_dir
 ```
 
 ### What happens step by step
@@ -83,7 +85,7 @@ wright launch --root /mnt/new @core # uses plans_dir and extra_plans_dirs
    check the free-space floor before any work starts.
 
 5. **Skeleton** — create the target directory layout:
-   `var/lib/wright/{parts,store,staging,lock,plans,folios,sources}`,
+   `var/lib/wright/{parts,store,staging,locks,ledger,sources,repo/plans,repo/folios}`,
    `var/log/wright`, `var/tmp/wright`, `etc/wright/executors`.
 
 6. **Redirect artefact paths** — derive a target-rooted configuration:
@@ -109,14 +111,14 @@ wright launch --root /mnt/new @core # uses plans_dir and extra_plans_dirs
    dependency assertion only: it never provisions files. Boot artifacts
    belong in `[boot]`, which is verified after deployment.
 
-10. **Build → Package → Merge** — drive the full `resolve → build → package →
-    merge` pipeline (`seal` is an alias of `package`), wave by wave, reusing
-    `wright install`'s engine. Each completed wave is installed into the target
-    before the next wave begins, so a plan's dependencies are already on disk
-    when it enters its `configure` stage. **Plan-level deploy hooks
-    (`pre_install`, `post_install`, etc.) are disabled during this phase**, as
-    they are transaction-time hooks for a live system. Bootstrap system
-    configuration belongs in folio hooks.
+10. **Fetch → Build → Seal → Deploy** — drive the full `resolve → fetch →
+    build → seal → deploy` pipeline ([ADR-0072](../adr/0072-flat-delivery-pipeline-and-seal-owned-slicing.md)),
+    wave by wave, reusing `wright install`'s engine. Each completed wave is
+    installed into the target before the next wave begins, so a plan's
+    dependencies are already on disk when it enters its `configure` stage.
+    **Plan-level deploy hooks (`pre_install`, `post_install`, etc.) are
+    disabled during this phase**, as they are transaction-time hooks for a live
+    system. Bootstrap system configuration belongs in folio hooks.
 
 11. **Execute hooks** — run folio hooks in two stages. `post-launch` runs on
     the host under `sh -c` with `$WRIGHT_ROOT` and `$ROOT`; `finalize` runs
@@ -139,7 +141,7 @@ not error or duplicate — it converges drift:
 
 - Plans that are already deployed and match their source definition are skipped.
 - Missing plans are built and installed.
-- Changed plans are rebuilt (build → package → merge).
+- Changed plans are rebuilt (`fetch → build → seal → deploy`).
 - Plan, folio, and executor files in the target are re-synced if they differ from the host.
 - Assumed parts already registered are not duplicated.
 - Completed hooks are skipped until the hook script or system identity changes.

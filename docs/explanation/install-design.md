@@ -16,8 +16,9 @@ level policy:
 
 - start from plans, not from archive filenames
 - reuse local archives when they are already valid
-- add missing or outdated dependency plans when they are required
-- install and upgrade in dependency waves so later work sees the updated system
+- add missing dependency plans when they are required
+- install new targets in dependency waves so later work sees the updated system
+- reject outdated already-installed targets and direct operators to `wright upgrade` ([ADR-0065](../adr/0065-strict-install-upgrade-boundary-and-rdeps-opt-out.md))
 
 That policy is opinionated by design. The command is meant to feel "smart"
 without becoming magical.
@@ -49,29 +50,21 @@ the user to assemble dependency expansion by hand on every run.
 ### Default Resolution Policy
 
 When the user does not pass explicit dependency flags, `wright install`
-currently resolves its build set with a dependency expansion policy
-equivalent to following build, link, and runtime dependencies, with
-`match=outdated`.
+resolves its build set across build, link, and runtime dependencies for
+missing plans, while keeping a strict boundary with `wright upgrade`
+([ADR-0065](../adr/0065-strict-install-upgrade-boundary-and-rdeps-opt-out.md)):
 
-More precisely:
-
-- explicit targets are included when they are missing or differ from the installed plan state
-- dependencies are expanded across build, link, and runtime edges
-- missing and outdated dependencies are auto-added by default
-- reverse dependent expansion is disabled by default
+- explicit targets that are missing are installed; already-installed up-to-date targets are skipped; already-installed outdated targets are rejected with a hint to run `wright upgrade` (unless `--force` is passed)
+- missing dependencies are expanded across build, link, and runtime edges
+- reverse dependent expansion is disabled by default (`wright upgrade` owns reverse-dependency cascades)
 - depth is unlimited for the default dependency traversal
 
 This default is deliberate.
 
-Adding missing and outdated dependency plans is the minimum useful "smart"
-behavior for a source-first convergence command. If the user asks Wright to
-apply a target and some prerequisites are absent or no longer match the plan
-tree, Wright should pull those plans into the build graph automatically instead
-of requiring a separate manual resolve step.
-
-At the same time, `install` does **not** default to reverse rebuild cascades.
-Rebuilding dependent dependents is a heavier policy decision and remains an
-explicit low-level workflow.
+Adding missing dependency plans is the minimum useful "smart" behavior for a
+source-first install command, while keeping upgrades and reverse-dependency
+rebuilds under `wright upgrade` prevents an install from silently mutating
+unrelated installed software.
 
 ### Parts-Dir Is Inventory, Not a Build Cache
 
@@ -160,23 +153,24 @@ second orchestration system.
 
 ### 4. Optional Dry Run
 
-With `--dry-run`, `install` stops after planning and prints:
+With `--dry-run`, `install` stops after planning and prints the flat 4-column
+resolution preview ([ADR-0068](../adr/0068-compact-ledger-and-live-deck-cli.md)):
 
-- batch number
-- build label
-- base plan name
-- whether the resulting install origin is `explicit` or `dep`
+- plan name
+- version-release
+- execution range (`fetch..deploy`, `build..deploy`, `deploy`, etc.)
+- causal origin (`explicit`, `dep of <plan>`, etc.)
 
 Dry-run is therefore a plan inspection tool, not only a yes/no preview.
 
-### 5. Build and Install Per Wave
+### 5. Fetch, Build, Seal, and Deploy Per Wave
 
 For every batch:
 
-1. build the batch
-2. discover the archive outputs for each plan
+1. fetch and build each non-CAS task in the batch in parallel (`Foundry::fetch` → `Foundry::forge`)
+2. seal all completed non-bootstrap plans in the batch (`seal::package_manifest`, including `Mold::slice`)
 3. deduplicate archive paths within the batch
-4. install that batch onto the live system
+4. deploy that batch onto the live system
 
 This wave-by-wave installation model is the defining behavior of `install`.
 
@@ -243,8 +237,9 @@ Use this rule of thumb:
 
 - use `wright build` when you want staging and output directories (add `--seal` for archives)
 - use `wright install --no-build` or `wright install <archive.wright.tar.zst>` when you already have archives and want to deploy them without building
-- use `wright install` when you want the live system to converge toward the
-  current plans with Wright's default install/upgrade/dependency combo policy
+- use `wright install` when you want to install new plans and their missing
+  dependencies; use `wright upgrade` to update already-installed plans and
+  rebuild affected reverse dependents
 
 That last item is the key design point. `install` is not merely a convenience
 command. It is the policy-bearing command in Wright's source-first workflow.

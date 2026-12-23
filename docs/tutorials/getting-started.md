@@ -65,7 +65,7 @@ Or separate building and deploying:
 
 ```bash
 wright build --seal plans/hello
-sudo wright install --no-build plans/hello
+sudo wright install --no-build hello
 ```
 
 ## Verify and Remove

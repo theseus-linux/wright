@@ -16,8 +16,8 @@ Examples:
 Launch fills a target root from a folio manifest or from explicit plan
 names.  --folio takes a single manifest path.  Positional arguments are
 plan names, or folio names prefixed with '@', resolved from the folios/
-directory of each plan repository (--plans first, then plans_dir and
-extra_plans_dirs; the first match wins).
+directory of each plan repository (--plans first, then configured
+[[repos]] / repos.d/ or plans_dir/extra_plans_dirs; the first match wins).
 Re-running on the same root converges drift rather than erroring.";
 
 #[derive(Args, Debug)]

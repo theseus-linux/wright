@@ -9,7 +9,6 @@ description = "Action execution handlers and operational workflows for Wright (A
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
-figment = { version = "0.10.19", features = ["toml", "env"] }
 futures-util = "0.3.32"
 gix = { version = "0.77", default-features = false, features = [
     "revision",
@@ -20,11 +19,12 @@ gix = { version = "0.77", default-features = false, features = [
     "parallel",
 ] }
 globset = "0.4"
+http = "1.4"
 libc = "0.2"
-nix = { version = "0.29", features = ["sched", "mount", "signal", "process", "hostname", "user", "fs"] }
+netune = { git = "https://github.com/ming2k/netune", tag = "v0.1.4", default-features = false, features = ["http2"] }
+nix = { version = "0.29", features = ["sched", "mount", "user", "fs"] }
 owo-colors = "4"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.149"
 sha2 = "0.10"
@@ -51,7 +51,6 @@ wright-plan = { path = "../wright-plan" }
 wright-registry = { path = "../wright-registry" }
 wright-resolve = { path = "../wright-resolve" }
 wright-sandbox = { path = "../wright-sandbox" }
-wright-scheduler = { path = "../wright-scheduler" }
 
 [dev-dependencies]
 proptest = "1"

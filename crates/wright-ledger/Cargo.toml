@@ -9,7 +9,6 @@ description = "File-backed immutable audit ledger and snapshots for Wright (ADR-
 
 [dependencies]
 chrono = "0.4"
-serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
 [dev-dependencies]

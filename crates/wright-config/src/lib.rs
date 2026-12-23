@@ -278,10 +278,7 @@ fn sorted_toml_files(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|err| {
-            ConfigError::Message(format!(
-                "failed to read entry in {}: {err}",
-                dir.display()
-            ))
+            ConfigError::Message(format!("failed to read entry in {}: {err}", dir.display()))
         })?;
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
@@ -1382,11 +1379,7 @@ path = "/tmp/r1"
             let sys = root.join("etc-wright");
             let proj = root.join("wright.toml");
             std::fs::create_dir_all(sys.join("repos.d")).unwrap();
-            std::fs::write(
-                sys.join("repos.d/10-bad.toml"),
-                "[build]\nccache = true\n",
-            )
-            .unwrap();
+            std::fs::write(sys.join("repos.d/10-bad.toml"), "[build]\nccache = true\n").unwrap();
 
             let err = GlobalConfig::load_from_layers(&sys, None, &proj)
                 .unwrap_err()

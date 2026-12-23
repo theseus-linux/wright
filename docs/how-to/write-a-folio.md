@@ -31,7 +31,8 @@ are versioned, linted, and mirrored together.
 
 When you reference a folio with `@core`, Wright uses the first
 `<root>/folios/core.toml` among the plan roots: `wright launch --plans <DIR>`
-(if given), then `plans_dir`, then `extra_plans_dirs` in order. The file must
+(if given), then configured `[[repos]]` / `repos.d/` in order (or `plans_dir`
+and `extra_plans_dirs` when `[[repos]]` is empty). The file must
 declare `name = "core"`. Run `wright lint` to check that every plan a folio
 lists exists.
 

@@ -27,7 +27,14 @@ pub fn validate(part_dir: &Path, part_name: &str) -> Result<()> {
             )
         })?;
 
-        let rel = entry.path().strip_prefix(part_dir).unwrap();
+        let rel = entry.path().strip_prefix(part_dir).map_err(|e| {
+            WrightError::ValidationError(format!(
+                "part '{}': failed to relativize '{}': {}",
+                part_name,
+                entry.path().display(),
+                e
+            ))
+        })?;
 
         // Skip root and directory entries — only validate files and symlinks.
         if rel.components().count() == 0 || entry.file_type().is_dir() {

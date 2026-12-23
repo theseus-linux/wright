@@ -114,8 +114,8 @@ wright launch --root /mnt/new --plans ./repo @base @desktop
 wright launch --root /mnt/new --plans ./repo @core vim curl
 ```
 
-Without `--plans`, Wright uses the configured `plans_dir` and
-`extra_plans_dirs`:
+Without `--plans`, Wright uses the configured `[[repos]]` / `repos.d/` (or
+`plans_dir` and `extra_plans_dirs` when `[[repos]]` is empty):
 
 ```bash
 wright launch --root /mnt/new @core
@@ -126,8 +126,7 @@ wright launch --root /mnt/new @core
 When you write `@core`, Wright searches:
 
 1. `<DIR>/folios/core.toml` for the repository passed to `--plans`, when set
-2. `<plans_dir>/folios/core.toml`
-3. `<root>/folios/core.toml` for each `extra_plans_dirs` entry, in order
+2. `<repo.path>/folios/core.toml` for each configured `[[repos]]` / `repos.d/` entry in order (or `<plans_dir>/folios/core.toml` followed by `extra_plans_dirs` when `[[repos]]` is empty)
 
 The first match wins.
 
@@ -163,7 +162,7 @@ Regardless of the strategy, `wright launch` runs the same sequence:
    is not sufficient for a musl target.
 6. Pre-registers `[[provide]]` entries from folios in the target database.
    `provide` is a dependency assertion; it does not copy files.
-7. Drives the full `resolve → build → package → merge` pipeline wave by wave.
+7. Drives the full `resolve → fetch → build → seal → deploy` pipeline wave by wave.
 8. Runs `post-launch` hooks on the host and `finalize` hooks inside the target
    (hostname, locale, services, bootloader, initramfs, fstab).
 9. With `--exact`/`--prune`, enforces the folio as a closed-world plan set.
@@ -195,7 +194,7 @@ wright launch --root /mnt/new --folio ./core.toml
 
 - Plans already deployed and matching their source are **skipped**.
 - Missing plans are **built and installed**.
-- Changed plans are **rebuilt** (build → package → merge).
+- Changed plans are **rebuilt** (`fetch → build → seal → deploy`).
 - Plan files in the target are **re-synced** if they differ from the host.
 - Stale files in the target that no longer exist on the host are **removed**.
 

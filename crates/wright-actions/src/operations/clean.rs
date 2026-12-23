@@ -294,7 +294,7 @@ pub async fn execute_clean(
 /// Settle an interrupted transactional cache purge.
 ///
 /// Public for CLI commands that hold the `wright` lock and need the caches in a
-/// settled state before reading them (e.g. `doctor --repair`).
+/// settled state before reading them (e.g. `db repair`).
 pub fn recover_interrupted_purge(config: &GlobalConfig, db_path: &Path) -> Result<()> {
     super::cache_purge::recover(config, db_path)
 }

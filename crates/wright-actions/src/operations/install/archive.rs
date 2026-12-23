@@ -91,13 +91,12 @@ async fn resolve_plan_outputs(
         let plan_dirs = plan_search_dirs(config);
         let index = wright_plan::discovery::PlanIndex::discover(&plan_dirs)?;
         let resolved = resolve_targets(&[arg.to_string()], &index, &plan_dirs)?;
-        if resolved.is_empty() {
+        let Some(plan_path) = resolved.into_iter().next() else {
             return Err(WrightError::PartNotFound(format!(
                 "target not found: {}",
                 arg
             )));
-        }
-        let plan_path = resolved.into_iter().next().unwrap();
+        };
         PlanManifest::from_file(&plan_path)
             .map_err(|e| WrightError::context(format!("read plan {}", arg), e))?
     };

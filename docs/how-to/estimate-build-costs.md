@@ -12,7 +12,7 @@ estimate for the next build or upgrade (ADR-0041).
 tail -n 5 /var/lib/wright/ledger/curl/builds.jsonl | jq -r '.duration_secs'
 ```
 
-Restrict to full builds (partial runs from `--stage`, `--fetch-only`, or
+Restrict to full builds (partial runs from `--stage`, `--fetch`, or
 `--until-stage` are marked `full: false` and would skew the estimate):
 
 ```bash
@@ -65,6 +65,6 @@ tar -xOf /var/lib/wright/parts/curl/curl-*.wright.tar.zst .BUILDINFO
 
 ## Notes
 
-- Records are append-only; nothing rotates or prunes the ledger.
+- Records are append-only until you opt into pruning with `wright clean --ledger` (`--keep-builds`, `--keep-snapshots`) or `wright clean --all`.
 - Ledger writes are advisory: a build never fails because the record could
   not be written (e.g. non-root build against the system ledger).

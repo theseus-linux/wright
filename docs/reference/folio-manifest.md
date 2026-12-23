@@ -29,8 +29,10 @@ repository, next to its plans
 ```
 
 `@name` resolves to `<root>/folios/<name>.toml` in the first plan root that
-has it: `wright launch --plans <DIR>` (if given), then `plans_dir`, then each
-`extra_plans_dirs` entry in order. A folio name follows the plan-name rule
+has it: `wright launch --plans <DIR>` (if given), then configured `[[repos]]` /
+`repos.d/` in order (or `plans_dir` and `extra_plans_dirs` when `[[repos]]` is
+empty, [ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md)). A
+folio name follows the plan-name rule
 (`[a-z0-9][a-z0-9._+-]*`), and the file must declare that name in
 `[folio].name`. `folios/` holds nothing but folio files; `wright lint` rejects
 anything else, and checks that every listed plan exists.

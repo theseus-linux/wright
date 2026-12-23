@@ -141,8 +141,8 @@ depth = 1
 | `max_cpus` | unset | maximum total CPUs Wright may use |
 | `stable_toolchain` | (see below) | part names treated as stable for rebuild cascade decisions |
 | `inhibit_abi_rebuild` | `true` | skip reverse-dependency rebuilds when ELF ABI analysis proves backward compatibility |
-| `download_timeout` | `300` | network timeout in seconds |
-| `retry_count` | `3` | download retry count |
+| `download_timeout` | `300` | per-phase network timeout in seconds (connect capped at 30s, response head, and body idle) |
+| `retry_count` | `3` | maximum HTTP download attempts for transient errors (with exponential backoff and `Retry-After` support) |
 | `max_concurrent_downloads` | `8` | upper bound on parallel source downloads across the whole process (prevents thundering-herd on mirror servers when many plans fetch at once) |
 
 ## Storage Layout Safety
@@ -157,6 +157,7 @@ check runs at config load and again before a cold purge (ADR-0057).
 
 ## Notes
 
+- HTTP(S) downloads honor `http_proxy` / `HTTP_PROXY`, `https_proxy` / `HTTPS_PROXY`, `all_proxy` / `ALL_PROXY`, and `no_proxy` / `NO_PROXY` (`*`, exact host, `.domain` / `*.domain` suffix, `host:port`, IPv4/IPv6 literals, and CIDR ranges). `http://` and `socks5://` proxy URLs are supported; `https://` proxy URLs fail fast rather than downgrading to plaintext.
 - `stable_toolchain` lists part names that are never treated as "outdated" when computing dependency rebuild cascades. The default list covers the core LFS bootstrap toolchain (`gcc`, `glibc`, `binutils`, `make`, etc.). Add or replace entries when your distribution uses different package names (e.g. `gcc-14` or `musl`).
 
 - `plans_dir` defaults to `/var/lib/wright/repo` and normally does not need to

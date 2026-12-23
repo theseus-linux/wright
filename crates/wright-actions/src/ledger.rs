@@ -34,7 +34,6 @@ pub fn dir(config: &GlobalConfig, db_path: Option<&Path>) -> PathBuf {
 mod builds;
 
 pub use builds::{BuildRecord, StageTiming, append_build_record, dir_stats};
-// The snapshot store lives in wright-state (it also serves the legacy-table
-// export at open time); re-export it here so `wright::ledger` is the single
-// public entry point for everything ledger-related.
+// The snapshot store lives in wright-ledger; re-export it here so
+// `wright::ledger` is the single public entry point for ledger operations.
 pub use wright_ledger::{plan_snapshot_source, record_plan_snapshot};

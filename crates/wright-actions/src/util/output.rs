@@ -90,11 +90,7 @@ fn stderr_write(args: std::fmt::Arguments<'_>, suffix: &[u8]) {
 /// Safe to call in a post-fork child: `signal` performs a single fixed-size
 /// `sigaction` syscall with no allocation.
 pub fn restore_default_sigpipe() {
-    // SAFETY: setting a disposition is always sound; the caller picks the
-    // process it applies to (a child immediately before exec).
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
+    wright_sandbox::restore_default_sigpipe();
 }
 
 /// `println!` for the stdout data channel: writes a line, and exits quietly

@@ -428,7 +428,6 @@ fn map_git_error(
 }
 
 /// Fetch the given refspecs from `git_url` into `repo`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn fetch_refs(
     repo: &gix::Repository,
     git_url: &str,

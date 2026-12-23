@@ -139,7 +139,6 @@ pub async fn write_dep_tree(
     Ok(stats)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn write_dep_tree_inner(
     db: &ReadOnlyDb,
     name: &str,
@@ -333,7 +332,6 @@ pub async fn write_reverse_dep_tree(
     Ok(stats)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn write_reverse_dep_tree_inner(
     db: &ReadOnlyDb,
     name: &str,

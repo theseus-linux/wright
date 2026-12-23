@@ -6,6 +6,7 @@ use tracing::debug;
 use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
 use crate::foundry::variables;
+use crate::util::download::Downloader;
 use wright_part::store::sanitize_cache_filename;
 use wright_plan::manifest::{PlanManifest, Source};
 
@@ -13,7 +14,6 @@ mod extract;
 mod fetch;
 pub(crate) mod git;
 mod identity;
-mod update_hashes;
 mod verify;
 
 pub use identity::{SourceDigest, source_provenance_lines};
@@ -45,6 +45,7 @@ pub struct Charge {
     cache_dir: PathBuf,
     network_pool: Arc<Semaphore>,
     download_timeout: u64,
+    downloader: Downloader,
     /// Cold build (ADR-0057): never answer from an unproven cache entry and
     /// never short-circuit on the marker. The marker is still written, because
     /// it records what this invocation built rather than what it reused.
@@ -65,6 +66,10 @@ impl Charge {
             cache_dir: config.general.source_dir.clone(),
             network_pool,
             download_timeout: config.network.download_timeout,
+            downloader: Downloader::with_retries(
+                config.network.download_timeout,
+                config.network.retry_count,
+            ),
             no_cache,
         }
     }

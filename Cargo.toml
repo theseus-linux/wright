@@ -12,14 +12,13 @@ members = [
     "crates/wright-registry",
     "crates/wright-resolve",
     "crates/wright-sandbox",
-    "crates/wright-scheduler",
 ]
 resolver = "3"
 
 [workspace.package]
 version = "5.10.2"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.95"
 license = "MIT"
 
 [workspace.lints.rust]
@@ -28,7 +27,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(with_handlers)'] }
 [workspace.lints.clippy]
 too_many_arguments = "allow"
 # Console output must go through the BrokenPipe-safe outln!/out!/errln!
-# macros (see wright_engine::util::output); the raw print macros panic on
+# macros (see wright_actions::util::output); the raw print macros panic on
 # EPIPE. Test code and build.rs opt out locally.
 print_stdout = "deny"
 print_stderr = "deny"
@@ -52,16 +51,12 @@ tracing = "0.1"
 tokio = { version = "1.52.1", features = ["rt-multi-thread", "macros"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wright-cache = { path = "crates/wright-cache" }
-wright-config = { path = "crates/wright-config" }
 wright-actions = { path = "crates/wright-actions" }
-wright-ledger = { path = "crates/wright-ledger" }
 wright-lock = { path = "crates/wright-lock" }
 wright-part = { path = "crates/wright-part" }
 wright-plan = { path = "crates/wright-plan" }
 wright-registry = { path = "crates/wright-registry" }
-wright-resolve = { path = "crates/wright-resolve" }
 wright-sandbox = { path = "crates/wright-sandbox" }
-wright-scheduler = { path = "crates/wright-scheduler" }
 
 [dev-dependencies]
 libc = "0.2"

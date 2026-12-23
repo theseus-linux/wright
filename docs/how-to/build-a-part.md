@@ -86,13 +86,13 @@ wright build mypart --stage=staging
 wright build mypart --stage=compile --stage=staging
 ```
 
-To skip the `check` stage:
+To skip the `check` stage during a full build:
 
 ```bash
-wright build mypart --stage=prepare --stage=configure --stage=compile --stage=staging
+wright build mypart --skip-check
 ```
 
-Or more concisely, run the full pipeline but skip `check` by doing a full build and using `--stage` to re-run only the stages you need after a prior full configure+compile:
+Or re-run only specific stages after a prior build:
 
 ```bash
 wright build mypart --stage=compile --stage=staging

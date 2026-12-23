@@ -21,7 +21,7 @@ This means:
 
 Batch construction happens during the resolve phase.
 
-1. **`build_dep_map`** (`src/resolve/graph.rs`) reads each plan's `build_deps`, `link_deps`, and `runtime_deps` and builds a directed graph containing only the plans in the current build set.
+1. **`build_dep_map`** (`crates/wright-resolve/src/graph.rs`) reads each plan's `build_deps`, `link_deps`, and `runtime_deps` and builds a directed graph containing only the plans in the current build set.
 2. **`construction_plan_batches`** applies Kahn's algorithm to the graph:
    - Seed the queue with all indegree-0 nodes.
    - Each iteration removes every ready node as a single batch, then decrements the indegree of their dependents.
@@ -34,32 +34,22 @@ The result is a `BuildExecutionPlan` whose `batches` field is a `Vec<Vec<String>
 
 ## Execution Flow Inside a Batch
 
-`execute_install` (`src/operations/install/execute.rs`) processes batches sequentially.  Inside each batch the flow is rigid:
+`execute_install` (`crates/wright-actions/src/operations/install/execute.rs`) processes batches sequentially.  Inside each batch the flow is rigid:
 
 ### 1. CAS Pre-check
 
 Before any work begins, Wright computes a **closure fingerprint** for each plan (a SHA256 of the plan's build key plus the fingerprints of its direct build dependencies).  If every output part of a plan already exists in the Content-Addressed Store (`store_dir/`), the plan is marked as a CAS hit and its build and seal steps are skipped.
 
-### 2. Parallel Build
+### 2. Parallel Fetch and Build
 
-Every non-CAS task in the batch is spawned as an independent `tokio::task`:
+Every non-CAS task in the batch is spawned as an independent `tokio::task` driven by `drive_batches`:
 
-```rust
-for task in batch {
-    let handle = tokio::spawn(async move {
-        foundry.build(&manifest, &plan_dir, ..., configure_lock, compile_lock)
-            .await
-    });
-}
+```text
+Fetch (Charge):  fetch → verify → extract        (Foundry::fetch)
+Build (Forge):   prepare → configure → compile → check → staging   (Foundry::forge)
 ```
 
-Each task runs its own complete foundry workflow:
-
-```
-Charge:  fetch → verify → extract
-Forge:   prepare → configure → compile → check → staging
-Mold:    slice
-```
+Output slicing (`Mold::slice`) does **not** run inside `Forge`; it is owned by the subsequent `Seal` step (ADR-0072).
 
 There is **no batch-level barrier** at any stage.  Task A does not wait for Task B to finish extracting before it enters `configure`.  The only cross-task synchronization is resource throttling:
 

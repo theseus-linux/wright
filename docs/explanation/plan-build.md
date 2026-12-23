@@ -72,10 +72,13 @@ Resolution is the first step of a delivery. It encompasses plan discovery, targe
 
 ### Plan Discovery
 
-A plan begins as a `plan.toml` file in one of the plan roots: the primary
-`plans_dir` (default `/var/lib/wright/repo`), then each `extra_plans_dirs`
-entry in configured order. When a command such as `wright install` or
-`wright build` runs, the first step is discovery.
+A plan begins as a `plan.toml` file in one of the configured plan roots:
+either the declared `[[repos]]` / `repos.d/` entries in order
+([ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md)), or (when
+no `[[repos]]` are configured) the primary `plans_dir` (default
+`/var/lib/wright/repo`) followed by each `extra_plans_dirs` entry. When a
+command such as `wright install` or `wright build` runs, the first step is
+discovery.
 
 `PlanIndex::discover` (`crates/wright-plan/src/discovery.rs`) opens each root
 and reads its optional `repo.toml`
@@ -94,7 +97,7 @@ handful of plans in a repository of thousands pays for a handful.
 
 ### Target Resolution
 
-The user provides targets — plan names, directory paths, or folio references such as `@core`. `resolve_targets` (`src/planning/resolver.rs`) consults the `PlanIndex` to convert these strings into canonical `plan.toml` paths.
+The user provides targets — plan names, directory paths, or folio references such as `@core`. `resolve_targets` (`crates/wright-resolve/src/resolver.rs`) consults the `PlanIndex` to convert these strings into canonical `plan.toml` paths.
 
 - A bare name like `zlib` is looked up in the index.
 - A path like `./plans/zlib` is resolved directly.
@@ -104,7 +107,7 @@ If a target cannot be resolved, the command fails before any work begins.
 
 ### Dependency Expansion
 
-Once the explicit targets are known, the system asks: "what else needs to be built?" This is the job of `resolve_build_set` (`src/planning/mod.rs`).
+Once the explicit targets are known, the system asks: "what else needs to be built?" This is the job of `resolve_build_set` (`crates/wright-resolve/src/lib.rs`).
 
 The function:
 
@@ -117,9 +120,9 @@ The result is a flat list of plan names that constitute the **build set** — ev
 
 ### Execution Plan Construction
 
-The build set is not executed in arbitrary order. `create_execution_plan` (`src/planning/mod.rs`) constructs a dependency graph and topologically sorts it into **batches**.
+The build set is not executed in arbitrary order. `create_execution_plan` (`crates/wright-resolve/src/lib.rs`) constructs a dependency graph and topologically sorts it into **batches**.
 
-`build_dep_map` (`src/planning/graph.rs`) reads each plan's `build_deps` and `link_deps` to build a directed graph. Cycles are detected here. If a cycle exists, the system identifies MVP (Minimum Viable Product) candidates — plans that can be built with some dependencies temporarily excluded to break the cycle. This produces bootstrap passes such as `gcc:bootstrap` followed by a full `gcc` build.
+`build_dep_map` (`crates/wright-resolve/src/graph.rs`) reads each plan's `build_deps` and `link_deps` to build a directed graph. Cycles are detected here. If a cycle exists, the system identifies MVP (Minimum Viable Product) candidates — plans that can be built with some dependencies temporarily excluded to break the cycle. This produces bootstrap passes such as `gcc:bootstrap` followed by a full `gcc` build.
 
 The batches are ordered so that every plan in batch *n* depends only on plans in batches *0..n-1*. This guarantees that when a plan begins its delivery, all of its dependencies have already been resolved, built, sealed, and deployed.
 
@@ -164,13 +167,13 @@ A populated `staging/` directory tree is not the final product. `seal::package_m
 3. Optional ELF lint checks that dynamic dependencies declared in `runtime_deps` are satisfied.
 4. `archive::create_part` packs each output directory into a compressed archive with an embedded `PARTINFO` metadata file.
 
-The archive is written to `parts_dir/` (default `/var/lib/wright/parts`). Its filename includes the part name, version, release, and architecture: `zlib-1.3.1-1-x86_64.wright.tar.zst`.
+The archive is written under `parts_dir/<plan>/` (default `/var/lib/wright/parts/<plan>/`, [ADR-0034](../adr/0034-plan-output-namespaces-and-part-layout.md)). Its filename includes the part name, version, release, and architecture: `zlib-1.3.1-1-x86_64.wright.tar.zst`.
 
 Sealing always slices freshly from `staging/` and writes a fresh archive. The previous archive remains the rollback copy until this write replaces it.
 
 ## 5. Deploy
 
-The final step is moving the archive's contents onto the target system. `deploy_parts_with_explicit_targets` (`src/transaction/deploy.rs`) handles this.
+The final step is moving the archive's contents onto the target system. `deploy_parts_with_explicit_targets` (`crates/wright-actions/src/transaction/deploy.rs`) handles this.
 
 ### 5.1 Batch Validation
 
