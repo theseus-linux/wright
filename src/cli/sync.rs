@@ -7,7 +7,7 @@ use crate::error::Result;
 
 #[derive(Args)]
 #[command(
-    long_about = "Synchronize remote-backed [[repos]] entries declared in wright.toml.\n\n\
+    long_about = "Synchronize remote-backed repositories declared in config.toml or repos.d/.\n\n\
                   Uses Wright's built-in gitoxide (gix) transport with no external git dependency. \
                   Purely local repositories (entries without a `sync` table) are skipped and never \
                   mutated. Never opens wright.db or modifies the live rootfs."

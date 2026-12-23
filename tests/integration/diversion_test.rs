@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use wright::config::GlobalConfig;
 use wright::database::InstalledDb;
 use wright::database::SessionContext;
-use wright::foundry::{BuildOptions, Foundry};
+use wright::foundry::{FetchOptions, ForgeOptions, Foundry};
 use wright::part::archive;
 use wright::plan::manifest::PlanManifest;
 use wright::transaction;
@@ -40,13 +40,12 @@ script = "mkdir -p ${{STAGING_DIR}}/usr/bin && echo -n '{}' > ${{STAGING_DIR}}/u
     config.build.forge_dir = build_tmp.path().to_path_buf();
 
     let foundry = Foundry::new(config);
+    let charge = foundry
+        .fetch(&manifest, plan_dir.as_ref(), FetchOptions::default())
+        .await
+        .unwrap();
     let result = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
         .await
         .unwrap();
 

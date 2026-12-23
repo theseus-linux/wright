@@ -7,9 +7,9 @@
 │   ├── wright-actions/                # application use cases and physical actions
 │   │   └── src/
 │   │       ├── operations/            # 12 command-aligned use cases (install/, upgrade, remove, launch, db/, build, image, clean, list, info/, doctor/, lint)
-│   │       ├── foundry/               # charge -> forge -> mold build pipeline
+│   │       ├── foundry/               # charge (fetch) and forge (stage execution)
 │   │       ├── action/                # action atoms and their execution handlers
-│   │       ├── seal/                  # sealing and output slicing
+│   │       ├── seal/                  # mold output slicing and archive sealing
 │   │       ├── transaction/           # deploy, upgrade, and remove
 │   │       ├── ledger/                # build records and ledger paths
 │   │       ├── query/                 # system analysis

@@ -184,7 +184,7 @@ Their `plans`, `[[provide]]`, and `[[hook]]` blocks are merged in order.
 
 `wright launch` mirrors every plan source dir and every referenced folio
 file into the target under `/var/lib/wright/`, and writes a fresh
-`/etc/wright/wright.toml` that points at the target-local paths.  The
+`/etc/wright/config.toml` that points at the target-local paths.  The
 deployed system can therefore run `wright install`, `wright upgrade`, or
 `wright launch` against itself with no reference to the host tree.
 

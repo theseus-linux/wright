@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use wright::config::GlobalConfig;
 use wright::database::{InstalledDb, SessionContext};
-use wright::foundry::{BuildOptions, Foundry};
+use wright::foundry::{FetchOptions, ForgeOptions, Foundry};
 use wright::part::archive;
 use wright::plan::manifest::PlanManifest;
 use wright::transaction;
@@ -64,8 +64,12 @@ chmod 0755 ${{STAGING_DIR}}/usr/bin/{name}
     config.build.forge_dir = build_tmp.path().to_path_buf();
 
     let foundry = Foundry::new(config);
+    let charge = foundry
+        .fetch(&manifest, plan_dir, FetchOptions::default())
+        .await
+        .unwrap();
     let result = foundry
-        .build(&manifest, plan_dir, Path::new("/"), BuildOptions::default())
+        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
         .await
         .unwrap();
 
@@ -530,8 +534,12 @@ chmod 0755 ${{STAGING_DIR}}/usr/bin/app
             let build_tmp = tempfile::tempdir().unwrap();
             config.build.forge_dir = build_tmp.path().to_path_buf();
             let foundry = Foundry::new(config);
+            let charge = foundry
+                .fetch(&manifest, plan_dir, FetchOptions::default())
+                .await
+                .unwrap();
             let result = foundry
-                .build(&manifest, plan_dir, Path::new("/"), BuildOptions::default())
+                .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
                 .await
                 .unwrap();
             archive::create_part(&result.staging_dir, &manifest, &archive_dir, None).unwrap()
@@ -687,8 +695,12 @@ printf '%s' 'cfg' > ${STAGING_DIR}/etc/app/zzz.conf
     let build_tmp = tempfile::tempdir().unwrap();
     config.build.forge_dir = build_tmp.path().to_path_buf();
     let foundry = Foundry::new(config);
+    let charge = foundry
+        .fetch(&manifest, plan_dir, FetchOptions::default())
+        .await
+        .unwrap();
     let result = foundry
-        .build(&manifest, plan_dir, Path::new("/"), BuildOptions::default())
+        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
         .await
         .unwrap();
     let archive_path =

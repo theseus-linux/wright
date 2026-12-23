@@ -297,7 +297,7 @@ wright clean --all -n
 
 ### `wright sync [REPO...]`
 
-Synchronize remote-backed `[[repos]]` entries declared in `wright.toml` using
+Synchronize remote-backed repositories declared in `config.toml` or `repos.d/` using
 Wright's built-in `gix` transport ([ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md)).
 Purely local repositories (without `[repos.sync]`) are skipped and never
 mutated.

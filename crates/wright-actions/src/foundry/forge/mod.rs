@@ -213,7 +213,7 @@ impl<'a> Forge<'a> {
                 start_idx
             } else if self.staging_output_verified() {
                 // All input hashes match AND the staging deliverable is
-                // genuinely present in the snapshot cache. `Foundry::build`
+                // genuinely present in the snapshot cache. `Foundry::forge`
                 // wiped `staging/` before we started, so restore it now —
                 // downstream consumers (mold, seal) depend on it.
                 self.restore_staging()?;
@@ -456,7 +456,7 @@ impl<'a> Forge<'a> {
     }
 
     /// Restore `staging/` from `.staging_cache/` (repopulating it after
-    /// `Foundry::build` wiped the directory).
+    /// `Foundry::forge` wiped the directory).
     fn restore_staging(&self) -> Result<()> {
         let cache = self.staging_cache_dir();
         crate::foundry::staging_manifest::restore_tree(&cache, &self.output_dir)

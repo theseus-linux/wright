@@ -42,7 +42,7 @@ This is triggered when:
 
 ### Fix
 
-The `link_or_copy()` helper in `src/foundry/mold.rs` catches `EXDEV` from
+The `link_or_copy()` helper in `crates/wright-actions/src/seal/mold.rs` catches `EXDEV` from
 `hard_link()` and transparently falls back to `fs::copy`.  This is
 functionally equivalent — the only cost is extra disk space for the
 duplicated data of the affected files.

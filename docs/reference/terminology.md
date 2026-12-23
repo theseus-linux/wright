@@ -15,7 +15,7 @@ Wright uses the Ship of Theseus metaphor: the ship keeps sailing while its parts
 | **Folio** | A `<name>.toml` manifest in a plan repository's `folios/` naming the plans that form a coherent system, plus `[[provide]]` external assumptions, `[[hook]]` post-launch/finalize scripts, and an optional `[boot]` contract. Referenced as `@name` by `wright launch` and `wright install`. See [Folio Manifest](folio-manifest.md). |
 | **Assembly** | An informal grouping of plans (a directory of plan directories) processed together by `wright install` or `wright build`. |
 | **Pack** | A removed `.wright.pack.tar` artifact that bundled a `pack.toml` manifest, the part archives it referenced, and an optional `overlay/` configuration tree. The format and the `wright pack` command were removed; the **folio** manifest takes its place. See [ADR-0015](../adr/0015-folio-manifest-replaces-pack.md). |
-| **Launch** | The act of converging a target root from a folio manifest or from plan names, performed by `wright launch`. The target gets its own `wright.db`, plan tree, executors, and `wright.toml`. It is self-contained in package state; the `wright` executable is present only if a plan or hook installs it. |
+| **Launch** | The act of converging a target root from a folio manifest or from plan names, performed by `wright launch`. The target gets its own `wright.db`, plan tree, executors, and `/etc/wright/config.toml`. It is self-contained in package state; the `wright` executable is present only if a plan or hook installs it. |
 | **Boot contract** | The optional `[boot]` section of a folio, persisted as `<root>/etc/wright/boot.toml`. Declares the kernel, initramfs, bootloader, and required paths that launch must verify before reporting success. |
 | **Finalize hook** | A `[[hook]]` with `stage = "finalize"` that runs inside the target after deployment. Used for bootloader installation, initramfs generation, and fstab writing. |
 | **System manifest** | `<root>/var/lib/wright/system.toml`, written by launch. Records the resolved plan set with provenance, provided externals, boot contract, architecture, and wright version. Consumed by `wright image`. |
@@ -61,53 +61,34 @@ automatically promotes an origin when you explicitly install a part that was
 previously pulled in at a lower tier.  `external` is managed exclusively via
 `wright db provide` / `wright remove`.
 
-## Execution Metaphor
+## Execution Pipeline
 
-Wright uses a three-tier conceptual metaphor to describe the journey of source
-code into a running system.  Each tier corresponds to a different scale of
-abstraction.  See [Execution Hierarchy](../explanation/execution-hierarchy.md)
-for a full discussion.
+Wright uses a flat delivery pipeline with a single stage engine for
+user-defined build scripts ([ADR-0072](../adr/0072-flat-delivery-pipeline-and-seal-owned-slicing.md)).
+See [Execution Hierarchy](../explanation/execution-hierarchy.md) for a full
+discussion.
 
-| Abstract Tier | Term | Contains | Metaphor |
-|---------------|------|----------|----------|
-| Macro | **Delivery** | resolve → build → seal → deploy | The grand journey of an artifact from source code to a live, installed part. |
-| Micro | **Foundry** | charge → forge → mold | The workshop inside the build step where raw materials are transformed into shaped artifacts. |
-| Atomic | **Stage** | e.g. `compile` | A single workstation on that line — one script, one purpose. |
+```text
+Resolve ──▶ Fetch (Charge) ──▶ Build (Forge) ──▶ Seal (Mold + Pack) ──▶ Deploy
+```
 
-- A **Delivery** is the complete lifecycle of a plan.  A plan is first **resolved**
-  (targets discovered from the plan index, converted to canonical `plan.toml` paths),
-  then **built**
-  (sources fetched by Charge, forged by Forge, and cast into outputs by Mold),
-  then **sealed**
-  (FHS-validated, ELF-linted, packed into a `.wright.tar.zst` archive), and
-  finally **deployed** (extracted onto the target root, recorded in `wright.db`).
-  Deployments use a temporary **WAL** (Write-Ahead Log) for crash recovery and a
-  permanent **History** table for auditing.
-  Commands like `wright install` orchestrate many deliveries in dependency-safe
-  waves.
+| Step | Subsystem / Owner | Responsibility |
+|------|-------------------|----------------|
+| **Resolve** | `wright-resolve`, `wright-scheduler` | Discover plans, expand dependencies, compute waves and Action DAG edges. |
+| **Fetch** | **Charge** (`Foundry::fetch`) | Resolve source content addresses, fetch, verify checksums, and extract into `source/`. |
+| **Build** | **Forge** (`Foundry::forge`) | Execute user-defined `[pipeline.<stage>]` stages (`prepare`, `configure`, `compile`, `check`, `staging`) inside sandboxes with real-directory stage layers and hash-chain checkpoints, producing `staging/`. |
+| **Seal** | **Mold** + Pack (`seal::package_manifest`) | Slice `staging/` into `outputs/<name>/` per `[[output]]` and `[[discard]]` rules, FHS-validate, and pack `.wright.tar.zst` archives. |
+| **Deploy** | `transaction` | Extract archives onto the target root, detect conflicts/shadows, commit to `wright.db` (with WAL crash recovery and permanent **History**), and run deploy hooks. |
 
-- A **Foundry** is the workshop where the build step of a delivery happens.
-  It orchestrates three subsystems, each with its own stages:
-
-  - **Charge** — source preparation stages: procuring raw materials (`fetch`),
-    assaying purity (`verify`), and breaking them down (`extract`).
-  - **Forge** — build execution stages: the core transformative process where
-    source is heated, hammered, and shaped (`prepare`, `configure`, `compile`,
-    `check`, `staging`).  The forge engine uses OverlayFS layers and hash-chain
-    checkpoints for incremental builds.
-  - **Mold** — output slicing stage: pouring the forged artifact into molds to
-    produce distinct, named **outputs** based on the plan's `[[output]]` rules.
-    Mold is the **sole** owner of output division; Seal only consumes the result.
-
-  Plans may declare a custom stage order via `pipeline_order` or
-  per-MVP-phase ordering.
-
-- A **Stage** is the smallest unit of work — a single script fragment declared
-  in `plan.toml` under `[pipeline.<name>]`, or a built-in operation like
-  `fetch`, `verify`, `extract`, or `slice`.  Each forge stage runs in an
-  optional sandbox with pre- and post-hooks (`pre_<stage>`, `post_<stage>`).
-  Stages support checkpoint-based resume: a completed stage is not re-run on
-  retry unless `--force-stage` is used.
+- A **Delivery** is the complete lifecycle of a plan across all five steps.
+  Commands like `wright install` orchestrate many deliveries across dependency
+  boundaries.
+- A **Stage** is a single user-defined script unit inside **Forge**, declared
+  in `plan.toml` under `[pipeline.<name>]` (with optional `pre_<stage>` and
+  `post_<stage>` hooks). Plans may declare a custom forge stage order via
+  `pipeline_order` or per-MVP-phase ordering. Stages support checkpoint-based
+  resume: a completed stage is not re-run on retry unless `--force-stage` is
+  used.
 
 ## Build Terms
 

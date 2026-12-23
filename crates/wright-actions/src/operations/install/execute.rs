@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::{debug, info, trace, warn};
 
-use crate::foundry::{BuildOptions, Foundry};
+use crate::foundry::{FetchOptions, ForgeOptions, Foundry};
 use crate::resolve::{
     self, BuildExecutionPlan, BuildPlanOptions, MatchPolicy, ResolveOptions, create_execution_plan,
     resolve_build_set, resolve_explicit_plan_names,
@@ -788,19 +788,28 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         .ok_or_else(|| WrightError::ForgeError("plan path has no parent".into()))?
                         .to_path_buf();
 
-                    foundry
-                        .build(
+                    let charge = foundry
+                        .fetch(
                             &manifest,
                             &plan_dir,
+                            FetchOptions {
+                                clean: build_opts.clean,
+                                no_cache: build_opts.no_cache,
+                            },
+                        )
+                        .await?;
+
+                    foundry
+                        .forge(
+                            &manifest,
+                            &charge,
                             std::path::Path::new("/"),
-                            BuildOptions {
+                            ForgeOptions {
                                 stages: build_opts.stages.clone(),
                                 force_stage: build_opts.force_stage.clone(),
                                 until_stage: build_opts.until_stage.clone(),
-                                fetch_only: build_opts.fetch_only,
                                 skip_check: build_opts.skip_check,
                                 force,
-                                clean: build_opts.clean,
                                 no_cache: build_opts.no_cache,
                                 extra_env,
                                 verbose: build_opts.verbose,
@@ -830,7 +839,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             let manifest = PlanManifest::from_file(plan_path)
                 .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
 
-            crate::seal::package_manifest(&manifest, config, false, force || no_cache)
+            crate::seal::package_manifest(&manifest, config, false)
                 .await
                 .map_err(|e| WrightError::context(format!("seal {}", base), e))?;
             deck_finish_node(base, PipelineNode::Seal);

@@ -15,16 +15,24 @@ pub trait PackageGraphPlan {
 pub struct PlannerOptions {
     pub clean: bool,
     pub force: bool,
+    pub no_cache: bool,
     pub mvp: bool,
     pub skip_deploy: bool,
 }
 
-/// Compiles declarative Package DAGs into fine-grained Action DAGs (ADR-0048).
+/// Compiles declarative Package DAGs into fine-grained Action DAGs (ADR-0048, ADR-0072).
 pub struct ActionPlanner;
 
 impl ActionPlanner {
     /// Lower a resolved package plan into an `ActionGraph` with
     /// point-to-point cross-package pipelining edges.
+    ///
+    /// Intra-package flow is flat:
+    /// `Fetch -> Build (Forge) -> Seal (Mold + Pack) -> VerifyAbi -> Deploy -> CommitRegistry`.
+    ///
+    /// Cross-package dependencies connect `Deploy(dep) -> Build(task)` (or
+    /// `Seal(dep) -> Build(task)` when `skip_deploy` is set), allowing
+    /// `Fetch(task)` to proceed concurrently with upstream builds.
     pub fn plan<P: PackageGraphPlan>(exec_plan: &P, opts: &PlannerOptions) -> Result<ActionGraph> {
         let mut graph = ActionGraph::new();
 
@@ -37,27 +45,38 @@ impl ActionPlanner {
                 opts.force
             };
 
+            let fetch_id = ActionId::fetch(task);
             let build_id = ActionId::build(task);
             let seal_id = ActionId::seal(task);
             let verify_id = ActionId::verify_abi(task);
+
+            graph.add_node(ActionNode::new(
+                fetch_id.clone(),
+                task,
+                ActionKind::Fetch {
+                    plan_name: task.clone(),
+                    clean: opts.clean,
+                    no_cache: opts.no_cache,
+                },
+            ));
 
             graph.add_node(ActionNode::new(
                 build_id.clone(),
                 task,
                 ActionKind::Build {
                     plan_name: task.clone(),
-                    clean: opts.clean,
                     force,
+                    no_cache: opts.no_cache,
                     mvp: opts.mvp || is_bootstrap,
                 },
             ));
+            graph.add_dependency(&build_id, &fetch_id)?;
 
             graph.add_node(ActionNode::new(
                 seal_id.clone(),
                 task,
                 ActionKind::Seal {
                     plan_name: task.clone(),
-                    force,
                 },
             ));
             graph.add_dependency(&seal_id, &build_id)?;
@@ -159,12 +178,59 @@ mod tests {
         };
 
         let graph = ActionPlanner::plan(&plan, &PlannerOptions::default()).unwrap();
-        assert_eq!(graph.len(), 10); // 5 actions per package * 2 packages
+        assert_eq!(graph.len(), 12); // 6 actions per package * 2 packages
 
+        let curl_fetch = ActionId::fetch("curl");
         let curl_build = ActionId::build("curl");
         let zlib_deploy = ActionId::deploy("zlib");
 
+        // Fetch(curl) has no upstream dependency, so it can run concurrently with zlib.
+        assert!(graph.dependencies_of(&curl_fetch).unwrap().is_empty());
+
+        // Build(curl) depends on both Fetch(curl) and Deploy(zlib).
         let prereqs = graph.dependencies_of(&curl_build).unwrap();
+        assert!(prereqs.contains(&curl_fetch));
         assert!(prereqs.contains(&zlib_deploy));
+    }
+
+    #[test]
+    fn planner_allows_downstream_fetch_before_upstream_deploy() {
+        let mut build_set = HashSet::new();
+        let mut deps_map = HashMap::new();
+
+        build_set.insert("zlib".to_string());
+        build_set.insert("openssl".to_string());
+        build_set.insert("curl".to_string());
+
+        deps_map.insert("zlib".to_string(), vec![]);
+        deps_map.insert("openssl".to_string(), vec!["zlib".to_string()]);
+        deps_map.insert("curl".to_string(), vec!["openssl".to_string()]);
+
+        let plan = MockPlan {
+            build_set,
+            deps_map,
+        };
+
+        let mut graph = ActionPlanner::plan(&plan, &PlannerOptions::default()).unwrap();
+
+        // All three Fetch actions are immediately ready in parallel.
+        assert_eq!(
+            graph.ready_actions(),
+            vec![
+                ActionId::fetch("curl"),
+                ActionId::fetch("openssl"),
+                ActionId::fetch("zlib"),
+            ]
+        );
+
+        // Even after curl and openssl finish Fetch, their Build nodes remain
+        // blocked until their upstream Deploy nodes succeed.
+        graph.mark_succeeded(&ActionId::fetch("curl"));
+        graph.mark_succeeded(&ActionId::fetch("openssl"));
+        assert_eq!(graph.ready_actions(), vec![ActionId::fetch("zlib")]);
+
+        // Once zlib finishes Fetch, only zlib:build becomes ready.
+        graph.mark_succeeded(&ActionId::fetch("zlib"));
+        assert_eq!(graph.ready_actions(), vec![ActionId::build("zlib")]);
     }
 }

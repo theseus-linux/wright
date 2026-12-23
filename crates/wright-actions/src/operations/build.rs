@@ -9,7 +9,7 @@ use tracing::info;
 use tokio::sync::Semaphore;
 
 use crate::config::GlobalConfig;
-use crate::foundry::{BuildOptions, Foundry, SourceDigest};
+use crate::foundry::{CHARGE_STAGES, FetchOptions, ForgeOptions, Foundry, SourceDigest};
 use crate::operations::drive::{DriveOptions, drive_batches};
 use crate::resolve::{BuildExecutionPlan, BuildPlanOptions, DepDomain, create_execution_plan};
 use wright_plan::manifest::PlanManifest;
@@ -234,29 +234,41 @@ pub async fn execute_build(
             if request.mvp {
                 extra_env.insert("WRIGHT_BUILD_PHASE".to_string(), "mvp".to_string());
             }
-            if let Err(err) = foundry
-                .build(
-                    &manifest,
-                    plan_path,
-                    std::path::Path::new("/"),
-                    BuildOptions {
-                        stages: request.stages,
-                        force_stage: request.force_stages,
-                        until_stage: request.until_stage,
-                        fetch_only: request.fetch_only,
-                        skip_check: request.skip_check,
-                        force: request.force,
-                        clean: request.clean || request.no_cache,
-                        no_cache: request.no_cache,
-                        extra_env,
-                        verbose: verbose > 0,
-                        nproc_per_isolation: config.build.nproc_per_isolation,
-                        configure_lock: None,
-                        compile_lock: None,
-                    },
-                )
-                .await
-            {
+            let step_result: Result<()> = async {
+                let charge = foundry
+                    .fetch(
+                        &manifest,
+                        plan_path,
+                        FetchOptions {
+                            clean: request.clean || request.no_cache,
+                            no_cache: request.no_cache,
+                        },
+                    )
+                    .await?;
+                foundry
+                    .forge(
+                        &manifest,
+                        &charge,
+                        std::path::Path::new("/"),
+                        ForgeOptions {
+                            stages: request.stages,
+                            force_stage: request.force_stages,
+                            until_stage: request.until_stage,
+                            skip_check: request.skip_check,
+                            force: request.force,
+                            no_cache: request.no_cache,
+                            extra_env,
+                            verbose: verbose > 0,
+                            nproc_per_isolation: config.build.nproc_per_isolation,
+                            configure_lock: None,
+                            compile_lock: None,
+                        },
+                    )
+                    .await
+                    .map(|_| ())
+            }
+            .await;
+            if let Err(err) = step_result {
                 let drilldown = crate::util::diagnostic::extract_stage_failure_drilldown(&err);
                 let failed_node = if drilldown.log_path.is_some()
                     || matches!(
@@ -282,14 +294,9 @@ pub async fn execute_build(
                     &manifest.metadata.name,
                     wright_model::pipeline::PipelineNode::Seal,
                 );
-                crate::seal::package_manifest(
-                    &manifest,
-                    config,
-                    true,
-                    request.force || request.no_cache,
-                )
-                .await
-                .map_err(|e| WrightError::context(format!("seal {}", target), e))?;
+                crate::seal::package_manifest(&manifest, config, true)
+                    .await
+                    .map_err(|e| WrightError::context(format!("seal {}", target), e))?;
                 crate::util::progress::deck_finish_node(
                     &manifest.metadata.name,
                     wright_model::pipeline::PipelineNode::Seal,
@@ -412,19 +419,37 @@ pub async fn execute_build(
                     }
                 }
 
-                foundry
-                    .build(
+                let charge = foundry
+                    .fetch(
                         &manifest,
                         &plan_dir,
+                        FetchOptions {
+                            clean: options.clean,
+                            no_cache: options.no_cache,
+                        },
+                    )
+                    .await?;
+
+                let stop_after_fetch = options.fetch_only
+                    || options
+                        .until_stage
+                        .as_deref()
+                        .is_some_and(|s| CHARGE_STAGES.contains(&s));
+                if stop_after_fetch {
+                    return Ok(());
+                }
+
+                foundry
+                    .forge(
+                        &manifest,
+                        &charge,
                         std::path::Path::new("/"),
-                        BuildOptions {
+                        ForgeOptions {
                             stages: options.stages.clone(),
                             force_stage: options.force_stage.clone(),
                             until_stage: options.until_stage.clone(),
-                            fetch_only: options.fetch_only,
                             skip_check: options.skip_check,
                             force,
-                            clean: options.clean,
                             no_cache: options.no_cache,
                             extra_env,
                             verbose: options.verbose,
@@ -462,14 +487,9 @@ pub async fn execute_build(
                     .ok_or_else(|| WrightError::ForgeError(format!("no plan path for {}", base)))?;
                 let manifest = PlanManifest::from_file(plan_path)
                     .map_err(|e| WrightError::context(format!("read plan {}", base), e))?;
-                crate::seal::package_manifest(
-                    &manifest,
-                    config,
-                    true,
-                    options.force || options.no_cache,
-                )
-                .await
-                .map_err(|e| WrightError::context(format!("seal {}", base), e))?;
+                crate::seal::package_manifest(&manifest, config, true)
+                    .await
+                    .map_err(|e| WrightError::context(format!("seal {}", base), e))?;
             }
         }
     }

@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use wright::config::GlobalConfig;
-use wright::foundry::{BuildOptions, Foundry};
+use wright::foundry::{FetchOptions, ForgeOptions, Foundry};
 use wright::plan::manifest::PlanManifest;
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -32,13 +32,12 @@ async fn test_build_log_and_workspace_permissions_under_strict_umask() {
     config.build.forge_dir = build_tmp.path().to_path_buf();
 
     let foundry = Foundry::new(config);
+    let charge = foundry
+        .fetch(&manifest, plan_dir.as_ref(), FetchOptions::default())
+        .await
+        .unwrap();
     let result = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
         .await
         .unwrap();
 
@@ -148,14 +147,16 @@ async fn test_slice_errors_log_world_readable() {
     let build_tmp = tempfile::tempdir().unwrap();
     config.build.forge_dir = build_tmp.path().to_path_buf();
 
-    let foundry = Foundry::new(config);
-    let build_err = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let foundry = Foundry::new(config.clone());
+    let charge = foundry
+        .fetch(&manifest, plan_dir.as_ref(), FetchOptions::default())
+        .await
+        .unwrap();
+    foundry
+        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+        .await
+        .unwrap();
+    let build_err = wright::seal::package_manifest(&manifest, &config, false)
         .await
         .unwrap_err();
 
@@ -437,13 +438,12 @@ echo '; lisp' > ${STAGING_DIR}/usr/share/mytool/lisp/init.el
     config.general.parts_dir = parts_tmp.path().to_path_buf();
 
     let foundry = Foundry::new(config.clone());
+    let charge = foundry
+        .fetch(&manifest, plan_tmp.path(), FetchOptions::default())
+        .await
+        .unwrap();
     let result = foundry
-        .build(
-            &manifest,
-            plan_tmp.path(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
         .await
         .unwrap();
 

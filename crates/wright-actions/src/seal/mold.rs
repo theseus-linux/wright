@@ -6,17 +6,17 @@ use crate::error::{Result, WrightError};
 use wright_plan::manifest::{OutputConfig, PlanManifest};
 
 /// Result of slicing the staging directory into outputs.
+#[derive(Debug)]
 pub struct MoldResult {
     pub default_dir: PathBuf,
     pub split_dirs: HashMap<String, PathBuf>,
 }
 
-/// Slices the staging directory into output directories based on the plan's
-/// `[[output]]` configuration.
+/// Slices `build_root/staging/` into `build_root/outputs/<name>/` directories
+/// based on the plan's `[[output]]` and `[[discard]]` rules.
 ///
-/// The foundry metaphor: **Mold** is the workshop where the forged artifact is
-/// poured into molds — each output is a distinct casting from the same staging
-/// metal.
+/// Owned by the **Seal** step (ADR-0072): Forge produces a single unified
+/// `staging/` tree, and Seal slices and packs it into `.wright.tar.zst` parts.
 pub struct Mold;
 
 impl Mold {

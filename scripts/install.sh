@@ -10,7 +10,7 @@
 #                    another package manager, pass --prefix /usr/local.
 #   --destdir DIR    Stage files under DIR, for packaging (default: $DESTDIR)
 #   --sysconfdir DIR Config directory for --with-config (default: /etc)
-#   --with-config    Install wright.toml.example as SYSCONFDIR/wright/wright.toml
+#   --with-config    Install config.toml.example as SYSCONFDIR/wright/config.toml
 #                    unless a config already exists there
 #   --no-build       Skip `cargo build`; install the existing release artifacts
 #   --uninstall      Remove previously installed files (config is left alone)
@@ -153,11 +153,12 @@ else
 fi
 
 if [ "$WITH_CONFIG" -eq 1 ]; then
-    if [ -e "$CONFDIR/wright.toml" ]; then
-        info "Keeping existing $CONFDIR/wright.toml"
+    run install -d "$CONFDIR/conf.d" "$CONFDIR/repos.d"
+    if [ -e "$CONFDIR/config.toml" ]; then
+        info "Keeping existing $CONFDIR/config.toml"
     else
-        info "Installing default config to $CONFDIR/wright.toml"
-        run install -Dm644 "$ROOT/wright.toml.example" "$CONFDIR/wright.toml"
+        info "Installing default config to $CONFDIR/config.toml"
+        run install -Dm644 "$ROOT/config.toml.example" "$CONFDIR/config.toml"
     fi
 fi
 

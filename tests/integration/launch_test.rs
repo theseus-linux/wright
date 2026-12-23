@@ -232,7 +232,7 @@ async fn launches_folio() {
             .exists()
     );
 
-    let cfg = fs::read_to_string(root_dir.join("etc/wright/wright.toml")).unwrap();
+    let cfg = fs::read_to_string(root_dir.join("etc/wright/config.toml")).unwrap();
     assert!(cfg.contains("plans_dir     = \"/var/lib/wright/repo\""));
     assert!(cfg.contains("store_dir     = \"/var/lib/wright/store\""));
     assert!(cfg.contains("source_dir    = \"/var/lib/wright/sources\""));
@@ -641,6 +641,9 @@ async fn creates_target_skeleton() {
         "var/log/wright",
         "var/tmp/wright",
         "etc/wright",
+        "etc/wright/conf.d",
+        "etc/wright/repos.d",
+        "etc/wright/executors",
     ] {
         assert!(root_dir.join(dir).exists(), "missing skeleton dir: {dir}");
     }
@@ -755,7 +758,7 @@ async fn incremental_convergence() {
 }
 
 #[tokio::test]
-async fn target_wright_toml_loads_clean() {
+async fn target_config_toml_loads_clean() {
     let temp = tempfile::tempdir().unwrap();
     let config = test_config(temp.path());
 
@@ -782,7 +785,7 @@ async fn target_wright_toml_loads_clean() {
     .await
     .unwrap();
 
-    let target_config = root_dir.join("etc/wright/wright.toml");
+    let target_config = root_dir.join("etc/wright/config.toml");
     let loaded = GlobalConfig::load(Some(&target_config)).unwrap();
     assert_eq!(
         loaded.general.plans_dir,

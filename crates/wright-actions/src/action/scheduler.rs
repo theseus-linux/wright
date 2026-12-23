@@ -8,7 +8,7 @@ use tracing::warn;
 
 use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
-use crate::foundry::{BuildOptions, Foundry};
+use crate::foundry::{ChargeResult, FetchOptions, ForgeOptions, Foundry};
 use crate::resolve::BuildExecutionPlan;
 use wright_cache::BuildCache;
 use wright_part::abi::PartAbi;
@@ -48,6 +48,7 @@ impl Default for SchedulerConfig {
 pub enum TaskOutcome {
     Success {
         id: ActionId,
+        charge_result: Option<ChargeResult>,
         archive_paths: Vec<PathBuf>,
         abi_snapshot: Option<PartAbi>,
     },
@@ -138,6 +139,8 @@ impl ActionScheduler {
             return Ok(());
         }
 
+        // Track materialized source trees produced by Fetch for subsequent Build actions
+        let mut plan_charges: HashMap<String, ChargeResult> = HashMap::new();
         // Track archive outputs produced by each plan for subsequent Deploy actions
         let mut plan_archives: HashMap<String, Vec<PathBuf>> = HashMap::new();
         // Track pre-update ABI snapshots of installed plans for ABI diffing
@@ -179,6 +182,7 @@ impl ActionScheduler {
                 let quiet = self.scheduler_cfg.quiet;
 
                 let plan_path = exec_plan.plan_path_for_task(&package_name).cloned();
+                let charge_for_build = plan_charges.get(&package_name).cloned();
                 let archives_for_deploy = plan_archives
                     .get(&package_name)
                     .cloned()
@@ -194,6 +198,7 @@ impl ActionScheduler {
                         kind,
                         package_name,
                         plan_path,
+                        charge_for_build,
                         archives_for_deploy,
                         config,
                         db,
@@ -219,6 +224,7 @@ impl ActionScheduler {
                 match joined {
                     Ok(TaskOutcome::Success {
                         id,
+                        charge_result,
                         archive_paths,
                         abi_snapshot,
                     }) => {
@@ -227,6 +233,10 @@ impl ActionScheduler {
                             .map(|n| n.package_name.clone())
                             .unwrap_or_default();
                         graph.mark_succeeded(&id);
+
+                        if let Some(charge) = charge_result {
+                            plan_charges.insert(pkg_name.clone(), charge);
+                        }
 
                         if !archive_paths.is_empty() {
                             plan_archives.insert(pkg_name.clone(), archive_paths);
@@ -268,11 +278,13 @@ impl ActionScheduler {
     }
 
     /// Execute a single atomic action within the appropriate locks and sandbox.
+    #[allow(clippy::too_many_arguments)]
     async fn execute_single_action(
         id: ActionId,
         kind: ActionKind,
         _package_name: String,
         plan_path: Option<PathBuf>,
+        charge_for_build: Option<ChargeResult>,
         archives_for_deploy: Vec<PathBuf>,
         config: Arc<GlobalConfig>,
         db: Arc<InstalledDb>,
@@ -292,19 +304,14 @@ impl ActionScheduler {
         match kind {
             ActionKind::Lint { plan_name: _ } => TaskOutcome::Success {
                 id,
+                charge_result: None,
                 archive_paths: vec![],
                 abi_snapshot: None,
             },
-            ActionKind::Fetch { plan_name: _ } => TaskOutcome::Success {
-                id,
-                archive_paths: vec![],
-                abi_snapshot: None,
-            },
-            ActionKind::Build {
+            ActionKind::Fetch {
                 plan_name,
                 clean,
-                force,
-                mvp,
+                no_cache,
             } => {
                 let Some(plan_file) = plan_path else {
                     return TaskOutcome::Failure {
@@ -324,51 +331,25 @@ impl ActionScheduler {
                 };
 
                 let plan_dir = plan_file.parent().unwrap_or(Path::new("."));
-
-                // Acquire compilation concurrency permits
-                let _permit = compile_lock.acquire().await;
-
-                let mut extra_env = HashMap::new();
-                if mvp {
-                    extra_env.insert("WRIGHT_BUILD_PHASE".to_string(), "mvp".to_string());
-                }
-
-                let outcome = foundry
-                    .build(
-                        &manifest,
-                        plan_dir,
-                        &root_dir,
-                        BuildOptions {
-                            clean,
-                            force,
-                            extra_env,
-                            verbose: verbose > 0,
-                            nproc_per_isolation: config.build.nproc_per_isolation,
-                            configure_lock: Some(configure_lock),
-                            compile_lock: Some(compile_lock.clone()),
-                            ..Default::default()
-                        },
-                    )
-                    .await;
-
-                match outcome {
-                    Ok(_) => TaskOutcome::Success {
+                match foundry
+                    .fetch(&manifest, plan_dir, FetchOptions { clean, no_cache })
+                    .await
+                {
+                    Ok(charge) => TaskOutcome::Success {
                         id,
+                        charge_result: Some(charge),
                         archive_paths: vec![],
                         abi_snapshot: None,
                     },
                     Err(e) => TaskOutcome::Failure { id, error: e },
                 }
             }
-            ActionKind::RestoreCache {
-                plan_name: _,
-                fingerprint: _,
-            } => TaskOutcome::Success {
-                id,
-                archive_paths: vec![],
-                abi_snapshot: None,
-            },
-            ActionKind::Seal { plan_name, force } => {
+            ActionKind::Build {
+                plan_name,
+                force,
+                no_cache,
+                mvp,
+            } => {
                 let Some(plan_file) = plan_path else {
                     return TaskOutcome::Failure {
                         id,
@@ -386,8 +367,83 @@ impl ActionScheduler {
                     }
                 };
 
-                let seal_res =
-                    crate::seal::package_manifest(&manifest, &config, false, force).await;
+                let charge = match charge_for_build {
+                    Some(c) => c,
+                    None => {
+                        return TaskOutcome::Failure {
+                            id,
+                            error: WrightError::ForgeError(format!(
+                                "missing fetched source tree for {} (Fetch must precede Build)",
+                                plan_name
+                            )),
+                        };
+                    }
+                };
+
+                // Acquire compilation concurrency permits
+                let _permit = compile_lock.acquire().await;
+
+                let mut extra_env = HashMap::new();
+                if mvp {
+                    extra_env.insert("WRIGHT_BUILD_PHASE".to_string(), "mvp".to_string());
+                }
+
+                let outcome = foundry
+                    .forge(
+                        &manifest,
+                        &charge,
+                        &root_dir,
+                        ForgeOptions {
+                            force,
+                            no_cache,
+                            extra_env,
+                            verbose: verbose > 0,
+                            nproc_per_isolation: config.build.nproc_per_isolation,
+                            configure_lock: Some(configure_lock),
+                            compile_lock: Some(compile_lock.clone()),
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+
+                match outcome {
+                    Ok(_) => TaskOutcome::Success {
+                        id,
+                        charge_result: None,
+                        archive_paths: vec![],
+                        abi_snapshot: None,
+                    },
+                    Err(e) => TaskOutcome::Failure { id, error: e },
+                }
+            }
+            ActionKind::RestoreCache {
+                plan_name: _,
+                fingerprint: _,
+            } => TaskOutcome::Success {
+                id,
+                charge_result: None,
+                archive_paths: vec![],
+                abi_snapshot: None,
+            },
+            ActionKind::Seal { plan_name } => {
+                let Some(plan_file) = plan_path else {
+                    return TaskOutcome::Failure {
+                        id,
+                        error: WrightError::ForgeError(format!("no plan file for {}", plan_name)),
+                    };
+                };
+
+                let manifest = match PlanManifest::from_file(&plan_file) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        return TaskOutcome::Failure {
+                            id,
+                            error: WrightError::context(format!("parse plan {}", plan_name), e),
+                        };
+                    }
+                };
+
+                let seal_res = crate::seal::package_manifest(&manifest, &config, false).await;
                 if let Err(e) = seal_res {
                     return TaskOutcome::Failure { id, error: e };
                 }
@@ -415,12 +471,14 @@ impl ActionScheduler {
 
                 TaskOutcome::Success {
                     id,
+                    charge_result: None,
                     archive_paths: archives,
                     abi_snapshot: None,
                 }
             }
             ActionKind::VerifyAbi { plan_name: _ } => TaskOutcome::Success {
                 id,
+                charge_result: None,
                 archive_paths: vec![],
                 abi_snapshot: None,
             },
@@ -437,6 +495,7 @@ impl ActionScheduler {
                 if targets.is_empty() {
                     return TaskOutcome::Success {
                         id,
+                        charge_result: None,
                         archive_paths: vec![],
                         abi_snapshot: None,
                     };
@@ -468,6 +527,7 @@ impl ActionScheduler {
                 match res {
                     Ok(()) => TaskOutcome::Success {
                         id,
+                        charge_result: None,
                         archive_paths: targets,
                         abi_snapshot: None,
                     },
@@ -476,11 +536,13 @@ impl ActionScheduler {
             }
             ActionKind::CommitRegistry { plan_name: _ } => TaskOutcome::Success {
                 id,
+                charge_result: None,
                 archive_paths: vec![],
                 abi_snapshot: None,
             },
             ActionKind::Rollback { .. } => TaskOutcome::Success {
                 id,
+                charge_result: None,
                 archive_paths: vec![],
                 abi_snapshot: None,
             },

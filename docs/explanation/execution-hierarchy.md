@@ -1,74 +1,47 @@
 # Execution Hierarchy
 
-Wright uses a three-tier metaphor for the journey of source into a running
-system.  Understanding these tiers clarifies how plans, build steps, and
-individual stages relate to each other.
+Wright uses a flat delivery pipeline with a single cohesive stage engine for
+user-defined build scripts ([ADR-0072](../adr/0072-flat-delivery-pipeline-and-seal-owned-slicing.md)).
 
-## Why Three Tiers?
+## Flat Delivery Pipeline
 
-A plan's full build spans too many levels of abstraction to describe with
-a single term.  Collapsing everything into "build" or "install" muddies the
-distinction between strategy (what should happen) and mechanism (how each step
-executes).  Three tiers give each scale its own name and responsibility.
+Every plan that participates in a `wright install` moves through five peer steps:
 
-## Tier 1 (Macro): Delivery
+```text
+Resolve ──▶ Fetch ──▶ Build (Forge) ──▶ Seal (Mold + Pack) ──▶ Deploy
+```
 
-A **Delivery** is the complete arc of a plan: **resolve → build → seal → deploy**.
+Each step owns a single physical tree boundary and has one clear responsibility:
 
-Every plan that participates in a `wright install` goes through this
-four-step journey.  The user's intent is a delivery — "get GCC onto this
-system" — and Wright's job is to execute the resolve, build, seal, and deploy
-steps needed to fulfill that delivery.
+| Step | Input → Output | What happens | Code home |
+|------|----------------|--------------|-----------|
+| **Resolve** | Targets + `plan.toml` → execution plan / Action DAG | Discover plans, expand dependencies, compute waves / DAG edges | `crates/wright-resolve/`, `crates/wright-scheduler/` |
+| **Fetch** (`Charge`) | `plan.toml` + `source_dir/` → `build_root/source/` + `SourceDigest` | Resolve source content addresses, fetch, verify checksums, extract | `crates/wright-actions/src/foundry/charge/`, `Foundry::fetch` |
+| **Build** (`Forge`) | `build_root/source/` + `SourceDigest` → `build_root/staging/` | Run user-defined `[pipeline.<stage>]` scripts inside sandboxes with stage layers and hash-chain checkpoints | `crates/wright-actions/src/foundry/forge/`, `Foundry::forge` |
+| **Seal** (`Mold` + Pack) | `build_root/staging/` → `build_root/outputs/` → `parts_dir/*.wright.tar.zst` | Slice `staging/` per `[[output]]` / `[[discard]]` rules, FHS-validate, write `.wright.tar.zst` archives | `crates/wright-actions/src/seal/`, `seal::package_manifest` |
+| **Deploy** | `parts_dir/*.wright.tar.zst` → live `root_dir` + `wright.db` | Extract archive, detect conflicts/shadows, copy files atomically, commit registry, run hooks | `crates/wright-actions/src/transaction/` |
 
-| Step | What happens | Code home |
-|------|-------------|-----------|
-| **Resolve** | Discover plan files, build name → path index, resolve targets to canonical `plan.toml` paths | `src/resolve/resolver.rs`, `src/plan/discovery.rs` |
-| **Build** | Fetch sources, run forge stages, slice outputs (orchestrated by the Foundry) | `src/foundry/`, `Foundry::build` |
-| **Seal** | FHS-validate output directories, ELF-lint runtime dependencies, create `.wright.tar.zst` archive | `src/seal/`, `src/part/` |
-| **Deploy** | Extract archive, detect conflicts, copy files to target root, record in `wright.db`, run hooks | `src/transaction/` |
+Why this split?
 
-In a `wright install`, deliveries are grouped into **waves** by topological
-dependency sorting.  Every plan in a wave depends only on plans from earlier
-waves.  Wright resolves, builds, seals, and deploys one complete wave before
-starting the next, ensuring that when a plan's `configure` stage needs a
-library header, that library's files are already present in the system root.
+- **Built-in vs user-defined substrates**: `Fetch`, `Seal`, and `Deploy` are
+  built-in Rust operations with distinct concurrency models (network pool,
+  hard-link/compression I/O, exclusive root write lock). Only `Build` (`Forge`)
+  executes user-defined shell stages inside sandboxes with real-directory stage
+  layers and source-rooted checkpoints.
+- **Single ownership of slicing**: `Forge` stops strictly at `staging/`.
+  `Seal` exclusively owns `Mold::slice` (`staging/` → `outputs/<name>/`) and
+  archive creation, so `outputs/` can never drift from `staging/` or from edited
+  `[[output]]` rules.
+- **Fetch/Build concurrency**: In the Action DAG ([ADR-0048](../adr/0048-action-graph-scheduler-and-domain-storage.md)),
+  cross-package dependencies connect `Deploy(A) → Build(B)` rather than blocking
+  `Fetch(B)`, allowing downstream sources to materialize while upstream packages
+  compile.
 
-## Tier 2 (Micro): Foundry
+## Forge Stages (Inside Build)
 
-The **Foundry** is the workshop inside the **build** step.  It orchestrates
-three subsystems that transform raw materials into shaped artifacts:
-
-| Subsystem | Stages | What happens | Metaphor |
-|-----------|--------|-------------|----------|
-| **Charge** | `fetch → verify → extract` | Source preparation: procure raw materials, assay purity, break them down | Loading ore into the furnace |
-| **Forge** | `prepare → configure → compile → check → staging` | Build execution: heat, hammer, and shape source through transformative stages | The core smithing process |
-| **Mold** | `slice` | Output slicing: pour the forged artifact into molds to produce distinct, named outputs based on `[[output]]` rules | Casting into final form |
-
-Each subsystem operates on its own stages:
-
-- **Charge stages** (`fetch`, `verify`, `extract`) are built-in — handled by
-  `Charge::prepare` directly, not by user-defined scripts.  They run before
-  the forge stages and can be targeted with `--until-stage`.
-
-- **Forge stages** (`prepare`, `configure`, `compile`, `check`, `staging`) are
-  user-defined — each declared by a `[pipeline.<name>]` block in `plan.toml`.
-  They run inside an optional sandbox with pre- and post-hooks.
-
-- **Mold stage** (`slice`) is a single built-in operation that distributes
-  files from `staging/` into `outputs/<name>/` per the plan's `[[output]]`
-  rules.  Mold is the **only** subsystem responsible for output division;
-  Seal never performs slicing.
-
-The `Forge` engine (inside the Foundry) uses **OverlayFS layers** and
-**hash-chain checkpoints** for incremental builds.  Each stage's input hash
-is chained to its predecessor: a change to any upstream script or environment
-variable automatically invalidates all downstream stages.  Checkpoint state
-is stored in `.wright-pipeline.json` in the build root.
-
-## Tier 3 (Atomic): Stage
-
-A **Stage** is the smallest unit of work — a single script execution or
-built-in operation within a Foundry subsystem.
+Inside the **Build** step, `Forge` executes the plan's user-defined stages in
+order (`prepare → configure → compile → check → staging`, or a custom
+`pipeline_order`).
 
 Each forge stage declared in `plan.toml` can specify:
 
@@ -80,28 +53,21 @@ Each forge stage declared in `plan.toml` can specify:
 | `env` | Per-stage environment variables |
 
 Stages support hooks: `pre_<stage>` runs before the stage script, and
-`post_<stage>` runs after.  Both hooks live in the same `[pipeline]`
-namespace.
+`post_<stage>` runs after. Both hooks live in the same `[pipeline]` namespace.
 
-Stage execution in code is handled by `Forge::run`
-(`src/foundry/forge/mod.rs`).  The forge runner determines the effective CPU
-count (when locks are held), applies variable substitution, logs to
-`logs/<stage>.log`, and retries on ETXTBSY races.
-
-## How the Tiers Map to Code
-
-| Tier | Term | Key Types | Module |
-|------|------|-----------|--------|
-| Macro | Delivery | orchestration across `cli/` → `operations/` → `resolve/` → `foundry/` → `transaction/` | — (cross-cutting) |
-| Micro | Foundry | `Foundry`, `Charge`, `Forge`, `Mold` | `src/foundry/` |
-| Atomic | Stage | `ForgeContext`, stage runner | `src/foundry/forge/mod.rs`, `src/foundry/forge/execute.rs`, `src/foundry/executor.rs` |
+`Forge` uses **real-directory stage layers** ([ADR-0037](../adr/0037-real-directory-stage-trees.md))
+and **hash-chain checkpoints** rooted in the `SourceDigest` returned by `Fetch`
+([ADR-0054](../adr/0054-content-addressed-source-identity.md)). Checkpoint state
+is stored in `.wright-checkpoint.json` in the build root.
 
 ## Relationship to CLI Commands
 
-| Command | Tier engaged |
-|---------|-------------|
-| `wright build` | Build step only (Foundry: Charge + Forge + Mold; optional `--seal`) |
+| Command | Steps engaged |
+|---------|---------------|
+| `wright build --fetch-only` | Resolve + Fetch (`Foundry::fetch`) |
+| `wright build` | Resolve + Fetch + Build (`Foundry::fetch` → `Foundry::forge`) |
+| `wright build --seal` | Resolve + Fetch + Build + Seal (`seal::package_manifest`) |
 | `wright install --no-build` / `wright install <archive>` | Deploy (from existing archive) |
-| `wright install` | Full Delivery (resolve + build + seal + deploy, wave by wave) |
+| `wright install` | Full Delivery (`Resolve → Fetch → Build → Seal → Deploy`) |
 | `wright launch` | Full Delivery on a fresh root |
 | `wright image` | Packaging a launched root (no build or deploy) |

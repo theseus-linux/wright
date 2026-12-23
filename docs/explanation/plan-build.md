@@ -20,25 +20,22 @@ flowchart TD
         EP["Expand dependencies\nand topologically sort\ninto batches"]
     end
 
-    subgraph Build["2. Build (per task, parallel within batch)"]
-        subgraph Charge["Charge"]
-            FF["fetch / verify / extract"]
-        end
-        subgraph Forge["Forge"]
-            FP["prepare → configure → compile → check → staging"]
-        end
-        subgraph Mold["Mold"]
-            FS["slice outputs"]
-        end
+    subgraph Fetch["2. Fetch (Charge)"]
+        FF["fetch → verify → extract"]
     end
 
-    subgraph Seal["3. Seal (batch-level, after all builds succeed)"]
+    subgraph Build["3. Build (Forge, user stages)"]
+        FP["prepare → configure → compile → check → staging"]
+    end
+
+    subgraph Seal["4. Seal (Mold + Pack)"]
+        FS["slice staging/ → outputs/"]
         SV["FHS validation"]
         SL["ELF lint"]
         SC["create .wright.tar.zst"]
     end
 
-    subgraph Deploy["4. Deploy (batch-level)"]
+    subgraph Deploy["5. Deploy"]
         IX["extract archive"]
         IC["conflict detection"]
         IF["copy files to root"]
@@ -48,8 +45,7 @@ flowchart TD
 
     D --> D2 --> R --> EP
 
-    EP -->|"wave 0"| FF --> FP --> FS
-    FS -->|seal| SV --> SL --> SC
+    EP -->|"wave 0"| FF --> FP --> FS --> SV --> SL --> SC
     SC -->|deploy| IX --> IC --> IF --> ID --> IH
 
     EP -.->|"wave 1 (after wave 0 deployed)"| FF
@@ -132,15 +128,9 @@ the batch is also **sealed and deployed as a unit**.  Deploying individual
 tasks mid-batch would mutate the live system while sibling tasks were
 still compiling, causing them to see an inconsistent dependency snapshot.
 
-## 2. Build
+## 2. Fetch — Source Materialization (`Charge`)
 
-Now the plan enters the foundry. `Foundry::build` (`src/foundry/mod.rs`) is responsible for turning the `plan.toml` description into populated `staging/` and `outputs/` directories.
-
-The build step comprises three subsystems, executed in strict order:
-
-### 2.1 Charge — Source Materialization
-
-`Charge::prepare` decides whether the source tree in `source/` can be reused. It resolves each source to a **content address** and hashes the set into a `SourceDigest` (ADR-0054); the digest is compared against `.charge_prepared` in the build directory.
+`Foundry::fetch` (`crates/wright-actions/src/foundry/mod.rs`) prepares the build workspace and invokes `Charge::prepare` to decide whether the source tree in `source/` can be reused. It resolves each source to a **content address** and hashes the set into a `SourceDigest` (ADR-0054); the digest is compared against `.charge_prepared` in the build directory.
 
 - If the digest matches, `.charge_prepared` exists, `source/` is still present, and no source is *volatile*, `fetch`/`verify`/`extract` are skipped entirely.
 - Otherwise `source/` is wiped and sources are fetched from the source cache (`source_dir/`), verified against their SHA256 checksums, and extracted into `source/`.
@@ -153,51 +143,40 @@ The source cache is persistent across builds. A tarball is only downloaded again
 
 `--no-cache` is the explicit exception (ADR-0057). It transactionally stages and journals the purge of the shared source cache and CAS store, then refuses the marker as well, so every unverifiable source is fetched again and every stage is re-run. A written `sha256` is a proof, not a cache: a pinned `http` entry whose bytes still match is kept and reused; git named-ref snapshots and `SKIP` entries are always discarded. This is the only way to observe a named git ref that moved, since `url + ref` — and therefore the `SourceDigest` — does not change when the ref does. The deploy hash-skip is disabled too, and sealed archives in `parts_dir` are never deleted by the purge.
 
-These three charge stages are **not** a batch-level preprocessing step. Each task in a batch runs its own `fetch` → `verify` → `extract` sequence inside the `tokio::spawn` that calls `Foundry::build`. A task that finishes extract proceeds directly into `configure`; it does **not** wait for sibling tasks to finish extracting.
+These three charge stages are **not** a batch-level preprocessing step. Each task runs its own `Foundry::fetch` (`fetch → verify → extract`) before proceeding into `Foundry::forge`; it does **not** wait for sibling tasks to finish extracting.
 
-### 2.2 Forge — Build Execution
+## 3. Build — Stage Execution (`Forge`)
 
-With sources ready, the **Forge** runs. `Forge::run` (`src/foundry/forge/mod.rs`) executes the plan's forge stages in order: `prepare`, `configure`, `compile`, `check`, `staging`.
+With sources ready, `Foundry::forge` runs the **Forge** engine (`crates/wright-actions/src/foundry/forge/mod.rs`), executing the plan's user-defined stages in order: `prepare`, `configure`, `compile`, `check`, `staging`.
 
-`Forge::run` begins at `prepare` because `Charge::prepare` has already handled the source stages (`fetch`, `verify`, `extract`). The forge therefore proceeds through the user-defined stages only.
+`Forge::run` begins at `prepare` because `Foundry::fetch` has already handled source materialization (`fetch`, `verify`, `extract`). The forge therefore proceeds through the user-defined stages only and stops strictly at `staging/`.
 
-Before each stage, the forge computes an input hash chained from the stage's script, environment variables, and the preceding stage's hash. The chain is *rooted* in the plan's `SourceDigest`, so any change to the resolved sources invalidates the first stage and cascades through all downstream stages. If `.wright-pipeline.json` records a matching hash with status `COMPLETED`, the stage is skipped. On success, the hash is committed. See [Checkpoint Recovery](checkpoint-recovery.md) for the full design.
+Before each stage, the forge computes an input hash chained from the stage's script, environment variables, and the preceding stage's hash. The chain is *rooted* in the plan's `SourceDigest`, so any change to the resolved sources invalidates the first stage and cascades through all downstream stages. If `.wright-checkpoint.json` records a matching hash with status `COMPLETED`, the stage is skipped. On success, the hash is committed. See [Checkpoint Recovery](checkpoint-recovery.md) for the full design.
 
-Each stage runs inside an isolation sandbox (OverlayFS) with configurable resource limits. Pre- and post-hooks (`pre_<stage>`, `post_<stage>`) run around the main stage script.
+Each stage runs inside an isolation sandbox with configurable resource limits. Pre- and post-hooks (`pre_<stage>`, `post_<stage>`) run around the main stage script.
 
-### 2.3 Mold — Output Slicing
+## 4. Seal — Output Slicing (`Mold`) and Archiving
 
-After the `staging` stage completes, `Foundry::build` calls `Mold::slice`. This hard-links files from `staging/` into `outputs/<name>/` directories according to the plan's `[[output]]` rules. A catch-all output with no `include` pattern keeps whatever remains. Any file not claimed by an output or a `[[discard]]` rule causes a fatal error.
+A populated `staging/` directory tree is not the final product. `seal::package_manifest` (`crates/wright-actions/src/seal/execute.rs`) turns `staging/` into `.wright.tar.zst` archives (ADR-0072):
 
-**Mold is the sole owner of output division.** Seal never performs slicing; it only consumes the directories that Mold produces.
-
-The result is a `FoundryResult` containing paths to the sliced output directories.
-
-## 3. Seal
-
-A populated `outputs/` directory tree is not the final product. `package_outputs` (`src/seal/execute.rs`) turns the sliced outputs into `.wright.tar.zst` archives.
-
-For each output:
-
-1. FHS validation checks that every file lives in an allowed path (`/usr/bin`, `/usr/lib`, `/etc`, etc.).
-2. Optional ELF lint checks that dynamic dependencies declared in `runtime_deps` are satisfied.
-3. `archive::create_part` packs the output directory into a compressed archive with an embedded `PARTINFO` metadata file.
+1. **Mold slicing** (`seal::mold::Mold::slice`) hard-links files from `staging/` into `outputs/<name>/` directories according to the plan's `[[output]]` rules. A catch-all output with no `include` pattern keeps whatever remains in `outputs/default/`. Any file not claimed by an output or a `[[discard]]` rule causes a fatal error.
+2. FHS validation checks that every file lives in an allowed path (`/usr/bin`, `/usr/lib`, `/etc`, etc.).
+3. Optional ELF lint checks that dynamic dependencies declared in `runtime_deps` are satisfied.
+4. `archive::create_part` packs each output directory into a compressed archive with an embedded `PARTINFO` metadata file.
 
 The archive is written to `parts_dir/` (default `/var/lib/wright/parts`). Its filename includes the part name, version, release, and architecture: `zlib-1.3.1-1-x86_64.wright.tar.zst`.
 
-Sealing always writes a fresh archive. `--force` only re-slices `outputs/` from `staging/`; it does not decide whether the archive is written. The previous archive remains the rollback copy until this write replaces it.
+Sealing always slices freshly from `staging/` and writes a fresh archive. The previous archive remains the rollback copy until this write replaces it.
 
-**Seal's responsibility is strictly packaging.** It does not slice outputs, decide which files belong where, or interpret `[[output]]` rules. Those concerns belong to **Mold**.
-
-## 4. Deploy
+## 5. Deploy
 
 The final step is moving the archive's contents onto the target system. `deploy_parts_with_explicit_targets` (`src/transaction/deploy.rs`) handles this.
 
-### 4.1 Batch Validation
+### 5.1 Batch Validation
 
 Before any files touch the filesystem, the deployer validates that all outputs belonging to the same plan share the same version and release. Mixed revisions within a single plan are rejected.
 
-### 4.2 Extraction and Conflict Detection
+### 5.2 Extraction and Conflict Detection
 
 The archive is extracted into a temporary directory. The deployer then:
 
@@ -205,11 +184,11 @@ The archive is extracted into a temporary directory. The deployer then:
 2. Checks `conflicts` — if any conflicting part is deployed (and `--force` was not used), the deploy aborts.
 3. Scans every file in the archive and checks whether any path is already owned by a different deployed part. These are recorded as **shadows** (diverted files).
 
-### 4.3 Filesystem Transaction
+### 5.3 Filesystem Transaction
 
 A database transaction begins. Files are copied from the temporary extraction directory into the target root (`/` by default, or a chroot). If this step fails, the transaction is rolled back and any files already written are restored from backups.
 
-### 4.4 Database Recording
+### 5.4 Database Recording
 
 After files are safely on disk, the deployer updates the `InstalledDb`:
 
@@ -221,7 +200,7 @@ After files are safely on disk, the deployer updates the `InstalledDb`:
 
 Only after the database transaction commits are the changes considered permanent.
 
-### 4.5 Hooks
+### 5.5 Hooks
 
 If the part defines deploy hooks (`pre_install`, `post_install`, `post_upgrade`), they run at the appropriate moments:
 

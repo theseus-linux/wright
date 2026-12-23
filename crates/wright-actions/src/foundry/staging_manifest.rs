@@ -19,7 +19,7 @@
 //!   on disk is exactly the tree a prior run produced.
 //! * [`snapshot_tree`] / [`restore_tree`] — copy the staging tree to/from a
 //!   persistent `.staging_cache/` so a skipped staging stage can repopulate
-//!   `staging/` after `Foundry::build` wipes it.
+//!   `staging/` after `Foundry::forge` wipes it.
 //!
 //! Together they make "checkpoint says complete but staging is empty/partial"
 //! impossible: the forge verifies the manifest before honouring a skip, and
@@ -207,7 +207,7 @@ pub fn snapshot_tree(src: &Path, dst: &Path) -> Result<()> {
 /// Restore a tree from `src` to `dst`, replacing `dst` entirely.
 ///
 /// Used to repopulate `staging/` from `.staging_cache/` after
-/// `Foundry::build` wipes it.  Same link/copy strategy as [`snapshot_tree`].
+/// `Foundry::forge` wipes it.  Same link/copy strategy as [`snapshot_tree`].
 pub fn restore_tree(src: &Path, dst: &Path) -> Result<()> {
     if !src.exists() {
         return Err(WrightError::ForgeError(format!(

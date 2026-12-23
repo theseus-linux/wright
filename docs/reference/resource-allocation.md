@@ -19,7 +19,7 @@ By default wright reserves 4 CPUs for the OS, keeping the system responsive duri
 total_cpus = available_cpus - 4  (minimum 1)
 ```
 
-Override with `max_cpus` in `wright.toml`:
+Override with `max_cpus` in `config.toml`:
 
 ```toml
 [build]
@@ -85,7 +85,7 @@ local files) runs as an independent future joined via
 
 This means a plan with 5 sources fetches all 5 concurrently (up to 5 permits
 of the global 8), not serially. Configure with `network.max_concurrent_downloads`
-in `wright.toml`:
+in `config.toml`:
 
 ```toml
 [network]
@@ -119,7 +119,7 @@ values across in-flight compiles never exceeds `total_cpus`.
 ### Static override
 
 If you want a fixed per-task CPU count instead of the dynamic share, set
-`nproc_per_isolation` in `wright.toml`:
+`nproc_per_isolation` in `config.toml`:
 
 ```toml
 [build]
@@ -167,14 +167,14 @@ Wright can enforce hard resource limits per build stage via the kernel's `rlimit
 
 | Setting | Where | Effect |
 |---------|-------|--------|
-| `memory_limit` (MB) | `wright.toml [build]` or `plan.toml [options]` | Caps virtual address space (`RLIMIT_AS`). Set generously (2–3× expected peak) — rustc and Go reserve large virtual mappings they never fully commit. |
+| `memory_limit` (MB) | `config.toml [build]` or `plan.toml [options]` | Caps virtual address space (`RLIMIT_AS`). Set generously (2–3× expected peak) — rustc and Go reserve large virtual mappings they never fully commit. |
 | `cpu_time_limit` (seconds) | same | Caps aggregate CPU time for the stage process tree (`RLIMIT_CPU`). Kills runaway compiler loops. |
 | `timeout` (seconds) | same | Wall-clock deadline per stage. Kills the process group when elapsed, regardless of CPU usage. |
 
 Per-plan values take precedence over global config:
 
 ```toml
-# wright.toml — global safety nets
+# config.toml — global safety nets
 [build]
 timeout = 7200    # 2-hour wall-clock limit per stage
 cpu_time_limit = 3600 # 1-hour CPU-time limit

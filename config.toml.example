@@ -1,10 +1,16 @@
-# wright.toml — typical configuration with default values.
+# config.toml — typical Wright configuration with default values.
 #
 # Layered loading order (later layers override earlier):
-#   1. /etc/wright/wright.toml          (system-wide)
-#   2. $XDG_CONFIG_HOME/wright/wright.toml (per-user, non-root only)
-#   3. ./wright.toml                     (project-local)
-#   4. WRIGHT_<SECTION>__<KEY> environment variables (e.g. WRIGHT_GENERAL__PLANS_DIR)
+#   1. /etc/wright/
+#        config.toml, conf.d/*.toml, repos.d/*.toml      (system-wide)
+#   2. $XDG_CONFIG_HOME/wright/
+#        config.toml, conf.d/*.toml, repos.d/*.toml      (per-user, non-root only)
+#   3. ./wright.toml                                     (project-local)
+#   4. WRIGHT_<SECTION>__<KEY> environment variables     (e.g. WRIGHT_GENERAL__PLANS_DIR)
+#
+# Drop-in directories:
+#   conf.d/*.toml   — [general], [build], [network] overrides (lexicographical order)
+#   repos.d/*.toml  — one declarative repository per file (lexicographical precedence)
 
 [general]
 arch          = "x86_64"
@@ -53,10 +59,15 @@ download_timeout         = 300
 retry_count              = 3
 max_concurrent_downloads = 8
 
-# Ordered declarative plan repositories (ADR-0070).
-# When [[repos]] is non-empty, it takes precedence over general.plans_dir and
-# general.extra_plans_dirs in declaration order (earlier entries shadow later).
-# Entries without [repos.sync] are purely local and skipped by `wright sync`.
+# Ordered declarative plan repositories (ADR-0070, ADR-0073).
+# Prefer declaring system/user repositories as individual files under
+# /etc/wright/repos.d/*.toml (e.g. 10-local.toml, 50-official.toml).
+# Inline [[repos]] here (or in ./wright.toml / --config) is also supported and
+# precedes any repos.d/*.toml entries in the same layer.
+# When non-empty, repositories take precedence over general.plans_dir and
+# general.extra_plans_dirs in order (earlier entries shadow later).
+# Entries without [repos.sync] (or [sync] in repos.d/) are purely local and
+# skipped by `wright sync`.
 #
 # [[repos]]
 # name = "local"

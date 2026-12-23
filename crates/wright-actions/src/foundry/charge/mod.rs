@@ -24,6 +24,7 @@ pub const CHARGE_STAGES: &[&str] = &["fetch", "verify", "extract"];
 
 /// Result of source preparation — a ready-to-build source tree, carrying the
 /// content address of the source set that produced it (ADR-0054).
+#[derive(Debug, Clone)]
 pub struct ChargeResult {
     pub dir: PathBuf,
     /// Content address of the resolved sources. This is the sole source-derived

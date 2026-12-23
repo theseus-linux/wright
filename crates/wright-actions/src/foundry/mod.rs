@@ -4,10 +4,10 @@ pub mod executor;
 pub mod forge;
 pub mod layers;
 pub mod logging;
-pub mod mold;
 pub mod staging_manifest;
 pub mod variables;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -17,37 +17,43 @@ use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
 use crate::foundry::charge::Charge;
 use crate::foundry::executor::ExecutorRegistry;
-use crate::foundry::mold::Mold;
 use crate::isolation::IsolationLevel;
 use wright_plan::manifest::PlanManifest;
 
-pub use crate::foundry::charge::{ChargeResult, SourceDigest};
+pub use crate::foundry::charge::{CHARGE_STAGES, ChargeResult, SourceDigest};
 pub use crate::foundry::forge::{Forge, ForgeContext};
-pub use crate::foundry::mold::MoldResult;
 
+/// Result of running a plan's user-defined forge stages (`prepare..staging`).
+///
+/// Forge stops strictly at `staging/`. Slicing `staging/` into `outputs/` and
+/// packing `.wright.tar.zst` archives belong to `crate::seal` (ADR-0072).
 #[derive(Debug)]
-pub struct FoundryResult {
+pub struct ForgeResult {
     pub staging_dir: PathBuf,
     pub build_root: PathBuf,
     pub logs_dir: PathBuf,
-    pub output_dirs: HashMap<String, PathBuf>,
     /// Weakest effective isolation policy across the pipeline and its hooks.
     pub isolation: IsolationLevel,
 }
 
-/// Options that control a single build invocation.
+/// Options that control source materialization ([`Foundry::fetch`]).
+#[derive(Debug, Default, Clone)]
+pub struct FetchOptions {
+    /// Remove the entire `build_root` before fetching.
+    pub clean: bool,
+    /// Cold build (ADR-0057): forbid every reuse decision for this invocation.
+    pub no_cache: bool,
+}
+
+/// Options that control user-stage execution ([`Foundry::forge`]).
 #[derive(Default)]
-pub struct BuildOptions {
+pub struct ForgeOptions {
     pub stages: Vec<String>,
     pub force_stage: Vec<String>,
     pub until_stage: Option<String>,
-    pub fetch_only: bool,
     pub skip_check: bool,
     pub force: bool,
-    pub clean: bool,
-    /// Cold build (ADR-0057): purge shared caches before building and forbid
-    /// every reuse decision for this invocation. Distinct from `force`, which
-    /// keeps the source cache.
+    /// Cold build (ADR-0057): forbid stage checkpoint and staging-cache reuse.
     pub no_cache: bool,
     pub extra_env: HashMap<String, String>,
     pub verbose: bool,
@@ -56,21 +62,19 @@ pub struct BuildOptions {
     pub compile_lock: Option<Arc<Semaphore>>,
 }
 
-/// The foundry — the workshop where raw materials are transformed into
-/// built artifacts.
+/// Workspace coordinator for a plan's fetch and forge steps (ADR-0072).
 ///
-/// The foundry is the micro-tier inside the **build** delivery step. It
-/// orchestrates three subsystems, each with its own stages:
+/// Rather than nesting a sub-pipeline inside a monolithic `build` call,
+/// `Foundry` exposes two independent, composable steps:
 ///
-/// | Subsystem | Stages |
-/// |-----------|--------|
-/// | **Charge** | `fetch → verify → extract` |
-/// | **Forge**  | `prepare → configure → compile → check → staging` |
-/// | **Mold**   | `slice` |
+/// 1. [`Foundry::fetch`] — built-in source materialization (`Charge`:
+///    `fetch → verify → extract`) producing `build_root/source/` and a
+///    content-addressed [`SourceDigest`].
+/// 2. [`Foundry::forge`] — user-defined `[pipeline.<stage>]` execution
+///    (`Forge`: `prepare → configure → compile → check → staging`) producing
+///    `build_root/staging/`.
 ///
-/// Charge stages are built-in (no user scripts). Forge stages are user-defined
-/// in `[pipeline.<stage>]`. Mold is a single built-in operation that divides
-/// `staging/` into `outputs/<name>/` per `[[output]]` rules.
+/// Output slicing (`Mold`) and archive creation are owned by `crate::seal`.
 pub struct Foundry {
     config: GlobalConfig,
     executors: ExecutorRegistry,
@@ -211,17 +215,54 @@ impl Foundry {
         charge.prefetch(manifest, plan_dir).await
     }
 
-    pub async fn build(
+    /// Step 1: Materialize sources into `build_root/source/` via Charge
+    /// (`fetch → verify → extract`) and return their content-addressed digest.
+    pub async fn fetch(
         &self,
         manifest: &PlanManifest,
         plan_dir: &Path,
+        opts: FetchOptions,
+    ) -> Result<ChargeResult> {
+        if opts.clean {
+            self.clean(manifest).await?;
+        }
+
+        let build_root = self.build_root(manifest)?;
+        crate::util::fs::ensure_public_tree_async(&build_root, Some(&self.config.build.forge_dir))
+            .await
+            .ok();
+
+        // Reap any stale overlay mounts left behind by a prior crash or
+        // forced termination. This prevents EBUSY when cleaning or rewriting
+        // the build root.
+        if tokio::fs::metadata(&build_root).await.is_ok()
+            && let Err(e) = crate::foundry::layers::detach_stale_mounts(&build_root).await
+        {
+            tracing::warn!(
+                event = "build.stale_mount_cleanup_failed",
+                path = %build_root.display(),
+                error = %e,
+                "Failed to detach stale mounts; continuing"
+            );
+        }
+
+        let charge = Charge::with_no_cache(&self.config, self.network_pool.clone(), opts.no_cache);
+        charge.prepare(manifest, plan_dir, &build_root).await
+    }
+
+    /// Step 2: Execute the plan's user-defined forge stages (`prepare..staging`)
+    /// from the prepared source tree in `charge`, producing `build_root/staging/`.
+    pub async fn forge(
+        &self,
+        manifest: &PlanManifest,
+        charge: &ChargeResult,
         base_root: &Path,
-        opts: BuildOptions,
-    ) -> Result<FoundryResult> {
+        opts: ForgeOptions,
+    ) -> Result<ForgeResult> {
         let timing = crate::util::timing::WorkflowTiming::new();
-        let full = opts.stages.is_empty() && !opts.fetch_only && opts.until_stage.is_none();
+        let full = opts.stages.is_empty() && opts.until_stage.is_none();
         let result = self
-            .build_inner(manifest, plan_dir, base_root, opts, timing.clone())
+            .forge_inner(manifest, charge, base_root, opts, timing.clone())
             .await;
         self.record_build_ledger(manifest, &timing, full, &result);
         result
@@ -235,7 +276,7 @@ impl Foundry {
         manifest: &PlanManifest,
         timing: &crate::util::timing::WorkflowTiming,
         full: bool,
-        result: &Result<FoundryResult>,
+        result: &Result<ForgeResult>,
     ) {
         let summary = timing.summary();
         if summary.steps.is_empty() {
@@ -295,14 +336,14 @@ impl Foundry {
         }
     }
 
-    async fn build_inner(
+    async fn forge_inner(
         &self,
         manifest: &PlanManifest,
-        plan_dir: &Path,
+        charge: &ChargeResult,
         base_root: &Path,
-        opts: BuildOptions,
+        opts: ForgeOptions,
         timing: crate::util::timing::WorkflowTiming,
-    ) -> Result<FoundryResult> {
+    ) -> Result<ForgeResult> {
         let build_phase = opts.extra_env.get("WRIGHT_BUILD_PHASE").map(String::as_str);
         let default_isolation = self.default_isolation()?;
         let effective_isolation = crate::foundry::forge::effective_manifest_isolation(
@@ -312,27 +353,26 @@ impl Foundry {
             default_isolation,
         )?;
 
-        if opts.clean {
-            self.clean(manifest).await?;
-        }
-
         let build_root = self.build_root(manifest)?;
         crate::util::fs::ensure_public_tree_async(&build_root, Some(&self.config.build.forge_dir))
             .await
             .ok();
 
-        // Reap any stale overlay mounts left behind by a prior crash or
-        // forced termination.  This prevents EBUSY when the user later
-        // deletes the build root manually.
         if tokio::fs::metadata(&build_root).await.is_ok()
             && let Err(e) = crate::foundry::layers::detach_stale_mounts(&build_root).await
         {
-            tracing::warn!(event = "build.stale_mount_cleanup_failed", path = %build_root.display(), error = %e, "Failed to detach stale mounts; continuing");
+            tracing::warn!(
+                event = "build.stale_mount_cleanup_failed",
+                path = %build_root.display(),
+                error = %e,
+                "Failed to detach stale mounts; continuing"
+            );
         }
+
         let staging_dir = build_root.join("staging");
         let logs_dir = build_root.join("logs");
         let output_dir = staging_dir.clone();
-        let partial = !opts.stages.is_empty() || opts.fetch_only;
+        let partial = !opts.stages.is_empty() || opts.until_stage.is_some();
 
         if !opts.stages.is_empty() && opts.until_stage.is_some() {
             return Err(WrightError::ForgeError(
@@ -341,10 +381,7 @@ impl Foundry {
         }
 
         if let Some(ref stage_name) = opts.until_stage {
-            let order = crate::foundry::forge::stage_order_for_manifest(
-                manifest,
-                opts.extra_env.get("WRIGHT_BUILD_PHASE").map(|s| s.as_str()),
-            );
+            let order = crate::foundry::forge::stage_order_for_manifest(manifest, build_phase);
             if !order.iter().any(|stage| stage == stage_name) {
                 return Err(WrightError::ForgeError(format!(
                     "stage '{stage_name}' not found in forge order"
@@ -352,52 +389,15 @@ impl Foundry {
             }
         }
 
-        if !opts.stages.is_empty() {
-            if !build_root.join("layers").exists() {
-                return Err(WrightError::ForgeError(
-                    "cannot use --stage: no previous forge found (layers/ does not exist). Run a full forge first.".to_string()
-                ));
-            }
-            ensure_clean_dir(&staging_dir).await?;
-            ensure_clean_dir(&logs_dir).await?;
-        } else {
-            ensure_clean_dir(&staging_dir).await?;
-            ensure_clean_dir(&logs_dir).await?;
+        if !opts.stages.is_empty() && !build_root.join("layers").exists() {
+            return Err(WrightError::ForgeError(
+                "cannot use --stage: no previous forge found (layers/ does not exist). Run a full forge first.".to_string()
+            ));
         }
 
-        // ------------------------------------------------------------------
-        // 1. Charge — source preparation
-        // ------------------------------------------------------------------
-        let charge = Charge::with_no_cache(&self.config, self.network_pool.clone(), opts.no_cache);
-        let charge_guard = timing.step("charge");
-        let charge_result = charge.prepare(manifest, plan_dir, &build_root).await?;
-        charge_guard.success();
+        ensure_clean_dir(&staging_dir).await?;
+        ensure_clean_dir(&logs_dir).await?;
 
-        if opts.fetch_only {
-            return Ok(FoundryResult {
-                staging_dir,
-                build_root,
-                logs_dir,
-                output_dirs: HashMap::new(),
-                isolation: effective_isolation,
-            });
-        }
-
-        if let Some(ref until) = opts.until_stage
-            && (until == "fetch" || until == "verify" || until == "extract")
-        {
-            return Ok(FoundryResult {
-                staging_dir,
-                build_root,
-                logs_dir,
-                output_dirs: HashMap::new(),
-                isolation: effective_isolation,
-            });
-        }
-
-        // ------------------------------------------------------------------
-        // 2. Forge — build execution
-        // ------------------------------------------------------------------
         let rlimits = crate::isolation::ResourceLimits {
             memory_mb: manifest
                 .options
@@ -443,7 +443,7 @@ impl Foundry {
 
         let mut forge = crate::foundry::forge::Forge::new(ForgeContext {
             manifest,
-            source_dir: charge_result.dir,
+            source_dir: charge.dir.clone(),
             vars: vars.clone(),
             working_dir: &build_root,
             logs_dir: &logs_dir,
@@ -464,7 +464,7 @@ impl Foundry {
             configure_lock: opts.configure_lock,
             compile_cpu_count: Some(total_cpus),
             compile_lock: opts.compile_lock,
-            source_digest: charge_result.digest,
+            source_digest: charge.digest.clone(),
             timing: timing.clone(),
         })?;
 
@@ -495,12 +495,11 @@ impl Foundry {
             "build completed"
         );
 
-        // Fail fast on an empty staging tree.  A successful forge that produces
+        // Fail fast on an empty staging tree. A successful forge that produces
         // zero output almost always means a stale checkpoint, a broken install
         // stage, or output corruption — shipping it would publish a part that
-        // deploys nothing.  Only enforce this for full (non-partial) builds
-        // that are expected to reach staging; partial runs (--stage /
-        // --fetch-only) bail out earlier and never get here.
+        // deploys nothing. Only enforce this for full (non-partial) forges
+        // that are expected to reach staging.
         if !partial && !dir_is_populated(&staging_dir) {
             return Err(WrightError::ForgeError(format!(
                 "forge completed but staging tree {} contains no files \
@@ -510,31 +509,15 @@ impl Foundry {
             )));
         }
 
-        // ------------------------------------------------------------------
-        // 3. Mold — output slicing
-        // ------------------------------------------------------------------
-        let mold_result = if !partial {
-            let mold_guard = timing.step("slice");
-            let result = Mold::slice(manifest, &build_root).await?;
-            mold_guard.success();
-            result
-        } else {
-            MoldResult {
-                default_dir: build_root.join("outputs").join("default"),
-                split_dirs: HashMap::new(),
-            }
-        };
-
         crate::util::progress::deck_finish_node(
             plan_name,
             wright_model::pipeline::PipelineNode::Build,
         );
 
-        Ok(FoundryResult {
+        Ok(ForgeResult {
             staging_dir,
             build_root,
             logs_dir,
-            output_dirs: mold_result.split_dirs,
             isolation: effective_isolation,
         })
     }
@@ -648,7 +631,6 @@ impl Foundry {
     }
 }
 
-use std::collections::HashMap;
 
 async fn ensure_clean_dir(dir: &Path) -> Result<()> {
     if tokio::fs::metadata(dir).await.is_ok() {
@@ -807,6 +789,131 @@ git_metadata = true
                 .resolve_sources(&manifest, &plan_dir)
                 .unwrap()
                 .is_volatile()
+        );
+    }
+
+    /// ADR-0072: `Foundry::fetch` only materializes `source/` and writes
+    /// `.charge_prepared`; it never creates `staging/` or `outputs/`.
+    #[tokio::test]
+    async fn fetch_materializes_sources_without_creating_staging_or_outputs() {
+        let root = tempfile::tempdir().unwrap();
+        let plan_dir = root.path().join("plan");
+        std::fs::create_dir_all(&plan_dir).unwrap();
+        std::fs::write(plan_dir.join("hello.txt"), "hello\n").unwrap();
+
+        let mut config = GlobalConfig::default();
+        config.general.source_dir = root.path().join("sources");
+        config.build.forge_dir = root.path().join("forge");
+        let foundry = Foundry::new(config);
+
+        let manifest = local_manifest("hello.txt");
+        let charge = foundry
+            .fetch(&manifest, &plan_dir, FetchOptions::default())
+            .await
+            .unwrap();
+
+        let build_root = foundry.build_root(&manifest).unwrap();
+        assert_eq!(charge.dir, build_root.join("source"));
+        assert!(charge.dir.join("hello.txt").exists());
+        assert!(build_root.join(".charge_prepared").exists());
+        assert!(!build_root.join("staging").exists());
+        assert!(!build_root.join("outputs").exists());
+    }
+
+    /// ADR-0072: `Foundry::forge` stops strictly at `staging/`; output slicing
+    /// (`outputs/`) belongs exclusively to `crate::seal`.
+    #[tokio::test]
+    async fn forge_stops_at_staging_without_creating_outputs() {
+        let root = tempfile::tempdir().unwrap();
+        let plan_dir = root.path().join("plan");
+        std::fs::create_dir_all(&plan_dir).unwrap();
+        std::fs::write(plan_dir.join("hello.txt"), "hello\n").unwrap();
+
+        let mut config = GlobalConfig::default();
+        config.general.source_dir = root.path().join("sources");
+        config.build.forge_dir = root.path().join("forge");
+        let foundry = Foundry::new(config);
+
+        let manifest = PlanManifest::parse(
+            r#"
+name = "forge-only"
+version = "1.0.0"
+release = 1
+description = "demo"
+license = "MIT"
+arch = "x86_64"
+
+[[sources]]
+type = "local"
+path = "hello.txt"
+
+[pipeline.staging]
+executor = "shell"
+isolation = "none"
+script = "install -Dm644 hello.txt ${STAGING_DIR}/usr/share/forge-only/hello.txt"
+
+[[output]]
+name = "forge-only"
+"#,
+        )
+        .unwrap();
+
+        let charge = foundry
+            .fetch(&manifest, &plan_dir, FetchOptions::default())
+            .await
+            .unwrap();
+        let result = foundry
+            .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+            .await
+            .unwrap();
+
+        assert!(
+            result
+                .staging_dir
+                .join("usr/share/forge-only/hello.txt")
+                .exists()
+        );
+        assert!(
+            !result.build_root.join("outputs").exists(),
+            "Foundry::forge must not slice or create outputs/"
+        );
+    }
+
+    /// ADR-0072: Charge stage names (`fetch`, `verify`, `extract`) are owned
+    /// by `Foundry::fetch`, not `Foundry::forge`.
+    #[tokio::test]
+    async fn forge_rejects_charge_stage_as_until_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let plan_dir = root.path().join("plan");
+        std::fs::create_dir_all(&plan_dir).unwrap();
+        std::fs::write(plan_dir.join("hello.txt"), "hello\n").unwrap();
+
+        let mut config = GlobalConfig::default();
+        config.general.source_dir = root.path().join("sources");
+        config.build.forge_dir = root.path().join("forge");
+        let foundry = Foundry::new(config);
+
+        let manifest = local_manifest("hello.txt");
+        let charge = foundry
+            .fetch(&manifest, &plan_dir, FetchOptions::default())
+            .await
+            .unwrap();
+        let err = foundry
+            .forge(
+                &manifest,
+                &charge,
+                Path::new("/"),
+                ForgeOptions {
+                    until_stage: Some("fetch".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("charge stage 'fetch' must not be accepted as a forge until_stage");
+
+        assert!(
+            err.to_string().contains("not found in forge order"),
+            "unexpected error: {err}"
         );
     }
 }

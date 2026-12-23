@@ -114,7 +114,7 @@ fn select_repos(config: &GlobalConfig, requested: &[String]) -> Result<Vec<RepoC
 
     if config.repos.is_empty() {
         return Err(WrightError::ValidationError(format!(
-            "unknown repository '{}': no [[repos]] configured in wright.toml",
+            "unknown repository '{}': no repositories configured in config.toml or repos.d/",
             requested[0]
         )));
     }
@@ -803,7 +803,7 @@ fn short_sha_opt(sha: Option<&str>) -> &str {
 
 fn print_human_report(report: &SyncReport) {
     if report.repos.is_empty() {
-        crate::outln!("No [[repos]] configured in wright.toml; nothing to sync.");
+        crate::outln!("No repositories configured in config.toml or repos.d/; nothing to sync.");
         return;
     }
 

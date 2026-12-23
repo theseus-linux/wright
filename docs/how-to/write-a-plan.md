@@ -208,7 +208,7 @@ skip_fhs_check = false
 env = { CFLAGS = "-O2 -pipe" }
 ```
 
-Per-plan values override global (`wright.toml`) settings. `memory_limit` and `cpu_time_limit` are enforced via `setrlimit()` before `exec` and inherited by child processes. The wall-clock `timeout` is enforced by the parent process — it catches builds stuck on I/O or deadlocks where CPU time does not advance. Set `skip_fhs_check = true` only for parts installed to non-FHS standard locations (such as `/opt/app`).
+Per-plan values override global (`config.toml`) settings. `memory_limit` and `cpu_time_limit` are enforced via `setrlimit()` before `exec` and inherited by child processes. The wall-clock `timeout` is enforced by the parent process — it catches builds stuck on I/O or deadlocks where CPU time does not advance. Set `skip_fhs_check = true` only for parts installed to non-FHS standard locations (such as `/opt/app`).
 
 **Practical guidance:** `timeout` is the most important safety net. `memory_limit` limits virtual address space (`RLIMIT_AS`), not physical RSS — set it generously (2-3x expected usage), as programs like rustc, JVM, and Go reserve large virtual mappings they never touch.
 

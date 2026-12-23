@@ -66,14 +66,18 @@ pub enum ActionKind {
     /// Source tree validation.
     Lint { plan_name: String },
 
-    /// Source acquisition and checksum verification.
-    Fetch { plan_name: String },
-
-    /// Isolated sandbox compilation producing staging tree.
-    Build {
+    /// Source acquisition, verification, and extraction into `build_root/source/`.
+    Fetch {
         plan_name: String,
         clean: bool,
+        no_cache: bool,
+    },
+
+    /// Isolated sandbox compilation (Forge stages) producing `build_root/staging/`.
+    Build {
+        plan_name: String,
         force: bool,
+        no_cache: bool,
         mvp: bool,
     },
 
@@ -83,8 +87,8 @@ pub enum ActionKind {
         fingerprint: String,
     },
 
-    /// Slice staging tree and seal into `.wright.tar.zst` archives.
-    Seal { plan_name: String, force: bool },
+    /// Slice `staging/` via Mold and seal into `.wright.tar.zst` archives.
+    Seal { plan_name: String },
 
     /// Extract and diff ELF ABI symbols to decide dynamic downstream pruning.
     VerifyAbi { plan_name: String },
@@ -109,10 +113,10 @@ impl ActionKind {
     pub fn plan_name(&self) -> &str {
         match self {
             Self::Lint { plan_name }
-            | Self::Fetch { plan_name }
+            | Self::Fetch { plan_name, .. }
             | Self::Build { plan_name, .. }
             | Self::RestoreCache { plan_name, .. }
-            | Self::Seal { plan_name, .. }
+            | Self::Seal { plan_name }
             | Self::VerifyAbi { plan_name }
             | Self::Deploy { plan_name, .. }
             | Self::CommitRegistry { plan_name }
@@ -442,8 +446,8 @@ mod tests {
             "pkgA",
             ActionKind::Build {
                 plan_name: "pkgA".into(),
-                clean: false,
                 force: false,
+                no_cache: false,
                 mvp: false,
             },
         ));
@@ -452,7 +456,6 @@ mod tests {
             "pkgA",
             ActionKind::Seal {
                 plan_name: "pkgA".into(),
-                force: false,
             },
         ));
         graph.add_node(ActionNode::new(
@@ -468,8 +471,8 @@ mod tests {
             "pkgB",
             ActionKind::Build {
                 plan_name: "pkgB".into(),
-                clean: false,
                 force: false,
+                no_cache: false,
                 mvp: false,
             },
         ));
@@ -519,8 +522,8 @@ mod tests {
             "pkgA",
             ActionKind::Build {
                 plan_name: "pkgA".into(),
-                clean: false,
                 force: false,
+                no_cache: false,
                 mvp: false,
             },
         ));
@@ -529,8 +532,8 @@ mod tests {
             "pkgB",
             ActionKind::Build {
                 plan_name: "pkgB".into(),
-                clean: false,
                 force: false,
+                no_cache: false,
                 mvp: false,
             },
         ));
@@ -539,8 +542,8 @@ mod tests {
             "pkgC",
             ActionKind::Build {
                 plan_name: "pkgC".into(),
-                clean: false,
                 force: false,
+                no_cache: false,
                 mvp: false,
             },
         ));

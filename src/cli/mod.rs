@@ -124,7 +124,7 @@ pub enum LocalCommands {
     #[command(display_order = 12)]
     Clean(clean::CleanArgs),
 
-    /// Synchronize remote-backed [[repos]] entries declared in wright.toml
+    /// Synchronize remote-backed repositories declared in config.toml or repos.d/
     #[command(display_order = 13)]
     Sync(sync::SyncArgs),
 }

@@ -185,7 +185,7 @@ pub async fn execute_launch(
     }
 
     sync_sources(&plan, &launch_config, root_dir)?;
-    write_target_wright_toml(root_dir, &launch_config)?;
+    write_target_config(root_dir, &launch_config)?;
     register_provides(db_path, &plan.provides).await?;
 
     let part_store = crate::resolve::setup_part_store(&launch_config)?;
@@ -426,7 +426,7 @@ fn is_effectively_empty(root_dir: &Path) -> io::Result<bool> {
 }
 
 fn is_wright_target(root_dir: &Path) -> bool {
-    root_dir.join("etc/wright/wright.toml").is_file()
+    root_dir.join("etc/wright/config.toml").is_file()
         || root_dir.join("var/lib/wright/wright.db").is_file()
 }
 
@@ -511,6 +511,8 @@ fn ensure_target_skeleton(root_dir: &Path) -> io::Result<()> {
         "var/tmp/wright",
         "var/tmp/wright/workshop",
         "etc/wright",
+        "etc/wright/conf.d",
+        "etc/wright/repos.d",
         "etc/wright/executors",
     ] {
         let p = root_dir.join(sub);
@@ -544,7 +546,7 @@ fn sync_sources(plan: &LaunchPlan, config: &GlobalConfig, root_dir: &Path) -> Re
 }
 
 /// Mirror the host executor directory into the target. A launched system is
-/// self-contained; a target `wright.toml` that points at an empty executors
+/// self-contained; a target `config.toml` that points at an empty executors
 /// directory would silently change how plans build.
 fn sync_executors(source: &Path, target: &Path) -> Result<()> {
     if !source.is_dir() {
@@ -966,10 +968,10 @@ fn verify_boot_contract(root_dir: &Path, boot: Option<&BootManifest>) -> Result<
     )))
 }
 
-/// Write the deployed system's `wright.toml`.  Every path is target-local
-/// so a fresh boot into the target has a working config.
-fn write_target_wright_toml(root_dir: &Path, config: &GlobalConfig) -> Result<()> {
-    let path = root_dir.join("etc/wright/wright.toml");
+/// Write the deployed system's `/etc/wright/config.toml`. Every path is
+/// target-local so a fresh boot into the target has a working config.
+fn write_target_config(root_dir: &Path, config: &GlobalConfig) -> Result<()> {
+    let path = root_dir.join("etc/wright/config.toml");
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(forge_io)?;
     }

@@ -73,3 +73,5 @@
 | [ADR-0069](0069-atomic-orthogonal-cli-surface.md) | Atomic orthogonal 12-command CLI surface and strict privilege separation | Accepted |
 | [ADR-0070](0070-declarative-plan-repositories-and-sync.md) | Declarative plan repositories (`[[repos]]`) and pure-Rust `wright sync` | Accepted |
 | [ADR-0071](0071-decouple-iso-media-assembly-from-wright-image.md) | Decouple ISO media assembly from `wright image` | Accepted |
+| [ADR-0073](0073-configuration-layout-and-drop-in-directories.md) | Configuration directory layout (`config.toml`, `conf.d/`, and `repos.d/`) | Accepted |
+| [ADR-0072](0072-flat-delivery-pipeline-and-seal-owned-slicing.md) | Flat delivery pipeline and seal-owned output slicing | Accepted |

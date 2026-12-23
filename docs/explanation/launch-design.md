@@ -11,7 +11,7 @@ The mission of `wright launch` is **provisioning**: given a folio manifest (or a
 set of plan names) and an empty target root, produce a self-contained,
 self-maintaining Wright system inside that root.  The resulting system carries
 its own database, its own copy of every plan and folio it was built from, and a
-`wright.toml` that points at its own local directories — it needs nothing from
+`config.toml` that points at its own local directories — it needs nothing from
 the host to continue operating.
 
 ## Why a Separate Command
@@ -98,7 +98,7 @@ wright launch --root /mnt/new @core # uses plans_dir and extra_plans_dirs
    target. Files are transferred only when they differ by size or mtime;
    entries in the target that no longer exist on the host are removed.
 
-8. **Write target config** — generate `/etc/wright/wright.toml` inside
+8. **Write target config** — generate `/etc/wright/config.toml` inside
    the target, pointing every path at the target-local layout. A target can
    run `wright install`, `wright upgrade`, or `wright launch` against itself
    only if a plan (or a hook) also installs the `wright` executable; launch
@@ -236,5 +236,5 @@ a signed distribution, or a binary cache; see
 - [How to bootstrap a new system](../how-to/bootstrap-new-system.md)
 - [How to write a folio](../how-to/write-a-folio.md)
 - [Folio manifest reference](../reference/folio-manifest.md)
-- [Execution hierarchy](execution-hierarchy.md) — Where launch fits in the three-tier metaphor
+- [Execution hierarchy](execution-hierarchy.md) — Where launch fits in the flat delivery pipeline
 - [Architecture](architecture.md) — Overall system architecture

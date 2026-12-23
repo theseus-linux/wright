@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v5.10.1; defaults to current tag or v<Cargo.toml version>)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  release:
+    name: build & release (x86_64-unknown-linux-gnu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve release tag and verify Cargo.toml version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          version=$(awk '
+            /^\[workspace\.package\]/ { in_section = 1; next }
+            /^\[/ { in_section = 0 }
+            in_section && /^version[[:space:]]*=/ {
+              gsub(/^version[[:space:]]*=[[:space:]]*"/, "")
+              gsub(/".*$/, "")
+              print
+              exit
+            }
+          ' Cargo.toml)
+
+          if [ -z "$version" ]; then
+            echo "::error::Failed to parse workspace.package.version from Cargo.toml"
+            exit 1
+          fi
+
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            tag="$REF_NAME"
+          else
+            tag="v${version}"
+          fi
+
+          if [ "$tag" != "v${version}" ]; then
+            echo "::error::Release tag ($tag) does not match Cargo.toml version (v${version})"
+            exit 1
+          fi
+
+          prerelease="false"
+          if [[ "$tag" == *-* ]]; then
+            prerelease="true"
+          fi
+
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+          echo "target=x86_64-unknown-linux-gnu" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libsqlite3-dev liblzma-dev libbz2-dev libzstd-dev \
+            pkg-config cmake mold
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-x86_64-unknown-linux-gnu
+
+      - name: Build release binary
+        env:
+          TARGET: ${{ steps.meta.outputs.target }}
+        run: |
+          cargo build --release --locked --target "$TARGET"
+          "target/${TARGET}/release/wright" --version
+
+      - name: Package release archive and checksums
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARGET: ${{ steps.meta.outputs.target }}
+        run: |
+          set -euo pipefail
+
+          pkg="wright-${TAG}-${TARGET}"
+          stage="dist/${pkg}"
+          rm -rf dist
+          mkdir -p "$stage"
+
+          install -Dm755 "target/${TARGET}/release/wright" "${stage}/bin/wright"
+
+          install -d "${stage}/share/man/man1"
+          install -m644 target/man/wright*.1 "${stage}/share/man/man1/"
+
+          install -Dm644 target/completions/wright.bash "${stage}/share/bash-completion/completions/wright"
+          install -Dm644 target/completions/_wright "${stage}/share/zsh/site-functions/_wright"
+          install -Dm644 target/completions/wright.fish "${stage}/share/fish/vendor_completions.d/wright.fish"
+
+          if [ -f config.toml.example ]; then
+            install -Dm644 config.toml.example "${stage}/etc/wright/config.toml.example"
+          elif [ -f wright.toml.example ]; then
+            install -Dm644 wright.toml.example "${stage}/etc/wright/wright.toml.example"
+          fi
+          install -Dm644 README.md "${stage}/README.md"
+
+          tar -C dist -czf "dist/${pkg}.tar.gz" "$pkg"
+          (cd dist && sha256sum "${pkg}.tar.gz" > SHA256SUMS)
+          ls -lh dist/
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          awk -v ver="$VERSION" '
+            index($0, "## [" ver "]") == 1 { in_section = 1; next }
+            in_section && /^## \[/ { exit }
+            in_section { print }
+          ' CHANGELOG.md > dist/release-notes.md
+
+          if [ ! -s dist/release-notes.md ]; then
+            rm -f dist/release-notes.md
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TARGET: ${{ steps.meta.outputs.target }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+
+          archive="dist/wright-${TAG}-${TARGET}.tar.gz"
+          checksums="dist/SHA256SUMS"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$archive" "$checksums" --clobber
+            if [ -f dist/release-notes.md ]; then
+              gh release edit "$TAG" --notes-file dist/release-notes.md
+            fi
+          else
+            args=(release create "$TAG" "$archive" "$checksums" --title "$TAG")
+            if [ "$PRERELEASE" = "true" ]; then
+              args+=(--prerelease)
+            fi
+            if [ -f dist/release-notes.md ]; then
+              args+=(--notes-file dist/release-notes.md)
+            else
+              args+=(--generate-notes)
+            fi
+            gh "${args[@]}"
+          fi

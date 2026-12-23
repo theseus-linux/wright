@@ -2,10 +2,23 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use wright::config::GlobalConfig;
-use wright::foundry::mold::Mold;
-use wright::foundry::{BuildOptions, Foundry};
+use wright::foundry::{FetchOptions, ForgeOptions, ForgeResult, Foundry};
 use wright::part::archive;
 use wright::plan::manifest::{OutputConfig, PlanManifest};
+use wright::seal::mold::Mold;
+
+async fn fetch_and_forge(
+    foundry: &Foundry,
+    manifest: &PlanManifest,
+    plan_dir: &Path,
+) -> wright::error::Result<ForgeResult> {
+    let charge = foundry
+        .fetch(manifest, plan_dir, FetchOptions::default())
+        .await?;
+    foundry
+        .forge(manifest, &charge, Path::new("/"), ForgeOptions::default())
+        .await
+}
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -31,13 +44,7 @@ async fn test_build_hello_fixture() {
     config.build.forge_dir = build_tmp.path().to_path_buf();
 
     let foundry = Foundry::new(config);
-    let result = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
@@ -54,13 +61,7 @@ async fn test_build_and_archive_hello() {
     config.build.forge_dir = build_tmp.path().to_path_buf();
 
     let foundry = Foundry::new(config);
-    let result = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
@@ -137,11 +138,8 @@ script = "install -Dm644 unit.service ${STAGING_DIR}/etc/unit.service"
         plan_dir: &Path,
         config: &GlobalConfig,
     ) {
-        foundry
-            .build(manifest, plan_dir, Path::new("/"), BuildOptions::default())
-            .await
-            .unwrap();
-        wright::seal::package_manifest(manifest, config, false, true)
+        fetch_and_forge(foundry, manifest, plan_dir).await.unwrap();
+        wright::seal::package_manifest(manifest, config, false)
             .await
             .unwrap();
     }
@@ -237,10 +235,7 @@ script = "install -Dm644 unit.service ${STAGING_DIR}/etc/local-source.service"
 
     let foundry = Foundry::new(config);
     async fn build_once(foundry: &Foundry, manifest: &PlanManifest, plan_dir: &Path) -> PathBuf {
-        foundry
-            .build(manifest, plan_dir, Path::new("/"), BuildOptions::default())
-            .await
-            .unwrap();
+        fetch_and_forge(foundry, manifest, plan_dir).await.unwrap();
         foundry.build_root(manifest).unwrap()
     }
 
@@ -314,14 +309,7 @@ install -Dm644 /dev/null ${{STAGING_DIR}}/usr/share/stage-resume
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
 
-    let first = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
-        .await;
+    let first = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref()).await;
     assert!(first.is_err(), "first build should fail in staging");
 
     let build_root = foundry.build_root(&manifest).unwrap();
@@ -342,13 +330,7 @@ install -Dm644 /dev/null ${{STAGING_DIR}}/usr/share/stage-resume
     );
 
     std::fs::write(&allow_staging, "ok").unwrap();
-    let second = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let second = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
@@ -409,13 +391,7 @@ async fn test_successful_rebuild_restores_staging_from_cache_without_rerunning()
     let foundry = Foundry::new(config);
 
     // First build — populates staging and writes the snapshot cache.
-    let first = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let first = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
     assert!(first.staging_dir.join("usr/share/staging-cache").exists());
@@ -428,13 +404,7 @@ async fn test_successful_rebuild_restores_staging_from_cache_without_rerunning()
     );
 
     // Second build — should be a no-op that restores staging from cache.
-    let second = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let second = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
@@ -465,13 +435,7 @@ async fn test_missing_staging_cache_forces_staging_rerun() {
     let foundry = Foundry::new(config);
 
     // First build — successful.
-    foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
     assert_eq!(std::fs::read_to_string(&counter).unwrap(), "x");
@@ -483,13 +447,7 @@ async fn test_missing_staging_cache_forces_staging_rerun() {
     std::fs::remove_dir_all(build_root.join(".staging_cache")).unwrap();
 
     // Second build — must re-run staging because the output can't be verified.
-    let second = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let second = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
@@ -524,13 +482,7 @@ async fn test_corrupt_staging_cache_forces_staging_rerun() {
     let foundry = Foundry::new(config);
 
     // First build — successful.
-    foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
     assert_eq!(std::fs::read_to_string(&counter).unwrap(), "x");
@@ -547,13 +499,7 @@ async fn test_corrupt_staging_cache_forces_staging_rerun() {
     .unwrap();
 
     // Second build — must re-run staging because the manifest doesn't match.
-    let second = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let second = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
@@ -576,7 +522,7 @@ async fn test_corrupt_staging_cache_forces_staging_rerun() {
 }
 
 /// A staging script that produces zero output should complete without error,
-/// but the empty-staging guard at the end of Foundry::build should reject it.
+/// but the empty-staging guard at the end of Foundry::forge should reject it.
 #[tokio::test]
 async fn test_empty_staging_output_is_rejected() {
     let root = tempfile::tempdir().unwrap();
@@ -604,13 +550,7 @@ script = "true"
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
 
-    let err = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let err = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .expect_err("build with empty staging should fail");
 
@@ -654,13 +594,7 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/runtime-link-overlap
 
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
-    let result = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
@@ -716,13 +650,7 @@ include = ["/usr/share/doc/**"]
 
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
-    foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
@@ -769,15 +697,13 @@ include = ["/usr/bin/**"]
 
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
-    let err = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
-        .expect_err("build should fail due to invalid outputs");
+        .unwrap();
+    let build_root = foundry.build_root(&manifest).unwrap();
+    let err = Mold::slice(&manifest, &build_root)
+        .await
+        .expect_err("seal slice should fail due to invalid outputs");
 
     let msg = err.to_string();
     assert!(msg.contains("not claimed"));
@@ -821,13 +747,7 @@ reason = "documentation is intentionally not packaged"
 
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
-    foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
@@ -882,15 +802,13 @@ include = ["/usr/**"]
 
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
-    let err = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
-        .expect_err("build should fail due to invalid outputs");
+        .unwrap();
+    let build_root = foundry.build_root(&manifest).unwrap();
+    let err = Mold::slice(&manifest, &build_root)
+        .await
+        .expect_err("seal slice should fail due to invalid outputs");
 
     let msg = err.to_string();
     assert!(
@@ -948,24 +866,12 @@ async fn test_build_single_stage() {
     let foundry = Foundry::new(config);
 
     // First do a full build so src/ directory exists
-    foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
     // Now run a single stage on the existing build tree
-    let result = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
@@ -985,13 +891,7 @@ async fn test_build_until_stage_runs_prior_stages_without_prior_workspace() {
     config.build.forge_dir = build_tmp.path().to_path_buf();
 
     let foundry = Foundry::new(config);
-    let result = foundry
-        .build(
-            &manifest,
-            plan_dir.as_ref(),
-            Path::new("/"),
-            BuildOptions::default(),
-        )
+    let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 

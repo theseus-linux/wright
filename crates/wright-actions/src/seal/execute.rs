@@ -106,11 +106,13 @@ fn weakest_declared_isolation(plan: &PlanManifest) -> IsolationLevel {
         .unwrap_or(IsolationLevel::Strict)
 }
 
-/// Seal the staging directories for a plan into `.wright.tar.zst` archives.
+/// Seal the sliced output directories for a plan into `.wright.tar.zst` archives.
 pub async fn package_outputs(
     manifest: &PlanManifest,
     config: &GlobalConfig,
-    result: &crate::foundry::FoundryResult,
+    staging_dir: &std::path::Path,
+    mold_result: &super::mold::MoldResult,
+    isolation: IsolationLevel,
     print_parts: bool,
 ) -> Result<()> {
     tokio::fs::create_dir_all(&config.general.parts_dir)
@@ -122,9 +124,9 @@ pub async fn package_outputs(
         Some(OutputConfig::Multi(ref parts)) => {
             for (sub_name, sub_part) in parts {
                 let part_dir = if sub_part.include.is_none() {
-                    &result.staging_dir
+                    &mold_result.default_dir
                 } else {
-                    result.output_dirs.get(sub_name).ok_or_else(|| {
+                    mold_result.split_dirs.get(sub_name).ok_or_else(|| {
                         WrightError::ForgeError(format!("missing output dir for '{}'", sub_name))
                     })?
                 };
@@ -137,7 +139,7 @@ pub async fn package_outputs(
                     &sub_manifest,
                     &output_dir,
                     Some(manifest),
-                    result.isolation,
+                    isolation,
                 )?;
                 let file_name = sub_part_path
                     .file_name()
@@ -159,14 +161,14 @@ pub async fn package_outputs(
         }
         _ => {
             if !manifest.options.skip_fhs_check {
-                fhs::validate(&result.staging_dir, &manifest.metadata.name)?;
+                fhs::validate(staging_dir, &manifest.metadata.name)?;
             }
             let part_path = create_part_with_isolation(
-                &result.staging_dir,
+                staging_dir,
                 manifest,
                 &output_dir,
                 None,
-                result.isolation,
+                isolation,
             )?;
             let file_name = part_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             info!(
@@ -185,60 +187,31 @@ pub async fn package_outputs(
     Ok(())
 }
 
-/// Seal a plan from its existing staging directories.
+/// Slice a plan's `staging/` directory via [`super::mold::Mold`] and seal the
+/// resulting outputs into `.wright.tar.zst` archives (ADR-0072).
 ///
-/// When `force` is true, or when `outputs/` is missing / stale, the staging
-/// directory is re-sliced according to the current plan manifest before
-/// sealing.  This lets users tweak `[[output]]` patterns and re-seal
-/// without running a full rebuild.
+/// Slicing always runs freshly from `staging/` using hard links so `outputs/`
+/// can never drift from `staging/` or from edited `[[output]]` rules.
 pub async fn package_manifest(
     manifest: &PlanManifest,
     config: &GlobalConfig,
     print_parts: bool,
-    force: bool,
 ) -> Result<()> {
     let foundry = crate::foundry::Foundry::new(config.clone());
     let build_root = foundry.build_root(manifest)?;
     let isolation = foundry.effective_isolation(manifest, None)?;
-    let default_output_dir = build_root.join("outputs").join("default");
+    let staging_dir = build_root.join("staging");
+    let mold_result = super::mold::Mold::slice(manifest, &build_root).await?;
 
-    let need_slice = force
-        || !default_output_dir.exists()
-        || manifest.outputs.as_ref().is_some_and(|cfg| match cfg {
-            OutputConfig::Multi(parts) => parts.iter().any(|(sub_name, sub_part)| {
-                sub_part.include.is_some() && !build_root.join("outputs").join(sub_name).exists()
-            }),
-        });
-
-    let result = if need_slice {
-        let mold_result = crate::foundry::mold::Mold::slice(manifest, &build_root).await?;
-        crate::foundry::FoundryResult {
-            staging_dir: build_root.join("staging"),
-            build_root: build_root.clone(),
-            logs_dir: build_root.join("logs"),
-            output_dirs: mold_result.split_dirs,
-            isolation,
-        }
-    } else {
-        let mut output_dirs = std::collections::HashMap::new();
-        if let Some(OutputConfig::Multi(ref parts)) = manifest.outputs {
-            for (sub_name, sub_part) in parts {
-                if sub_part.include.is_none() {
-                    continue;
-                }
-                output_dirs.insert(sub_name.clone(), build_root.join("outputs").join(sub_name));
-            }
-        }
-        crate::foundry::FoundryResult {
-            staging_dir: build_root.join("staging"),
-            build_root: build_root.clone(),
-            logs_dir: build_root.join("logs"),
-            output_dirs,
-            isolation,
-        }
-    };
-
-    package_outputs(manifest, config, &result, print_parts).await
+    package_outputs(
+        manifest,
+        config,
+        &staging_dir,
+        &mold_result,
+        isolation,
+        print_parts,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -541,5 +514,151 @@ runtime_deps = ['optics:flux = ${VERSION}', 'glibc']
         let info = archive::read_partinfo(&path).unwrap();
 
         assert_eq!(info.runtime_deps, vec!["optics:flux = 0.0.11", "glibc"]);
+    }
+
+    /// ADR-0072: In a multi-output plan with a catch-all output (`include = None`),
+    /// `package_manifest` must pack the catch-all output from `MoldResult::default_dir`
+    /// (unclaimed files only), never from `staging_dir` (which still contains files
+    /// claimed by split outputs).
+    #[tokio::test]
+    async fn package_manifest_slices_catchall_from_default_dir_not_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = GlobalConfig::default();
+        config.build.forge_dir = root.path().join("forge");
+        config.general.parts_dir = root.path().join("parts");
+
+        let manifest = PlanManifest::parse(
+            r#"
+name = "split-demo"
+version = "1.0.0"
+release = 1
+description = "multi-output catchall test"
+license = "MIT"
+arch = "x86_64"
+
+[pipeline.staging]
+executor = "shell"
+isolation = "none"
+script = "true"
+
+[[output]]
+name = "split-demo"
+
+[[output]]
+name = "split-demo-doc"
+description = "documentation"
+include = ["/usr/share/doc/**"]
+"#,
+        )
+        .unwrap();
+
+        let foundry = crate::foundry::Foundry::new(config.clone());
+        let staging_dir = foundry.build_root(&manifest).unwrap().join("staging");
+        std::fs::create_dir_all(staging_dir.join("usr/bin")).unwrap();
+        std::fs::create_dir_all(staging_dir.join("usr/share/doc/split-demo")).unwrap();
+        std::fs::write(staging_dir.join("usr/bin/demo"), "bin").unwrap();
+        std::fs::write(staging_dir.join("usr/share/doc/split-demo/README"), "doc").unwrap();
+
+        package_manifest(&manifest, &config, false).await.unwrap();
+
+        let main_archive = config
+            .general
+            .parts_dir
+            .join("split-demo/split-demo-1.0.0-1-x86_64.wright.tar.zst");
+        let doc_archive = config
+            .general
+            .parts_dir
+            .join("split-demo/split-demo-doc-1.0.0-1-x86_64.wright.tar.zst");
+        assert!(main_archive.exists());
+        assert!(doc_archive.exists());
+
+        let main_extract = root.path().join("extract-main");
+        std::fs::create_dir_all(&main_extract).unwrap();
+        archive::extract_part(&main_archive, &main_extract).unwrap();
+        assert!(main_extract.join("usr/bin/demo").exists());
+        assert!(
+            !main_extract.join("usr/share/doc/split-demo/README").exists(),
+            "catch-all archive must not include files claimed by split outputs"
+        );
+
+        let doc_extract = root.path().join("extract-doc");
+        std::fs::create_dir_all(&doc_extract).unwrap();
+        archive::extract_part(&doc_archive, &doc_extract).unwrap();
+        assert!(doc_extract.join("usr/share/doc/split-demo/README").exists());
+        assert!(!doc_extract.join("usr/bin/demo").exists());
+    }
+
+    /// ADR-0072: `package_manifest` always slices freshly from `staging/`, so
+    /// editing `[[output]]` rules and re-sealing immediately reflects the new
+    /// split without stale `outputs/` or a `force` flag.
+    #[tokio::test]
+    async fn package_manifest_always_reslices_when_output_rules_change() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = GlobalConfig::default();
+        config.build.forge_dir = root.path().join("forge");
+        config.general.parts_dir = root.path().join("parts");
+
+        let manifest_v1 = PlanManifest::parse(
+            r#"
+name = "reslice-demo"
+version = "1.0.0"
+release = 1
+description = "reslice test"
+license = "MIT"
+arch = "x86_64"
+
+[pipeline.staging]
+executor = "shell"
+isolation = "none"
+script = "true"
+"#,
+        )
+        .unwrap();
+
+        let foundry = crate::foundry::Foundry::new(config.clone());
+        let staging_dir = foundry.build_root(&manifest_v1).unwrap().join("staging");
+        std::fs::create_dir_all(staging_dir.join("usr/bin")).unwrap();
+        std::fs::create_dir_all(staging_dir.join("usr/share/doc/reslice-demo")).unwrap();
+        std::fs::write(staging_dir.join("usr/bin/tool"), "bin").unwrap();
+        std::fs::write(staging_dir.join("usr/share/doc/reslice-demo/README"), "doc").unwrap();
+
+        package_manifest(&manifest_v1, &config, false).await.unwrap();
+
+        // Now add a split doc output without touching staging/.
+        let manifest_v2 = PlanManifest::parse(
+            r#"
+name = "reslice-demo"
+version = "1.0.0"
+release = 1
+description = "reslice test"
+license = "MIT"
+arch = "x86_64"
+
+[pipeline.staging]
+executor = "shell"
+isolation = "none"
+script = "true"
+
+[[output]]
+name = "reslice-demo"
+
+[[output]]
+name = "reslice-demo-doc"
+description = "documentation"
+include = ["/usr/share/doc/**"]
+"#,
+        )
+        .unwrap();
+
+        package_manifest(&manifest_v2, &config, false).await.unwrap();
+
+        let doc_archive = config
+            .general
+            .parts_dir
+            .join("reslice-demo/reslice-demo-doc-1.0.0-1-x86_64.wright.tar.zst");
+        assert!(
+            doc_archive.exists(),
+            "re-sealing with updated [[output]] rules must produce the new split archive"
+        );
     }
 }

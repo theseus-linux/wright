@@ -157,7 +157,7 @@ Regardless of the strategy, `wright launch` runs the same sequence:
 4. Copies plan directories, referenced folio manifests, and the executor
    directory into the target by comparing size, mtime, and content bytes;
    removes entries in the target that no longer exist on the host.
-5. Writes `/etc/wright/wright.toml` inside the target, pointing all paths at
+5. Writes `/etc/wright/config.toml` inside the target, pointing all paths at
    target-local directories. The target can run wright itself only if a plan
    installs a binary built for its architecture and libc; a host glibc binary
    is not sufficient for a musl target.
@@ -267,8 +267,8 @@ ls /mnt/new/var/lib/wright/repo/plans/
 # Folios were mirrored into the same repository
 ls /mnt/new/var/lib/wright/repo/folios/
 
-# The target's own wright.toml
-cat /mnt/new/etc/wright/wright.toml
+# The target's own config.toml
+cat /mnt/new/etc/wright/config.toml
 ```
 
 ## Booting Into the Target

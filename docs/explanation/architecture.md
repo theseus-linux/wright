@@ -20,9 +20,10 @@ execution without exposing additional commands to users. See
 flowchart LR
     Plan["plan.toml"] --> Resolve["wright-resolve"]
     Resolve --> ActionGraph["Action DAG"]
-    ActionGraph --> Build["wright-actions (Build)"]
+    ActionGraph --> Fetch["wright-actions (Fetch)"]
+    Fetch --> Build["wright-actions (Build / Forge)"]
     Build --> Staging["staging/"]
-    Staging --> Seal["wright-actions (Seal)"]
+    Staging --> Seal["wright-actions (Seal / Mold)"]
     Seal --> Archive[".wright.tar.zst"]
     Archive --> Deploy["wright-actions (Deploy)"]
 ```
@@ -66,7 +67,7 @@ and owns the use cases that drive them.
 
 ### Build-side commands
 
-- `wright build` executes sandboxed stages, writes `staging/` and `outputs/`, and with `--seal` validates output directories and writes `.wright.tar.zst` archives to `parts_dir`.
+- `wright build` fetches sources, executes sandboxed forge stages to produce `staging/`, and with `--seal` slices `staging/` into `outputs/`, validates FHS rules, and writes `.wright.tar.zst` archives to `parts_dir`.
 - `wright info --deps` / `--rdeps` inspects dependency and rebuild scope.
 
 ### `wright`
@@ -93,8 +94,8 @@ Detailed database schemas and their roles are documented in [Database Design](..
 | Artifact | Written by | Read by |
 |----------|-----------|---------|
 | `plan.toml` | user | `wright build`, `wright info`, `wright install`, `wright lint` |
-| `staging/` | `wright build` (Forge) | `wright build --seal`, user inspection |
-| `outputs/` | `wright build` (Mold) | `wright build --seal` (Seal) |
+| `staging/` | `wright build` (Forge) | `wright build --seal` / `wright install` (Seal), user inspection |
+| `outputs/` | `wright build --seal` / `wright install` (Seal / Mold) | `Seal` archiver |
 | `.wright.tar.zst` | `wright build --seal`, `wright install` (Seal) | `wright install`, `wright upgrade`, `wright db repair` |
 | `store/<hash>-<name>.part` | `wright install` (post-seal) | `wright install` (pre-build cache check) |
 | `wright.db` | `wright` | `wright list`, `wright info`, `wright doctor`, `wright install` |

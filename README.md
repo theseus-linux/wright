@@ -28,7 +28,7 @@ See [Distribution Model](docs/explanation/distribution-model.md).
 
 ```sh
 scripts/install.sh                 # build + install to /usr (same path as the wright package)
-scripts/install.sh --with-config   # also seed /etc/wright/wright.toml
+scripts/install.sh --with-config   # also seed /etc/wright/config.toml
 ```
 
 The script builds a release binary and installs it with the generated man

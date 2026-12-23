@@ -1,15 +1,14 @@
-//! Seal — the third step of a Delivery.
+//! Seal — slicing staged files into outputs and packing `.wright.tar.zst` archives.
 //!
-//! Seal validates output directories (FHS check, ELF lint), creates
-//! `.wright.tar.zst` binary archives, and stores them in the CAS store for
-//! future reuse.
+//! Seal is step 3 of the flat four-step Delivery pipeline (ADR-0072):
+//! `resolve → fetch → build (forge) → seal (mold + pack) → deploy`.
 //!
-//! Seal does NOT perform output slicing — that is the exclusive responsibility
-//! of the Mold subsystem (`src/foundry/mold.rs`). Seal only consumes the
-//! directories that Mold produces.
-//!
-//! This is step 3 of the four-step Delivery flow: resolve → build → seal → deploy.
+//! Seal exclusively owns output slicing ([`Mold::slice`]), FHS validation,
+//! provenance projection, and archive creation. Build/Forge never slices
+//! `staging/` or interprets `[[output]]` rules.
 
 mod execute;
+pub mod mold;
 
 pub use execute::{create_part, create_part_with_isolation, package_manifest};
+pub use mold::{Mold, MoldResult};

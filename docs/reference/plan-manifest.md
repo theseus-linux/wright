@@ -172,7 +172,7 @@ re-selects it without `--force` and `wright doctor` reports it.
 | `timeout` | integer | — | Wall-clock timeout per build stage (seconds), overrides global |
 | `skip_fhs_check` | bool | `false` | Skip FHS validation after output slicing |
 
-Per-plan values override global (`wright.toml`) settings.
+Per-plan values override global (`config.toml`) settings.
 
 ## Forge Stages (`[pipeline.<stage>]`)
 
@@ -187,7 +187,7 @@ The effective isolation level is resolved in this order:
 
 1. The stage's `isolation` field, when present.
 2. The selected executor's `default_isolation`, when non-empty.
-3. `build.default_isolation` from `wright.toml` (`strict` by default).
+3. `build.default_isolation` from `config.toml` (`strict` by default).
 
 The `env` field supports variable substitution in values. Changes to a
 stage's script, environment, hooks, executor configuration, or effective

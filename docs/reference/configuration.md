@@ -1,21 +1,62 @@
 # Configuration
 
-## Priority
+## Directory Layout and Priority
 
-Without `--config`, Wright loads `wright.toml` in this order:
+Wright uses a dedicated configuration directory at `/etc/wright/` (system-wide)
+and `$XDG_CONFIG_HOME/wright/` (per-user, non-root only), plus a single
+project-local file `./wright.toml` ([ADR-0073](../adr/0073-configuration-layout-and-drop-in-directories.md)):
 
-1. `/etc/wright/wright.toml`
-2. `$XDG_CONFIG_HOME/wright/wright.toml` for non-root users
+```text
+/etc/wright/
+├── config.toml      # Main configuration ([general], [build], [network], optional [[repos]])
+├── conf.d/          # Drop-in overrides (*.toml, lexicographical order; no [[repos]])
+├── repos.d/         # Declarative plan repositories (*.toml, lexicographical order)
+├── executors/       # Custom build executors
+└── boot.toml        # Persisted boot contract (written by `wright launch`)
+```
+
+Without `--config`, Wright loads configuration in ascending priority order:
+
+1. `/etc/wright/`: `config.toml`, then `conf.d/*.toml`, then `repos.d/*.toml`
+2. `$XDG_CONFIG_HOME/wright/` (non-root only): `config.toml`, then `conf.d/*.toml`, then `repos.d/*.toml`
 3. `./wright.toml`
 4. `WRIGHT_<SECTION>__<KEY>` environment variables
 
-Higher-priority files override lower-priority ones by key.
+Higher-priority layers override lower-priority ones by key. If a higher layer
+defines repositories (inline `[[repos]]` or `repos.d/*.toml`), it replaces the
+lower layer's repository list; otherwise lower-layer repositories are inherited.
 
-With `--config <path>`, Wright loads that file instead of the default file
-layers. Environment variables still override it.
+With `--config <path>`, Wright loads only that single file (skipping default
+layers and drop-in directories). Environment variables still override it.
 
 Every section rejects unknown keys, so a typo or a removed setting (such as
 `folios_dir`) fails at load instead of being ignored.
+
+### Drop-in Directories (`conf.d/` and `repos.d/`)
+
+- Files in `conf.d/` and `repos.d/` are loaded in lexicographical filename order
+  (e.g. `10-local.toml` before `50-official.toml`). Only regular files (or
+  symlinks to regular files) ending in `.toml` are loaded; rename a file to
+  `*.toml.disabled` to disable it without deleting it.
+- **`conf.d/*.toml`** may contain `[general]`, `[build]`, and `[network]`.
+  Declaring `[[repos]]` in `conf.d/` is rejected — use `repos.d/` instead.
+- **`repos.d/*.toml`** declares one repository per file (top-level `name`,
+  `path`, and optional `[sync]` table):
+
+```toml
+# /etc/wright/repos.d/50-official.toml
+name = "official"
+path = "/var/lib/wright/repos/official"
+
+[sync]
+type = "git"
+url = "https://github.com/theseus-linux/theseus-repo.git"
+ref = "main"
+depth = 1
+```
+
+Within a layer, inline `[[repos]]` in `config.toml` precede `repos.d/*.toml`
+entries.
 
 ### Environment overrides
 
