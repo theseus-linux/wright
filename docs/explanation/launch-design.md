@@ -150,6 +150,13 @@ power loss, disk-full) is recovered by re-running the same command.  The
 foundry's stage-level checkpointing means individual plans resume from their last
 completed stage rather than restarting from scratch.
 
+When a forge batch fails, launch rolls back delivery and blocks later batches.
+It then attempts to seal completed, non-volatile peers into the target cache.
+Bootstrap tasks and cancelled work are excluded. Cache errors produce warnings
+so the original build failure stays visible. Fix the failing plan and repeat
+the command with the same root. Omit `--force`, `--fresh` and `--no-cache`
+to preserve reuse of cached archives and stage checkpoints.
+
 ## Root Isolation
 
 Every artefact produced by launch lives inside `--root`.  This has three

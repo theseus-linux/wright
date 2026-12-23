@@ -864,9 +864,7 @@ async fn host_database_state_does_not_leak_into_launch_resolution() {
 
     // Simulate the trap: the host already satisfies the plan name. A target
     // launch must ignore that state and install into the empty target.
-    let host_db = InstalledDb::open(&config.general.db_path)
-        .await
-        .unwrap();
+    let host_db = InstalledDb::open(&config.general.db_path).await.unwrap();
     host_db
         .provide_part("host-provided", "1.0.0")
         .await
@@ -1363,4 +1361,50 @@ async fn target_plan_and_folio_mirror_prunes_stale_sources() {
             .join("var/lib/wright/repo/folios/second.toml")
             .exists()
     );
+}
+
+#[tokio::test]
+async fn retry_reuses_successful_peer_after_batch_rollback() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(temp.path());
+    let plans = temp.path().join("override");
+    let root = temp.path().join("root");
+    let db = root.join("var/lib/wright/wright.db");
+    let runs = temp.path().join("runs");
+    for (name, prefix) in [
+        ("costly", format!("echo ran >> {} && ", runs.display())),
+        ("broken", "exit 1 && ".to_string()),
+    ] {
+        fs::create_dir_all(plans.join(name)).unwrap();
+        fs::write(
+            plans.join(name).join("plan.toml"),
+            simple_plan_toml(name).replace("install -D", &format!("{prefix}install -D")),
+        )
+        .unwrap();
+    }
+    let request = || {
+        targets_req(
+            Some(plans.clone()),
+            vec!["costly".into(), "broken".into()],
+            false,
+            false,
+        )
+    };
+    launch::execute_launch(request(), &config, &db, &root, 0, false)
+        .await
+        .unwrap_err();
+    assert!(!root.join("usr/share/costly").exists());
+    assert_eq!(fs::read_to_string(&runs).unwrap(), "ran\n");
+    // A clean workshop rules out accidentally relying on forge checkpoints.
+    fs::remove_dir_all(root.join("var/tmp/wright/workshop")).unwrap();
+    fs::remove_dir_all(root.join("var/lib/wright/parts")).unwrap();
+    write_plan(&plans, "broken");
+    launch::execute_launch(request(), &config, &db, &root, 0, false)
+        .await
+        .unwrap();
+    for name in ["costly", "broken"] {
+        assert!(root.join("usr/share").join(name).is_file());
+    }
+    assert_eq!(fs::read_to_string(runs).unwrap(), "ran\n");
+    assert!(!config.general.db_path.exists());
 }

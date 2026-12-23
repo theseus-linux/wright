@@ -821,6 +821,47 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             task_ids.insert(abort_handle.id(), task.clone());
         }
 
+        let seal_and_cache = async |base: &str| -> Result<()> {
+            deck_start_node(base, PipelineNode::Seal);
+            let plan_path = plan
+                .plan_path_for_task(base)
+                .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
+                .ok_or_else(|| WrightError::ForgeError(format!("no plan path for {}", base)))?;
+            let manifest = PlanManifest::from_file(plan_path)
+                .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
+
+            crate::seal::package_manifest(&manifest, config, false, force || no_cache)
+                .await
+                .map_err(|e| WrightError::context(format!("seal {}", base), e))?;
+            deck_finish_node(base, PipelineNode::Seal);
+
+            // Store freshly-sealed parts in CAS. Volatile plans are not stored:
+            // a key that cannot be trusted to change when the inputs change
+            // must never be written, or a later build would read it back.
+            if let Some(fp) = plan_fps.get(base)
+                && !plan_fps.is_volatile(base)
+            {
+                let part_names = manifest_part_names(&manifest);
+                for pn in &part_names {
+                    match resolve_plan_part(part_store, &manifest, pn).await {
+                        Ok(Some(resolved)) => {
+                            if let Err(e) = build_cache.store(&resolved.path, pn, fp) {
+                                warn!(event = "cas.store_failed", part_name = %pn, error = %e, "Failed to store part in CAS");
+                            }
+                        }
+                        Ok(None) => {
+                            warn!(event = "cas.store_part_missing", plan_name = %base, part_name = %pn, "Sealed part not found in part store; skipping CAS store");
+                        }
+                        Err(e) => {
+                            warn!(event = "cas.store_failed", part_name = %pn, error = %e, "Failed to store part in CAS");
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+
+        let mut completed = Vec::new();
         // Settle the batch in completion order so a failure is reported the
         // moment it happens rather than when its predecessors finish.
         // `pending` counts tasks that have not been joined yet; `join_set`
@@ -835,6 +876,9 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 Ok((task, Ok(()))) => {
                     let base = BuildExecutionPlan::task_base_name(&task);
                     deck_finish_node(base, PipelineNode::Build);
+                    if !task.ends_with(":bootstrap") && !plan_fps.is_volatile(base) {
+                        completed.push(base.to_owned());
+                    }
                 }
                 Ok((task, Err(error))) => {
                     if *cancel_rx.borrow() {
@@ -885,6 +929,16 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             let _ = wright_registry::delivery::cleanup_delivery(&db, tx_id).await;
             if cancelled {
                 return Err(WrightError::Cancelled);
+            }
+            // Delivery has rolled back. Keep immutable results of completed peers
+            // without publishing any part or hiding the original forge errors.
+            for base in completed {
+                if *cancel_rx.borrow() {
+                    return Err(WrightError::Cancelled);
+                }
+                if let Err(error) = seal_and_cache(&base).await {
+                    warn!(%base, %error, "Could not cache completed build for retry");
+                }
             }
             let blocked = plan
                 .batches()
@@ -938,42 +992,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         bail_if_cancelled!();
         for base in &bases_in_batch {
             bail_if_cancelled!();
-            deck_start_node(base, PipelineNode::Seal);
-            let plan_path = plan
-                .plan_path_for_task(base)
-                .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
-                .ok_or_else(|| WrightError::ForgeError(format!("no plan path for {}", base)))?;
-            let manifest = PlanManifest::from_file(plan_path)
-                .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
-
-            crate::seal::package_manifest(&manifest, config, false, force || no_cache)
-                .await
-                .map_err(|e| WrightError::context(format!("seal {}", base), e))?;
-            deck_finish_node(base, PipelineNode::Seal);
-
-            // Store freshly-sealed parts in CAS. Volatile plans are not stored:
-            // a key that cannot be trusted to change when the inputs change
-            // must never be written, or a later build would read it back.
-            if let Some(fp) = plan_fps.get(base)
-                && !plan_fps.is_volatile(base)
-            {
-                let part_names = manifest_part_names(&manifest);
-                for pn in &part_names {
-                    match resolve_plan_part(part_store, &manifest, pn).await {
-                        Ok(Some(resolved)) => {
-                            if let Err(e) = build_cache.store(&resolved.path, pn, fp) {
-                                warn!(event = "cas.store_failed", part_name = %pn, error = %e, "Failed to store part in CAS");
-                            }
-                        }
-                        Ok(None) => {
-                            warn!(event = "cas.store_part_missing", plan_name = %base, part_name = %pn, "Sealed part not found in part store; skipping CAS store");
-                        }
-                        Err(e) => {
-                            warn!(event = "cas.store_failed", part_name = %pn, error = %e, "Failed to store part in CAS");
-                        }
-                    }
-                }
-            }
+            seal_and_cache(base).await?;
         }
 
         seal_step.success();
