@@ -218,7 +218,9 @@ script = "install -Dm644 upstream-*/a.txt ${{STAGING_DIR}}/etc/payload"
         "expected a purge preview: stdout={stdout} stderr={stderr}"
     );
     assert!(
-        stderr.contains("git-pkg") && stderr.contains("fetch..staging") && stderr.contains("dry-run     1 plan"),
+        stderr.contains("git-pkg")
+            && stderr.contains("fetch..staging")
+            && stderr.contains("dry-run     1 plan"),
         "a cold dry run must resolve the execution plan on stderr: {stderr}"
     );
     assert!(

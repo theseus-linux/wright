@@ -178,9 +178,7 @@ impl LiveDeck {
         });
 
         let show_progress = self.total_plans > 1;
-        let max_workers = max_height
-            .saturating_sub(usize::from(show_progress))
-            .max(1);
+        let max_workers = max_height.saturating_sub(usize::from(show_progress)).max(1);
         let overflow = active.len().saturating_sub(max_workers);
         let visible = &active[..active.len().min(max_workers)];
 
@@ -198,7 +196,10 @@ impl LiveDeck {
                 style(&elapsed, ANSI_DIM)
             );
             if overflow > 0 {
-                body.push_str(&format!("  {}", style(&format!("+{overflow} active"), ANSI_DIM)));
+                body.push_str(&format!(
+                    "  {}",
+                    style(&format!("+{overflow} active"), ANSI_DIM)
+                ));
             }
             let row = format_record_with("progress", &body, color_enabled());
             lines.push(if width == usize::MAX {
@@ -543,7 +544,9 @@ pub fn deck_fail_plan(plan: &str, _failed_node: PipelineNode, drilldown: StageFa
             } else {
                 term::truncate_ansi(&headline, width, "...")
             });
-            out.extend(crate::util::diagnostic::format_drilldown_details(&drilldown));
+            out.extend(crate::util::diagnostic::format_drilldown_details(
+                &drilldown,
+            ));
             Some(out)
         }
     } else {
@@ -992,12 +995,20 @@ mod tests {
         deck.started_at = now - Duration::from_secs(72);
         deck.completed_plans = 3;
 
-        let mut build_w = ActiveWorker::new("nghttp2".into(), PipelineNode::Build, now - Duration::from_secs(19));
+        let mut build_w = ActiveWorker::new(
+            "nghttp2".into(),
+            PipelineNode::Build,
+            now - Duration::from_secs(19),
+        );
         build_w.substage = Some("compile".into());
         build_w.detail = Some("[48/112] cc -O2 -c nghttp2_session.c".into());
         deck.workers.insert("nghttp2".into(), build_w);
 
-        let mut fetch_w = ActiveWorker::new("ripgrep".into(), PipelineNode::Fetch, now - Duration::from_secs(3));
+        let mut fetch_w = ActiveWorker::new(
+            "ripgrep".into(),
+            PipelineNode::Fetch,
+            now - Duration::from_secs(3),
+        );
         fetch_w.fetch_detail = Some("ripgrep-14.1.1.tar.gz 3.8/5.4 MiB".into());
         deck.workers.insert("ripgrep".into(), fetch_w);
 

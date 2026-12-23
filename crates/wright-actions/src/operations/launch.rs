@@ -344,16 +344,10 @@ fn print_dry_run(plan: &LaunchPlan, root_dir: &Path, exact: bool, prune: bool) {
         crate::cli_action!("dry-run", "verify boot contract after hooks");
     }
     if exact {
-        crate::cli_action!(
-            "dry-run",
-            "reject deployed plans outside the folio closure"
-        );
+        crate::cli_action!("dry-run", "reject deployed plans outside the folio closure");
     }
     if prune {
-        crate::cli_action!(
-            "dry-run",
-            "remove deployed plans outside the folio closure"
-        );
+        crate::cli_action!("dry-run", "remove deployed plans outside the folio closure");
     }
 }
 

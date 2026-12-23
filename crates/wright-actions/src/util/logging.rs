@@ -199,7 +199,10 @@ pub(crate) fn format_record_with(verb: &str, body: &str, color: bool) -> String 
     if body.is_empty() {
         style_with(verb, verb_style_code(verb), color)
     } else {
-        format!("{}  {body}", style_with(&padded, verb_style_code(verb), color))
+        format!(
+            "{}  {body}",
+            style_with(&padded, verb_style_code(verb), color)
+        )
     }
 }
 
@@ -213,7 +216,10 @@ fn render_action_line(verb: &str, body: &str, width: usize, color: bool) -> Stri
     let plain = truncate_plain(&plain, width);
 
     if let Some(rest) = plain.strip_prefix(&padded) {
-        format!("{}{rest}", style_with(&padded, verb_style_code(verb), color))
+        format!(
+            "{}{rest}",
+            style_with(&padded, verb_style_code(verb), color)
+        )
     } else if let Some(rest) = plain.strip_prefix(verb) {
         format!("{}{rest}", style_with(verb, verb_style_code(verb), color))
     } else {
@@ -692,7 +698,9 @@ mod tests {
         assert_eq!(lines.len(), 2, "lines: {lines:?}");
         let plain = term::strip_ansi(&lines[0]);
         assert!(
-            plain.starts_with("error       task 'b' failed: forge error: error returned from database:"),
+            plain.starts_with(
+                "error       task 'b' failed: forge error: error returned from database:"
+            ),
             "headline: {plain}"
         );
     }
@@ -869,10 +877,7 @@ mod tests {
         let lines = format_failure_report(&err, &std::path::PathBuf::from("/log"));
         let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
         let joined = plain.join("\n");
-        assert!(
-            joined.contains("  [ 45%] Building CXX object"),
-            "{joined}"
-        );
+        assert!(joined.contains("  [ 45%] Building CXX object"), "{joined}");
         assert!(joined.contains("fatal error: zlib.h"), "{joined}");
         assert!(joined.contains("  log       "), "{joined}");
     }

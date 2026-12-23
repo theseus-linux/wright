@@ -241,7 +241,8 @@ pub async fn execute_image(request: ImageRequest) -> Result<ImageOutcome> {
     match request.format {
         ImageFormat::Squashfs => {
             let squash_args = squashfs_args(&root, &rootfs, request.keep_build_state);
-            if let Err(error) = run_tool(&request.tools.mksquashfs, &squash_args, "mksquashfs").await
+            if let Err(error) =
+                run_tool(&request.tools.mksquashfs, &squash_args, "mksquashfs").await
             {
                 let _ = fs::remove_file(&rootfs);
                 return Err(error);

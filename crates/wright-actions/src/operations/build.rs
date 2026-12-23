@@ -103,8 +103,9 @@ pub async fn execute_build(
 
     if request.dry_run {
         let plan_dirs = crate::resolve::plan_search_dirs(config);
-        let explicit_targets = crate::resolve::resolve_explicit_plan_names(&plan_dirs, &all_targets)
-            .unwrap_or_default();
+        let explicit_targets =
+            crate::resolve::resolve_explicit_plan_names(&plan_dirs, &all_targets)
+                .unwrap_or_default();
         let plan = create_execution_plan(
             config,
             all_targets,

@@ -280,7 +280,10 @@ async fn doctor_verify_honors_json_and_root() {
         "--root",
         fake_root.to_str().unwrap(),
     ]);
-    assert!(!out.status.success(), "tampered file must fail verification");
+    assert!(
+        !out.status.success(),
+        "tampered file must fail verification"
+    );
     let value: Value = serde_json::from_slice(&out.stdout).expect("doctor --verify --json");
     assert_eq!(value["mode"], "verify");
     assert_eq!(value["scope"], "zlib");
@@ -353,7 +356,14 @@ chmod 755 "${STAGING_DIR}/usr/bin/hello-arch"
     assert!(target_root.join("usr/bin/hello-arch").is_file());
 
     // History must record `install`, never the removed `merge` verb.
-    let hist = root.run_ok(&["info", "hello-arch", "--history", "--json", "--root", root_arg]);
+    let hist = root.run_ok(&[
+        "info",
+        "hello-arch",
+        "--history",
+        "--json",
+        "--root",
+        root_arg,
+    ]);
     let hist_json: Value = serde_json::from_slice(&hist.stdout).expect("history json");
     let command = hist_json[0]["command"].as_str().unwrap_or("");
     assert!(

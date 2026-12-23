@@ -421,7 +421,10 @@ mod tests {
             ExecutionRange::full_install(),
             CausalOrigin::Target,
         )];
-        assert_eq!(format_confirmation_prompt(&one), "Proceed with 1 plan? [Y/n] ");
+        assert_eq!(
+            format_confirmation_prompt(&one),
+            "Proceed with 1 plan? [Y/n] "
+        );
 
         let many = vec![
             ResolutionRow::new(
@@ -471,7 +474,10 @@ mod tests {
         };
         let lines = format_execution_summary(counts, Duration::from_secs(169), 0, &[]);
         let plain: Vec<String> = lines.iter().map(|l| term::strip_ansi(l)).collect();
-        assert_eq!(plain, vec!["done        4 built, 2 deployed, 1 inhibited  2m 49s"]);
+        assert_eq!(
+            plain,
+            vec!["done        4 built, 2 deployed, 1 inhibited  2m 49s"]
+        );
 
         let fail_counts = SummaryCounts {
             built: 2,

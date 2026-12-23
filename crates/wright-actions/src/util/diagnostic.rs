@@ -45,7 +45,9 @@ pub fn extract_stage_failure_drilldown(err: &(dyn Error + 'static)) -> StageFail
         .clone()
         .unwrap_or_else(|| diagnostic.headline.clone());
     let mut notes = Vec::new();
-    if stage_note.is_some() && !diagnostic.headline.is_empty() && diagnostic.headline != summary_line
+    if stage_note.is_some()
+        && !diagnostic.headline.is_empty()
+        && diagnostic.headline != summary_line
     {
         let headline = term::sanitize_single_line(&diagnostic.headline);
         if !headline.starts_with("failed to build package") {

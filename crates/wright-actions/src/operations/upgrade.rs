@@ -4,9 +4,7 @@ use std::path::Path;
 use crate::config::GlobalConfig;
 use crate::error::{Diagnostic, Result, WrightError};
 use crate::operations::install::{InstallRequest, execute_install, manifest_part_names};
-use crate::resolve::{
-    DepDomain, MatchPolicy, ResolveOptions, plan_search_dirs, resolve_build_set,
-};
+use crate::resolve::{DepDomain, MatchPolicy, ResolveOptions, plan_search_dirs, resolve_build_set};
 use wright_part::store::LocalPartStore;
 use wright_plan::discovery::PlanIndex;
 use wright_plan::manifest::PlanManifest;
@@ -190,8 +188,7 @@ pub(crate) async fn plan_is_outdated(
             && crate::operations::doctor::plan_drift::source_provenance_drifted(
                 recorded,
                 &current_sources,
-            )
-                == Some(true)
+            ) == Some(true)
         {
             return Ok(true);
         }
@@ -637,7 +634,8 @@ path = "solo.service"
         let manifest = wright_plan::manifest::PlanManifest::from_file(&plan_path).unwrap();
         let checksum = manifest.plan_checksum.clone().unwrap();
         // What the sealed parts recorded: the original file's content address.
-        let recorded = crate::operations::doctor::plan_drift::current_source_provenance(&manifest).unwrap();
+        let recorded =
+            crate::operations::doctor::plan_drift::current_source_provenance(&manifest).unwrap();
 
         let db_path = temp.path().join("wright.db");
         let db = InstalledDb::open(&db_path).await.unwrap();

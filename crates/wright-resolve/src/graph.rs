@@ -104,10 +104,7 @@ pub(super) async fn expand_missing_dependencies(
                     .or_default()
                     .push(dep_plan_name.clone());
                 queue.push_back((dep_plan_name.clone(), dep_depth));
-            } else if parent_map
-                .get(&dep_plan_name)
-                .is_some_and(|p| p == &name)
-            {
+            } else if parent_map.get(&dep_plan_name).is_some_and(|p| p == &name) {
                 parent_kinds
                     .entry(dep_plan_name.clone())
                     .and_modify(|existing| *existing = existing.stronger(*dep_kind))

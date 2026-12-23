@@ -244,7 +244,12 @@ fn format_plans(plans: &[PlanSummary<'_>], long: bool) -> Vec<String> {
     if !long {
         return plans.iter().map(|plan| plan.name.to_string()).collect();
     }
-    let name_w = plans.iter().map(|p| p.name.len()).max().unwrap_or(0).min(24);
+    let name_w = plans
+        .iter()
+        .map(|p| p.name.len())
+        .max()
+        .unwrap_or(0)
+        .min(24);
     plans
         .iter()
         .map(|plan| {
@@ -272,7 +277,12 @@ fn format_parts(parts: &[PartWithPlan], long: bool) -> Vec<String> {
                 } else {
                     part.version.clone()
                 };
-                ("external".to_string(), part.name.clone(), ver, String::new())
+                (
+                    "external".to_string(),
+                    part.name.clone(),
+                    ver,
+                    String::new(),
+                )
             } else {
                 (
                     part.origin.to_string(),

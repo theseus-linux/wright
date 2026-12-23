@@ -50,7 +50,12 @@ pub struct Cli {
     pub db: Option<PathBuf>,
 
     /// Alternate target root directory (required for `launch` and `image`)
-    #[arg(long, global = true, value_name = "DIR", help_heading = "Global Options")]
+    #[arg(
+        long,
+        global = true,
+        value_name = "DIR",
+        help_heading = "Global Options"
+    )]
     pub root: Option<PathBuf>,
 
     /// Increase log verbosity (-v, -vv)
@@ -313,9 +318,7 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
         }
         Commands::Local(LocalCommands::Image(args)) => {
             let target_root = root.ok_or_else(|| {
-                WrightError::ValidationError(
-                    "`--root <DIR>` is required for `wright image`".into(),
-                )
+                WrightError::ValidationError("`--root <DIR>` is required for `wright image`".into())
             })?;
             image::run(args, target_root).await
         }
@@ -430,8 +433,8 @@ mod tests {
 
     #[test]
     fn sync_command_parses_repos_and_flags() {
-        let cli = Cli::try_parse_from(["wright", "sync", "official", "-n", "-f", "--json"])
-            .unwrap();
+        let cli =
+            Cli::try_parse_from(["wright", "sync", "official", "-n", "-f", "--json"]).unwrap();
         let Commands::Local(LocalCommands::Sync(args)) = cli.command else {
             panic!("expected sync command");
         };

@@ -4,8 +4,8 @@ use std::process::Command;
 use tempfile::TempDir;
 use wright::config::{GlobalConfig, RepoConfig, RepoSyncConfig, RepoSyncKind};
 use wright::operations::sync::{SyncOptions, SyncStatus, execute_sync};
-use wright_plan::discovery::PlanIndex;
 use wright::resolve::plan_search_dirs;
+use wright_plan::discovery::PlanIndex;
 
 fn run_git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -325,7 +325,11 @@ async fn sync_recovers_automatically_from_interrupted_checkout() {
     execute_sync(SyncOptions::default(), &cfg).await.unwrap();
 
     // Simulate a crash mid-checkout: journal exists and worktree was wiped.
-    std::fs::write(official_dir.join(".git/wright-sync-in-progress"), "deadbeef").unwrap();
+    std::fs::write(
+        official_dir.join(".git/wright-sync-in-progress"),
+        "deadbeef",
+    )
+    .unwrap();
     std::fs::remove_dir_all(official_dir.join("plans")).unwrap();
 
     // Next sync heals automatically without requiring `--force`.

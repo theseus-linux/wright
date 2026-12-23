@@ -225,7 +225,11 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
         for p in &paths {
             crate::cli_output!("{}", p.display());
         }
-        let word = if paths.len() == 1 { "archive" } else { "archives" };
+        let word = if paths.len() == 1 {
+            "archive"
+        } else {
+            "archives"
+        };
         crate::cli_action!(
             "dry-run",
             "deploy {} {word} -> {}",

@@ -139,7 +139,9 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
     // Direct archive deployment (`.wright.tar.zst` paths) or pre-built inventory
     // deployment (`--no-build`).
     if archive_count > 0 || args.no_build {
-        if archive_count > 0 && (args.fresh || args.no_cache || args.deps.is_some() || args.deps_depth.is_some()) {
+        if archive_count > 0
+            && (args.fresh || args.no_cache || args.deps.is_some() || args.deps_depth.is_some())
+        {
             return Err(WrightError::ValidationError(
                 "`--fresh`, `--no-cache`, `--deps`, and `--deps-depth` cannot be used when installing `.wright.tar.zst` archives directly"
                     .into(),
@@ -239,7 +241,9 @@ mod tests {
     fn install_rejects_removed_flags_and_aliases() {
         assert!(TestCli::try_parse_from(["install", "optics"]).is_ok());
         assert!(TestCli::try_parse_from(["install", "--no-build", "optics"]).is_ok());
-        assert!(TestCli::try_parse_from(["install", "./optics-1.0-1-x86_64.wright.tar.zst"]).is_ok());
+        assert!(
+            TestCli::try_parse_from(["install", "./optics-1.0-1-x86_64.wright.tar.zst"]).is_ok()
+        );
         assert!(TestCli::try_parse_from(["install", "optics", "--rdeps"]).is_err());
         assert!(TestCli::try_parse_from(["install", "optics", "--rdeps-depth=1"]).is_err());
         assert!(TestCli::try_parse_from(["install", "optics", "--no-inhibit-rebuild"]).is_err());

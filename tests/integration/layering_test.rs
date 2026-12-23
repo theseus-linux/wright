@@ -40,7 +40,7 @@ executors_dir = "/etc/wright/executors"
 
 [build]
 forge_dir = "{}"
-default_isolation = "relaxed"
+default_isolation = "none"
 ccache = false
 
 [network]
@@ -84,7 +84,7 @@ link_deps = []
 
 [pipeline.prepare]
 executor = "shell"
-isolation = "relaxed"
+isolation = "none"
 script = """
 mkdir -p source/demo
 echo original > source/demo/file.txt
@@ -92,7 +92,7 @@ echo original > source/demo/file.txt
 
 [pipeline.compile]
 executor = "shell"
-isolation = "relaxed"
+isolation = "none"
 script = """
 cd source/demo
 mkdir target.tmp
@@ -102,7 +102,7 @@ mv target.tmp target
 
 [pipeline.staging]
 executor = "shell"
-isolation = "relaxed"
+isolation = "none"
 script = """
 install -Dm644 source/demo/target/artifact.o "${STAGING_DIR}/usr/share/demo/artifact.o"
 """
@@ -174,7 +174,7 @@ link_deps = []
 
 [pipeline.configure]
 executor = "shell"
-isolation = "relaxed"
+isolation = "none"
 script = """
 # Autotools / CMake pattern: create empty directory for dependency tracking files
 mkdir -p lib/deps
@@ -184,7 +184,7 @@ echo "configured" > config.status
 
 [pipeline.compile]
 executor = "shell"
-isolation = "relaxed"
+isolation = "none"
 script = """
 # Verify that the empty directory created in configure is present in compile
 test -d lib/deps || { echo "lib/deps missing in compile stage!" >&2; exit 1; }
@@ -197,7 +197,7 @@ echo "compiled_binary" > prog
 
 [pipeline.staging]
 executor = "shell"
-isolation = "relaxed"
+isolation = "none"
 script = """
 test -d lib/deps || { echo "lib/deps missing in staging stage!" >&2; exit 1; }
 install -Dm755 prog "${STAGING_DIR}/usr/bin/prog"

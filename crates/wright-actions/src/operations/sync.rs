@@ -182,13 +182,20 @@ fn sync_git_repo(
         std::fs::create_dir_all(parent).map_err(WrightError::IoError)?;
         let lock_path = sync_lock_path(lock_dir, path);
         Some(
-            acquire_lock_path_with_timeout(&lock_path, LockMode::Exclusive, Duration::from_secs(30))
-                .map_err(|e| {
-                    WrightError::context(
-                        format!("failed to acquire sync lock for repository '{}'", repo_cfg.name),
-                        e,
-                    )
-                })?,
+            acquire_lock_path_with_timeout(
+                &lock_path,
+                LockMode::Exclusive,
+                Duration::from_secs(30),
+            )
+            .map_err(|e| {
+                WrightError::context(
+                    format!(
+                        "failed to acquire sync lock for repository '{}'",
+                        repo_cfg.name
+                    ),
+                    e,
+                )
+            })?,
         )
     } else {
         None
@@ -263,10 +270,7 @@ fn sync_git_repo(
     repo.committer_or_set_generic_fallback()
         .map_err(|e| WrightError::context("git identity setup failed", e))?;
 
-    let old_oid = repo
-        .head_id()
-        .ok()
-        .map(|id| id.detach());
+    let old_oid = repo.head_id().ok().map(|id| id.detach());
     let old_commit_str = old_oid.map(|id| id.to_string());
     let prev_state = read_sync_state(repo.git_dir());
     let interrupted_sync = repo.git_dir().join(SYNC_IN_PROGRESS_FILE).exists();
@@ -320,12 +324,7 @@ fn sync_git_repo(
         let mut probe_repo = gix::init_bare(probe_tmp.path())
             .map_err(|e| WrightError::context("git probe init failed", e))?;
         apply_repo_non_interactive_defaults(&mut probe_repo);
-        let new_oid = fetch_target_commit(
-            &probe_repo,
-            &repo_cfg.name,
-            sync_cfg,
-            timeout_secs,
-        )?;
+        let new_oid = fetch_target_commit(&probe_repo, &repo_cfg.name, sync_cfg, timeout_secs)?;
         let new_commit_str = new_oid.to_string();
         let status = if old_oid == Some(new_oid) {
             SyncStatus::UpToDate
@@ -440,8 +439,8 @@ fn clone_atomically(
         .tempdir_in(parent)
         .map_err(WrightError::IoError)?;
 
-    let mut repo = gix::init(tmp.path())
-        .map_err(|e| WrightError::context("local git init failed", e))?;
+    let mut repo =
+        gix::init(tmp.path()).map_err(|e| WrightError::context("local git init failed", e))?;
     apply_repo_non_interactive_defaults(&mut repo);
     repo.committer_or_set_generic_fallback()
         .map_err(|e| WrightError::context("git identity setup failed", e))?;
@@ -625,8 +624,13 @@ fn find_worktree_modifications(
 ) -> Result<Vec<String>> {
     #[derive(Debug)]
     enum ExpectedEntry {
-        File { oid: gix::ObjectId, executable: bool },
-        Symlink { target: Vec<u8> },
+        File {
+            oid: gix::ObjectId,
+            executable: bool,
+        },
+        Symlink {
+            target: Vec<u8>,
+        },
     }
 
     fn collect_tree(

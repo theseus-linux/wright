@@ -58,9 +58,7 @@ pub async fn execute_info_overview(
     for target in targets {
         let mut found_in_db = false;
         let is_plan_dir = std::path::Path::new(target).join("plan.toml").is_file();
-        if !is_plan_dir
-            && let Some(db) = db
-        {
+        if !is_plan_dir && let Some(db) = db {
             let ident = Identifier::parse(target)?;
             match crate::identify::resolve(db, &ident).await {
                 Ok(ResolvedTarget::Output { part }) => {

@@ -127,7 +127,12 @@ pub async fn run(args: InfoArgs, ctx: &Context<'_>) -> Result<()> {
         ));
     }
 
-    if args.owner || (!args.files && !args.plan && !is_dep_mode(&args) && args.targets.iter().all(|t| looks_like_file_path(t))) {
+    if args.owner
+        || (!args.files
+            && !args.plan
+            && !is_dep_mode(&args)
+            && args.targets.iter().all(|t| looks_like_file_path(t)))
+    {
         let db = ctx.open_read_only().await?;
         let paths: Vec<PathBuf> = args.targets.iter().map(PathBuf::from).collect();
         return crate::operations::info::owner::execute_owner(&db, &paths, args.json).await;
@@ -208,8 +213,13 @@ pub async fn run(args: InfoArgs, ctx: &Context<'_>) -> Result<()> {
     }
 
     let db = ctx.open_read_only().await.ok();
-    crate::operations::info::execute_info_overview(db.as_ref(), ctx.config(), &args.targets, args.json)
-        .await
+    crate::operations::info::execute_info_overview(
+        db.as_ref(),
+        ctx.config(),
+        &args.targets,
+        args.json,
+    )
+    .await
 }
 
 #[cfg(with_handlers)]

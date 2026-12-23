@@ -315,7 +315,10 @@ mod tests {
         assert_eq!(resumed.format(), "compile..deploy");
         assert_eq!(resumed.kind(), RangeKind::Resume);
 
-        assert_eq!(ExecutionRange::span("seal", "deploy").format(), "seal..deploy");
+        assert_eq!(
+            ExecutionRange::span("seal", "deploy").format(),
+            "seal..deploy"
+        );
         assert_eq!(ExecutionRange::single("fetch").format(), "fetch");
     }
 
@@ -350,6 +353,9 @@ mod tests {
         };
         assert_eq!(deep_rdep.format(), "links curl (for openssl)");
 
-        assert_eq!(CausalOrigin::InlinedInto("zlib".into()).format(), "inlines zlib");
+        assert_eq!(
+            CausalOrigin::InlinedInto("zlib".into()).format(),
+            "inlines zlib"
+        );
     }
 }
