@@ -204,10 +204,11 @@ pre-built archives — a folio is a build recipe, not a binary bundle.  This mea
 ## System Images
 
 `wright image` is a separate operation. It consumes a launched root and its
-`var/lib/wright/system.toml`, excludes build state, and produces either a
-squashfs or a hybrid BIOS/UEFI ISO containing the squashfs, kernel, initramfs,
-and GRUB menu. ISO output requires a complete `[boot]` contract. The image
-manifest records the system manifest, output size, and SHA-256.
+`var/lib/wright/system.toml`, verifies any declared `[boot]` contract
+artifacts, excludes build state, and exports a read-only squashfs rootfs image.
+The image manifest records the system manifest, output size, and SHA-256.
+Bootable ISO9660/GRUB/UEFI media assembly lives in downstream distribution
+tooling ([ADR-0071](../adr/0071-decouple-iso-media-assembly-from-wright-image.md)).
 
 An image is a local recovery or inspection artifact. It is not a repository,
 a signed distribution, or a binary cache; see
@@ -231,6 +232,7 @@ a signed distribution, or a binary cache; see
 - [ADR-0014](../adr/0014-launch-and-pack-format.md) — Original launch + pack design (superseded)
 - [ADR-0015](../adr/0015-folio-manifest-replaces-pack.md) — Folio manifest replaces pack format
 - [ADR-0064](../adr/0064-system-closure-boot-contract-and-image-output.md) — System closure, boot contracts, and image output
+- [ADR-0071](../adr/0071-decouple-iso-media-assembly-from-wright-image.md) — Decouple ISO media assembly from `wright image`
 - [How to bootstrap a new system](../how-to/bootstrap-new-system.md)
 - [How to write a folio](../how-to/write-a-folio.md)
 - [Folio manifest reference](../reference/folio-manifest.md)

@@ -7,9 +7,10 @@ one replacement **part**, the finished `.wright.tar.zst` is that installable
 **part**, and the live machine is the ship that keeps sailing while parts are
 replaced.
 
-Wright is deliberately single-machine: there are no remote repositories, and
-built parts are inventory, rollback, and audit artifacts — not distribution
-products. To put software on another machine, share the plan, not the part.
+Wright is deliberately single-machine for binary state: built parts are local
+inventory, rollback, and audit artifacts — not binary distribution products.
+To put software on another machine, share the plan repository (via `[[repos]]`
+and `wright sync`), not the built part.
 See [Distribution Model](docs/explanation/distribution-model.md).
 
 ## Features
@@ -19,8 +20,9 @@ See [Distribution Model](docs/explanation/distribution-model.md).
 - Transactional install / upgrade / remove
 - Local part inventory for reuse and rollback
 - Source-first maintenance through wave-aware `wright install`
+- Declarative local and remote plan repositories via `[[repos]]` and pure-Rust `wright sync`
 - Target-root provisioning with `wright launch`, including boot contracts and target-context finalize hooks
-- Local rescue-image packaging with `wright image` (squashfs or hybrid BIOS/UEFI ISO)
+- RootFS image export with `wright image` (squashfs + manifest)
 
 ## Build
 

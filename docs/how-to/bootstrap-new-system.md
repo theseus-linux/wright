@@ -230,34 +230,24 @@ All three should report clean immediately after a successful launch. Boot
 contracts are verified by `doctor`; a target without one is treated as a
 userspace-only system.
 
-## Building a Rescue Image
+## Exporting a RootFS Image
 
-Once a target root is launched and its boot contract is satisfied, package it
-without rebuilding:
+Once a target root is launched and its boot contract is satisfied, export it as
+a read-only squashfs rootfs image without rebuilding:
 
 ```bash
 wright image --root /mnt/staging --format squashfs --output rescue.squashfs
-wright image --root /mnt/staging --format iso --output rescue.iso
 ```
 
-ISO output requires `mksquashfs` and `grub-mkrescue` on the host. Build state
-(`parts`, `store`, `sources`, ledger, hook markers, workshop, logs) is excluded
-unless `--keep-build-state` is passed. The image manifest is written next to
-the output and records the system manifest plus the output SHA-256.
+SquashFS export requires `mksquashfs` on the host. Build state (`parts`,
+`store`, `sources`, ledger, hook markers, workshop, logs) is excluded unless
+`--keep-build-state` is passed. The image manifest is written next to the
+output and records the system manifest plus the output SHA-256.
 
-`wright image` packages the root; it does not synthesize a live initramfs. The
-`[boot]` contract must point at a kernel and an initramfs that can mount the
-squashfs (for example a dracut live image) and `cmdline` must describe how it
-does so. The default command line is `root=live:CDLABEL=<label>`.
-
-A plain live ISO has a read-only squashfs root. Rescue tools work, but wright's
-registry, locks, and build state need a writable location; if you intend to
-run wright from the live system, boot with a tmpfs/overlay or a persistent
-partition. For a persistent rescue USB, launching directly onto the mounted
-USB is simpler than a live image.
-
-`wright image` does not sign the ISO or its kernel/GRUB. Secure Boot targets
-need a signed shim/GRUB chain or Secure Boot disabled.
+Bootable media assembly (ISO9660 layout, GRUB/UEFI menus, live initramfs
+packaging, and signing) is deliberately handled by downstream distribution
+tooling such as `theseus-live`
+([ADR-0071](../adr/0071-decouple-iso-media-assembly-from-wright-image.md)).
 
 For a persistent rescue USB, prefer launching directly onto the mounted USB
 and maintaining it with `wright upgrade`; see

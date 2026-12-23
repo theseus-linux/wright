@@ -58,11 +58,12 @@ origin has a blind spot; this closes it.
 
 ## System images are not distribution
 
-`wright image` produces a squashfs or live ISO from a launched root. That is a
-local maintenance and recovery artifact: it records one system's resolved plan
+`wright image` exports a read-only squashfs rootfs image from a launched root
+([ADR-0071](../adr/0071-decouple-iso-media-assembly-from-wright-image.md)). That is a
+local maintenance, recovery, and handoff artifact: it records one system's resolved plan
 set, boot contract, and output hash. It is not a repository, a signed package
 set, or a binary cache. The supported way to put a system on a second machine
-is still to share the folio and build there.
+is still to share the plan repository and folio and build there.
 
 ## What would change this
 
