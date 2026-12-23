@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.10.3] - 2026-12-23
+
+### Changed
+- **HTTP source downloads via `netune` (ADR-0074).** Replaced blocking `reqwest 0.12` HTTP downloads with an async, pooled `netune` (`v0.1.4`) downloader supporting HTTP/2 reuse, explicit proxy/`NO_PROXY` handling, unbounded archive streaming, and phase-scoped timeouts; bumped workspace MSRV to Rust `1.95` and removed `ring` from the compiled dependency graph.
+- **Documentation sync.** Updated architecture, how-to, reference, and developer documentation to reflect the flat delivery pipeline and current workspace crate layout.
+
+### Removed
+- **Obsolete `wright-scheduler` crate and dead code.** Removed the superseded `wright-scheduler` crate, legacy `action/scheduler` and `update_hashes` modules, and unused workspace dependencies.
+
 ## [5.10.2] - 2026-12-23
 
 ### Added
