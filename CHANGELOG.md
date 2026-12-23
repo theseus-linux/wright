@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.10.2] - 2026-12-23
+
+### Added
+- **Configuration directory layout with `config.toml`, `conf.d/`, and `repos.d/` drop-ins (ADR-0073).** Renamed `wright.toml` to `config.toml` inside dedicated config directories and added drop-in fragment loading (`conf.d/*.toml` and `repos.d/*.toml`).
+- **Automated GitHub release workflow** (`.github/workflows/release.yml`) triggered on `v*` tags.
+
+### Changed
+- **Flat delivery pipeline and seal-owned output slicing (ADR-0072).** Moved output slicing (`mold`) under `seal` and flattened build/seal scheduling in the execution pipeline.
+
 ## [5.10.1] - 2026-12-23
 
 ### Security
