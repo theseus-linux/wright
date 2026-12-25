@@ -588,8 +588,7 @@ fn deck_finish_and_summarize(elapsed: Duration, blocked_plans: usize) -> Summary
         } else {
             &[]
         };
-        let mut summary = format_execution_summary(&counts, elapsed, warn_count, index);
-        summary.insert(0, String::new());
+        let summary = format_execution_summary(&counts, elapsed, warn_count, index);
         write_raw_lines(&summary);
         if counts.failed() {
             RENDERED_DECK_FAILURE.store(true, Ordering::Relaxed);
@@ -611,7 +610,7 @@ fn extract_plan_and_file(target: &str) -> (&str, Option<&str>) {
 }
 
 /// Open a live span. Updates the active `LiveDeck` when present, or tracks a
-/// standalone span for single-step commands (such as `image` or `package`).
+/// standalone span for single-step commands (such as `image` or `sync`).
 pub fn open_span(verb: &str, target: &str) -> u64 {
     ensure_ticker();
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -762,12 +761,6 @@ pub fn term_print(text: &str) {
         state.last_draw = None;
         draw_locked(&mut state);
     }
-}
-
-/// Erase the live deck without ending the workflow.
-pub fn clear() {
-    let mut state = lock();
-    erase_locked(&mut state);
 }
 
 /// Erase the live deck and stop redrawing until the next session/span starts.

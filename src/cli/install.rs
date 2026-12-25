@@ -172,17 +172,10 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
 
     // Cold installs purge shared caches, so they must also exclude ordinary
     // builds, which hold only the `build` lock. Take it only after target
-    // validation, so an interactive stdin pipe does not hold it. Lock order is
-    // `wright` then `build` (ADR-0057).
-    let _build_lock = if args.no_cache {
-        Some(
-            crate::util::lock::acquire_lock(
-                &crate::util::lock::lock_dir_from_db(&ctx.db_path),
-                crate::util::lock::LockIdentity::Command("build"),
-                crate::util::lock::LockMode::Exclusive,
-            )
-            .map_err(|e| WrightError::context("failed to acquire cold-build cache lock", e))?,
-        )
+    // validation and never on dry runs. Lock order is `wright` then `build`
+    // (ADR-0057).
+    let _build_lock = if args.no_cache && !args.dry_run {
+        Some(ctx.cold_build_lock()?)
     } else {
         None
     };

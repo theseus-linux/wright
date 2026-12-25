@@ -199,10 +199,9 @@ fn cas_entry_matches_manifest(cas_path: &Path, manifest: &PlanManifest, part_nam
 /// in flight when an error hit keeps its elapsed time and is marked failed
 /// in the report; see [`WorkflowTiming`].
 pub async fn execute_install(request: InstallRequest<'_>) -> Result<()> {
-    let quiet = request.quiet;
     let timing = WorkflowTiming::new();
     let result = execute_install_inner(request, &timing).await;
-    timing.log_report("install", result.is_ok(), quiet);
+    timing.log_report("install", result.is_ok());
     result
 }
 
@@ -552,10 +551,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         }
     }
 
-    // Pre-compute CAS hits across all waves so pending waves can display
-    // `cached, waiting on <blocker>` immediately and skip source pre-fetching.
-    // Recompute after crash recovery so the viewport agrees with what the
-    // per-batch restore check will actually find.
+    // Pre-compute CAS hits across all waves so cached tasks skip source
+    // pre-fetching and the live deck agrees with the per-batch restore check.
     let all_cas_hit_tasks = if force || no_cache {
         HashSet::new()
     } else {

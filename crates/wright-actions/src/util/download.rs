@@ -194,16 +194,6 @@ impl Downloader {
     }
 }
 
-/// Download a file from `url` to `dest` atomically using a one-shot downloader.
-///
-/// Prefer [`Downloader::download_file`] when issuing multiple downloads so
-/// connections and HTTP/2 sessions are reused across transfers.
-pub async fn download_file(url: &str, dest: &Path, timeout: u64, scope: &str) -> Result<()> {
-    Downloader::new(timeout)
-        .download_file(url, dest, scope)
-        .await
-}
-
 fn build_client(timeout: Duration, proxy: Option<Proxy>) -> Client {
     let connect_timeout = timeout.min(MAX_CONNECT_TIMEOUT);
     // Source archives (Linux kernel, GCC, LLVM, etc.) routinely exceed netune's

@@ -180,10 +180,11 @@ fetching `v1.0.tar.gz` from different projects). The prefix is a cache-layer
 detail only: non-archive sources are placed in the work directory under
 their original basename (ADR-0024).
 
-Before extraction, each source is verified against its `sha256` checksum from
-`plan.toml`. If the cached file fails verification, it is deleted and
-re-downloaded. Local path sources use `"SKIP"` as their checksum and bypass
-verification.
+Before extraction, each `http` source is verified against its `sha256` checksum
+from `plan.toml` (unless `sha256 = "SKIP"`). If the cached file fails
+verification, it is deleted and re-downloaded. Local path and `git` sources do
+not take a `sha256` field; local sources are content-addressed directly from
+their file bytes (ADR-0054).
 
 The source cache is only consulted when Wright needs to materialize `source/`
 again. If `source/` is reusable (`.charge_prepared` matches and no source is

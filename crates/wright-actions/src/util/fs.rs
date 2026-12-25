@@ -124,19 +124,9 @@ pub fn relax_path_permissions<P: AsRef<Path>>(path: P, target_mode: u32) {
     }
 }
 
-/// Asynchronous version of `relax_path_permissions`.
-pub async fn relax_path_permissions_async<P: AsRef<Path>>(path: P, target_mode: u32) {
-    relax_path_permissions(path, target_mode);
-}
-
 /// Explicitly ensure a log file has world-readable permissions (`0644`).
 pub fn relax_file_permissions<P: AsRef<Path>>(path: P, target_mode: u32) {
     relax_path_permissions(path, target_mode);
-}
-
-/// Asynchronous version of `relax_file_permissions`.
-pub async fn relax_file_permissions_async<P: AsRef<Path>>(path: P, target_mode: u32) {
-    relax_path_permissions_async(path, target_mode).await;
 }
 
 #[cfg(test)]

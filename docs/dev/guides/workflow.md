@@ -37,7 +37,7 @@ of the test target, so a link or frontmatter defect fails the same job as a code
 
 Changes that touch privilege classes, deployment permissions, isolation, or the source-identity
 pipeline must also pass the regression named by the relevant invariant in
-[`invariants.md`](invariants.md) §4.
+[`invariants.md`](../standards/invariants.md) §4.
 
 ---
 
@@ -55,8 +55,8 @@ review gate, not a follow-up ticket.
 | Registry schema or a new migration | [`docs/reference/database-design.md`](../../reference/database-design.md) |
 | Build, charge, forge, seal, or cache behavior | [`docs/reference/build-mechanics.md`](../../reference/build-mechanics.md) and the relevant explanation page |
 | On-disk layout or maintenance paths | [`docs/reference/local-inventory.md`](../../reference/local-inventory.md) |
-| Crate boundaries or execution topology | New/amended ADR and [`architecture.md`](architecture.md) |
-| Contributor build or test workflow | [`../contributing.md`](../contributing.md) |
+| Crate boundaries or execution topology | New/amended ADR and [`architecture.md`](../standards/architecture.md) |
+| Contributor build or test workflow | [`contributing.md`](contributing.md) |
 | Documentation or review rules | The relevant file in this directory |
 
 A pure internal refactor with no changed behavior needs no page update. If it changes a durable

@@ -16,7 +16,7 @@ This document defines how Wright documentation is written, linked, and formatted
    with spaces replaced by hyphens.
 5. **Descriptive link text.** `[Checkpoint Recovery](...)`, not `[here](...)`.
 6. **Firewall.** Public documentation never links into `docs/dev/` (see
-   [`taxonomy.md`](taxonomy.md) §2).
+   [documentation contracts](documentation.md)).
 7. **Placeholders stay in code.** A template path such as `NNNN-slug.md` belongs inside a
    fenced block, never in a live link.
 

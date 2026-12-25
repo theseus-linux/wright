@@ -5,8 +5,8 @@ understand before touching `crates/wright-sandbox/`, pipeline execution, or buil
 output slicing.
 
 For the user-facing architecture model, see
-[Isolation Model](../explanation/isolation-model.md).  The accepted design
-record is [ADR-0013](../adr/0013-multi-lowerdir-isolation.md).
+[Isolation Model](../../explanation/isolation-model.md).  The accepted design
+record is [ADR-0013](../../adr/0013-multi-lowerdir-isolation.md).
 
 ## btrfs subvolume EXDEV (hard-link across subvolumes)
 

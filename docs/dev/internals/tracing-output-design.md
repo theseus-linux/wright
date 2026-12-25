@@ -4,9 +4,9 @@ This page defines how Wright produces user-facing terminal output and structured
 diagnostic logs. Use it when adding or changing any operator-facing message.
 
 For the decision history see
-[ADR-0021](../adr/0021-cargo-style-span-driven-output.md),
-[ADR-0060](../adr/0060-typed-diagnostics-and-single-fatal-error-boundary.md), and
-[ADR-0068](../adr/0068-compact-ledger-and-live-deck-cli.md).
+[ADR-0021](../../adr/0021-cargo-style-span-driven-output.md),
+[ADR-0060](../../adr/0060-typed-diagnostics-and-single-fatal-error-boundary.md), and
+[ADR-0068](../../adr/0068-compact-ledger-and-live-deck-cli.md).
 
 ## Architecture Overview
 
@@ -80,7 +80,7 @@ progress    2/7 plans  1m 12s
 - Process verbs (`fetch`, `build`, `seal`, `deploy`, `remove`) are reserved for active work; completed plans append once to scrollback using their actual terminal outcome (`fetched`, `built`, `sealed`, `installed`, `upgraded`, `replaced`, `unchanged`, `removed`, `inhibited`, `failed`) with version or transition info and never move.
 - Active workers render strictly **1 line per worker** in the bottom deck, capped at `min(active, (terminal_height / 2).max(4))` ordered by priority (`deploy > seal > build > fetch`), with overflow folded into `+N active` on the `progress` line.
 - Single-plan runs omit the `progress` line.
-- On completion, the live deck is erased cleanly and every run emits one blank-line-separated closing `done` line with exact outcome counts (`done        1 installed in 1m 07s`, `done        1 removed in 120ms`, or multi-outcome counts):
+- On completion, the live deck is erased cleanly and every run emits one closing `done` line directly below the final outcome row (no separating blank line) with exact outcome counts (`done        1 installed in 1m 07s`, `done        1 removed in 120ms`, or multi-outcome counts):
 
 ```text
 done        1 installed, 2 upgraded, 1 inhibited in 2m 49s
@@ -96,7 +96,6 @@ failed      nghttp2  00:19  compile exited with code 2
   make[2]: *** [Makefile:894: nghttp2_http.lo] Error 1
   log       /var/tmp/wright/workshop/nghttp2-1.62.0/logs/compile.log
 built       openssl  3.3.2-1  14.6s
-
 failed      2 built, 1 failed, 1 installed, 3 blocked in 1m 24s
   nghttp2   compile exited with code 2 (/var/tmp/wright/workshop/nghttp2-1.62.0/logs/compile.log)
 ```

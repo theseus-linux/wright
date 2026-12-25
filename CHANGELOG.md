@@ -87,7 +87,7 @@
 
 ### Changed
 - **Pruned auxiliary repository tooling files.** Removed `Containerfile`, `deny.toml`, `.docgov.yml`/`.docgov.lock`, and the standalone `fuzz/` harness, and dropped unused `bubblewrap` from CI/nightly apt packages.
-- **Root-level Markdown governance respects `.gitignore`.** `tests/doc_governance.rs` and `docs/dev/standards/taxonomy.md` now ignore gitignored root-level `*.md` files dynamically instead of maintaining a hardcoded list of local agent files.
+- **Root-level Markdown governance respects `.gitignore`.** `tests/doc_governance.rs` and `docs/dev/standards/documentation.md` now ignore gitignored root-level `*.md` files dynamically instead of maintaining a hardcoded list of local agent files.
 
 ## [5.8.9] - 2026-11-27
 
@@ -998,7 +998,7 @@
 ## [5.2.0] - 2026-05-15
 
 ### Added
-- **Cargo-style CLI output** — every user-facing message now renders as a 12-character right-aligned bold-green verb followed by a target string, matching the visual cadence of `cargo`. See [ADR-0021](docs/adr/0021-cargo-style-span-driven-output.md) and [docs/dev/tracing-output-design.md](docs/dev/tracing-output-design.md).
+- **Cargo-style CLI output** — every user-facing message now renders as a 12-character right-aligned bold-green verb followed by a target string, matching the visual cadence of `cargo`. See [ADR-0021](docs/adr/0021-cargo-style-span-driven-output.md) and [docs/dev/internals/tracing-output-design.md](docs/dev/internals/tracing-output-design.md).
 - **Span-driven persistent live rows** — long-running work (per-stage forge, source download, seal, deploy) appears as a live spinner row at the bottom of the terminal for the duration of its tracing span. Rows appear and disappear automatically; no per-call-site `ProgressBar` plumbing.
 - **`Sealing` and `Deploying` action lines** — the full install lifecycle is now visible. `Sealing <plan>` shows during archive packaging; `Deploying N parts` (or `Deploying batch K/M (N parts)` for multi-batch installs) shows during the delivery transaction.
 - **Per-source parallel fetch** — `Forger::fetch` now runs all source futures concurrently via `futures_util::future::try_join_all`, bounded by a new `Forger.network_pool` semaphore.
@@ -1193,7 +1193,7 @@
 
 ### Fixed
 - **ETXTBSY race in parallel builds** — multiple concurrent `execve()` calls on the same shared inode (e.g. `/bin/sh` as a shebang interpreter) no longer trigger "Text file busy" failures.
-- **Output slicing EXDEV fallback** — hard-link failures during output slicing (e.g. across btrfs subvolumes) now transparently fall back to copy instead of aborting the build.  This is documented as a pitfall in `docs/dev/isolation-pitfalls.md`.
+- **Output slicing EXDEV fallback** — hard-link failures during output slicing (e.g. across btrfs subvolumes) now transparently fall back to copy instead of aborting the build.  This is documented as a pitfall in `docs/dev/internals/isolation-pitfalls.md`.
 
 ## [4.0.8] - 2026-05-05
 

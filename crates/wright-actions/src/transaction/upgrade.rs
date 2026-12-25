@@ -135,8 +135,8 @@ pub async fn upgrade_part(
                     .await
                     .is_ok()
             {
-                // Live config file will be preserved in place and the new
-                // default written as `<path>.wnew`, so no diversion occurs.
+                // Live config file is handled by three-way merge in `copy_entries_to_root`,
+                // so no diversion occurs.
                 continue;
             }
             debug!(
@@ -198,8 +198,8 @@ pub async fn upgrade_part(
 
     // Back up every existing path the upgrade overwrites, through the unified
     // transaction (same-inode moves into the under-root backup store).
-    // Declared config files are left in place so `copy_entries_to_root` sees
-    // the live file and writes the incoming default alongside as `<path>.wnew`.
+    // Declared config files are left in place so `copy_entries_to_root` can
+    // perform a three-way hash check against the live file on disk.
     let overlapping: Vec<_> = existing_files
         .iter()
         .filter(|f| new_paths.contains(f.path.as_str()) && !config_paths.contains(&f.path))
@@ -228,12 +228,19 @@ pub async fn upgrade_part(
         }
     }
 
+    let original_hashes: std::collections::HashMap<String, String> = existing_files
+        .iter()
+        .filter(|f| f.file_type == FileType::File)
+        .filter_map(|f| f.file_hash.as_ref().map(|h| (f.path.clone(), h.clone())))
+        .collect();
+
     let preserved_configs = match copy_entries_to_root(
         &new_entries,
         temp_dir.path(),
         root_dir,
         tx.fs(),
         &config_paths,
+        &original_hashes,
         &divert_paths,
     )
     .await
@@ -251,8 +258,7 @@ pub async fn upgrade_part(
             event = "upgrade.config_preserved",
             plan_name = partinfo.name,
             path = %path,
-            "Preserved {}; new default written to {}.wnew",
-            path,
+            "Preserved {} (new default saved as .wnew)",
             path
         );
     }

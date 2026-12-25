@@ -13,7 +13,6 @@ pub mod foundry;
 pub mod identify;
 pub mod ledger;
 pub mod operations;
-pub mod query;
 pub mod seal;
 pub mod transaction;
 pub mod util;

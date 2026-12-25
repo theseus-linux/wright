@@ -134,8 +134,9 @@ On startup, a **System-class** command runs `delivery::recover_if_needed()`:
      - `EXTRACTING` or `HOOKS_RUNNING` → mid-flight, reset to `PENDING`.
      - `PENDING` → never started, leave as-is.
      - `FAILED` → abort recovery, user must investigate.
-   - Per-part filesystem cleanup is handled by `RollbackState::replay_journal`
-     (see below) which runs on `TransactionContext::Drop`.
+   - Per-part filesystem cleanup is handled by `FsTransaction::rollback_blocking`
+     on drop and `fs_tx::recover_all` (`crates/wright-actions/src/transaction/fs_tx.rs`)
+     during crash recovery.
    - Mark delivery `ROLLED_BACK`, tell user to re-run the command.
 
 Read- and Local-class commands do **not** run recovery: it mutates the

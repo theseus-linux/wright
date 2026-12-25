@@ -300,8 +300,13 @@ Relations are per-output.
 
 Files listed in `backup` are treated as user-owned config files. Each entry must be a clean absolute path starting with `/` (validated by `PlanManifest::validate`):
 
-- **On install or forced redeploy:** if the target path already exists on disk, the live file is left intact, no diversion occurs, and the incoming default is written alongside as `<path>.wnew` with a warning. If absent, the default is installed directly.
-- **On upgrade:** if the live file exists on disk, it is left intact and the new default is written as `<path>.wnew` (any prior `.wnew` is backed up inside the transaction so rollback restores it). If the live file was deleted, the incoming default is installed directly.
+- **On install:** if the target path is absent, the default is installed directly. If it already exists on disk with identical content, it is left untouched silently. If it exists with different content, the live file is left intact, no diversion occurs, and the incoming default is written alongside as `<path>.wnew` with a warning.
+- **On upgrade or forced redeploy (three-way hash check):** Wright compares the previously installed default (`original`), the on-disk file (`current`), and the incoming default (`new`):
+  - If the live file is absent, the incoming default is installed directly.
+  - If `current == new`, the live file is left untouched silently.
+  - If `current == original` (user did not modify the file), the live file is silently updated to the new default.
+  - If `new == original` (package default did not change), the user's modified file is silently preserved without creating `.wnew`.
+  - Only when all three differ (genuine three-way conflict) is the live file preserved and the new default written alongside as `<path>.wnew` with a warning (any prior `.wnew` is backed up inside the transaction so rollback restores it).
 - **On remove:** config files are not deleted.
 
 ## Default Forge Stages
@@ -354,9 +359,10 @@ Inside isolation:
 - `/build` is a read-write mount of the host's build work directory.
 - `/output` is a read-write mount of the host `staging/` directory for build products.
 
-After pipeline stages complete, Wright slices `staging/` into `outputs/default/`
-and `outputs/<name>/` directories according to `[[output]]` rules. Slicing uses
-hard links, so `staging/` remains available for inspection.
+During sealing (`wright build --seal` or `wright install`), Wright slices
+`staging/` into `outputs/default/` and `outputs/<name>/` directories according
+to `[[output]]` rules (ADR-0072). Slicing uses hard links, so `staging/`
+remains available for inspection.
 
 ## Isolation Levels
 
@@ -491,7 +497,7 @@ never moves the file.
 | `description` | Must not be empty |
 | `license` | Must not be empty |
 | `arch` | Must not be empty |
-| `sha256` | Each `[[sources]]` entry has its own `sha256` (use `"SKIP"` for local paths and git sources) |
+| `sha256` | Required on `type = "http"` entries (`"SKIP"` allowed during development); not used on `local` or `git` sources |
 
 ## Archive Filename Format
 

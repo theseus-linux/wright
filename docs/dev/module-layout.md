@@ -11,7 +11,6 @@
 │   │       ├── seal/                  # mold output slicing and archive sealing
 │   │       ├── transaction/           # deploy, upgrade, and remove
 │   │       ├── ledger/                # build records and ledger paths
-│   │       ├── query/                 # system analysis
 │   │       └── util/                  # output, filesystem, logging utilities
 │   ├── wright-resolve/                # target resolution, Package DAG, build waves
 │   ├── wright-registry/               # installed index and delivery transactions
@@ -34,7 +33,7 @@
 The dependency direction is:
 
 ```text
-wright           -> wright-{actions,cache,lock,part,plan,registry,sandbox}
+wright           -> wright-{actions,lock,part,plan,registry,sandbox}
 wright-actions   -> wright-{cache,config,ledger,lock,model,part,plan,registry,resolve,sandbox}
 wright-resolve   -> wright-{config,model,part,plan,registry}
 wright-registry  -> wright-lock

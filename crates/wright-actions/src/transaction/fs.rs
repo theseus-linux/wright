@@ -1,7 +1,7 @@
 use crate::error::{Result, WrightError};
 use crate::transaction::fs_tx::FsTransaction;
 use crate::util::checksum;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -99,6 +99,24 @@ pub(super) fn collect_config_paths(new_entries: &[FileEntry]) -> HashSet<String>
         .collect()
 }
 
+fn wnew_side_path(dest_path: &Path) -> PathBuf {
+    let mut new_name = dest_path.as_os_str().to_owned();
+    new_name.push(".wnew");
+    PathBuf::from(new_name)
+}
+
+/// Remove a stale `<path>.wnew` regular file inside the transaction so that
+/// rollback restores it if the operation later fails.
+async fn remove_obsolete_wnew(dest_path: &Path, tx: &mut FsTransaction) -> Result<()> {
+    let side_path = wnew_side_path(dest_path);
+    if let Ok(side_meta) = tokio::fs::symlink_metadata(&side_path).await
+        && side_meta.is_file()
+    {
+        tx.back_up(&side_path).await?;
+    }
+    Ok(())
+}
+
 /// Move `src` to `dst`, using rename(2) when possible (same filesystem) and
 /// falling back to copy+delete when crossing filesystem boundaries (EXDEV).
 async fn move_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -130,6 +148,7 @@ pub(super) async fn copy_entries_to_root(
     root_dir: &Path,
     tx: &mut FsTransaction,
     config_paths: &HashSet<String>,
+    original_hashes: &HashMap<String, String>,
     divert_paths: &HashSet<String>,
 ) -> Result<Vec<String>> {
     // --- Phase 1: create directories ---
@@ -228,40 +247,90 @@ pub(super) async fn copy_entries_to_root(
         } else {
             // Regular file
             if config_paths.contains(&entry.path)
-                && tokio::fs::symlink_metadata(&dest_path).await.is_ok()
+                && let Ok(existing_meta) = tokio::fs::symlink_metadata(&dest_path).await
             {
-                // A config file already on disk is preserved: the new version is
-                // written alongside as `<name>.wnew` and the existing file is
-                // left untouched.
-                let mut new_name = dest_path.as_os_str().to_owned();
-                new_name.push(".wnew");
-                let side_path = PathBuf::from(new_name);
-                if let Ok(existing_meta) = tokio::fs::symlink_metadata(&side_path).await {
-                    if existing_meta.is_file() {
-                        tx.back_up(&side_path).await?;
-                    } else if existing_meta.file_type().is_symlink() {
-                        if let Ok(target) = tokio::fs::read_link(&side_path).await {
-                            tx.record_symlink_replaced(
-                                side_path.clone(),
-                                target.to_string_lossy().into_owned(),
-                            )?;
-                        }
-                        let _ = tokio::fs::remove_file(&side_path).await;
+                // Three-way config merge (original / current / incoming):
+                // - current == incoming: already identical on disk -> silent no-op.
+                // - current == original: untouched by user -> silently update in place.
+                // - incoming == original: default unchanged -> silently keep user's file.
+                // - otherwise (3-way conflict, fresh install over differing file, or
+                //   non-regular file such as a user symlink): preserve live file and
+                //   write the incoming default alongside as `<name>.wnew`.
+                let new_hash = entry.file_hash.as_deref();
+                let orig_hash = original_hashes.get(&entry.path).map(String::as_str);
+                let curr_hash = if existing_meta.is_file() {
+                    checksum::sha256_file(&dest_path).ok()
+                } else {
+                    None
+                };
+
+                if existing_meta.is_file()
+                    && curr_hash.is_some()
+                    && curr_hash.as_deref() == new_hash
+                {
+                    // On-disk file already matches incoming default; clean up any obsolete `.wnew`.
+                    remove_obsolete_wnew(&dest_path, tx).await?;
+                } else if existing_meta.is_file()
+                    && orig_hash.is_some()
+                    && curr_hash.as_deref() == orig_hash
+                {
+                    // User never modified this config file; silently update to new default.
+                    tx.back_up(&dest_path).await?;
+                    move_or_copy(&src_path, &dest_path).await.map_err(|e| {
+                        WrightError::context(
+                            format!(
+                                "failed to install {} to {}",
+                                src_path.display(),
+                                dest_path.display()
+                            ),
+                            e,
+                        )
+                    })?;
+                    if let Some(mode) = entry.file_mode {
+                        let sanitized =
+                            wright_part::compression::canonicalize_file_mode(mode as u32);
+                        let _ = tokio::fs::set_permissions(
+                            &dest_path,
+                            std::fs::Permissions::from_mode(sanitized),
+                        )
+                        .await;
                     }
+                    tx.record_created(dest_path.clone(), false)?;
+                    remove_obsolete_wnew(&dest_path, tx).await?;
+                } else if existing_meta.is_file() && orig_hash.is_some() && new_hash == orig_hash {
+                    // Package default did not change; silently preserve user's edits
+                    // (and leave any existing `.wnew` intact for the user to finish merging).
+                } else {
+                    // Genuine conflict: preserve live file and write `<name>.wnew`.
+                    let side_path = wnew_side_path(&dest_path);
+                    if let Ok(side_meta) = tokio::fs::symlink_metadata(&side_path).await {
+                        if side_meta.is_file() {
+                            tx.back_up(&side_path).await?;
+                        } else if side_meta.file_type().is_symlink() {
+                            if let Ok(target) = tokio::fs::read_link(&side_path).await {
+                                tx.record_symlink_replaced(
+                                    side_path.clone(),
+                                    target.to_string_lossy().into_owned(),
+                                )?;
+                            }
+                            let _ = tokio::fs::remove_file(&side_path).await;
+                        }
+                    }
+                    move_or_copy(&src_path, &side_path).await.map_err(|e| {
+                        WrightError::context(format!("failed to write {}", side_path.display()), e)
+                    })?;
+                    if let Some(mode) = entry.file_mode {
+                        let sanitized =
+                            wright_part::compression::canonicalize_file_mode(mode as u32);
+                        let _ = tokio::fs::set_permissions(
+                            &side_path,
+                            std::fs::Permissions::from_mode(sanitized),
+                        )
+                        .await;
+                    }
+                    tx.record_created(side_path, false)?;
+                    preserved_configs.push(entry.path.clone());
                 }
-                move_or_copy(&src_path, &side_path).await.map_err(|e| {
-                    WrightError::context(format!("failed to write {}", side_path.display()), e)
-                })?;
-                if let Some(mode) = entry.file_mode {
-                    let sanitized = wright_part::compression::canonicalize_file_mode(mode as u32);
-                    let _ = tokio::fs::set_permissions(
-                        &side_path,
-                        std::fs::Permissions::from_mode(sanitized),
-                    )
-                    .await;
-                }
-                tx.record_created(side_path, false)?;
-                preserved_configs.push(entry.path.clone());
             } else if divert_paths.contains(&entry.path) {
                 let mut divert_name = dest_path.as_os_str().to_owned();
                 divert_name.push(".wright-diverted");
@@ -421,6 +490,115 @@ mod tests {
         assert!(
             entries.iter().any(|e| e.path == "/usr/share/doc/.ABIINFO"),
             "nested file /usr/share/doc/.ABIINFO must be preserved as payload"
+        );
+    }
+
+    #[tokio::test]
+    async fn copy_entries_three_way_config_emits_preserved_only_on_conflict() {
+        let root = tempdir().unwrap();
+        let etc = root.path().join("etc");
+        std::fs::create_dir_all(&etc).unwrap();
+
+        let make_extract = |content: &str| {
+            let dir = tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("etc")).unwrap();
+            std::fs::write(dir.path().join("etc/app.conf"), content).unwrap();
+            let entries = collect_file_entries(dir.path(), &dummy_partinfo()).unwrap();
+            (dir, entries)
+        };
+
+        let hash_of = |s: &str| {
+            let dir = tempdir().unwrap();
+            let p = dir.path().join("f");
+            std::fs::write(&p, s).unwrap();
+            checksum::sha256_file(&p).unwrap()
+        };
+
+        let config_paths: HashSet<String> = ["/etc/app.conf".to_string()].into_iter().collect();
+        let divert_paths = HashSet::new();
+
+        // 1. current == incoming -> empty preserved_configs (no warning)
+        std::fs::write(etc.join("app.conf"), "v2").unwrap();
+        let (ext, entries) = make_extract("v2");
+        let mut tx = FsTransaction::begin(root.path(), "test", &[]).unwrap();
+        let preserved = copy_entries_to_root(
+            &entries,
+            ext.path(),
+            root.path(),
+            &mut tx,
+            &config_paths,
+            &HashMap::new(),
+            &divert_paths,
+        )
+        .await
+        .unwrap();
+        tx.commit();
+        assert!(preserved.is_empty());
+
+        // 2. current == original -> silent update, empty preserved_configs (no warning)
+        std::fs::write(etc.join("app.conf"), "v1").unwrap();
+        let (ext, entries) = make_extract("v2");
+        let mut orig = HashMap::new();
+        orig.insert("/etc/app.conf".to_string(), hash_of("v1"));
+        let mut tx = FsTransaction::begin(root.path(), "test", &[]).unwrap();
+        let preserved = copy_entries_to_root(
+            &entries,
+            ext.path(),
+            root.path(),
+            &mut tx,
+            &config_paths,
+            &orig,
+            &divert_paths,
+        )
+        .await
+        .unwrap();
+        tx.commit();
+        assert!(preserved.is_empty());
+        assert_eq!(std::fs::read_to_string(etc.join("app.conf")).unwrap(), "v2");
+
+        // 3. incoming == original -> silent preserve, empty preserved_configs (no warning)
+        std::fs::write(etc.join("app.conf"), "custom").unwrap();
+        let (ext, entries) = make_extract("v2");
+        let mut orig = HashMap::new();
+        orig.insert("/etc/app.conf".to_string(), hash_of("v2"));
+        let mut tx = FsTransaction::begin(root.path(), "test", &[]).unwrap();
+        let preserved = copy_entries_to_root(
+            &entries,
+            ext.path(),
+            root.path(),
+            &mut tx,
+            &config_paths,
+            &orig,
+            &divert_paths,
+        )
+        .await
+        .unwrap();
+        tx.commit();
+        assert!(preserved.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(etc.join("app.conf")).unwrap(),
+            "custom"
+        );
+
+        // 4. all three differ -> preserved_configs contains path (warning emitted)
+        let (ext, entries) = make_extract("v3");
+        let mut tx = FsTransaction::begin(root.path(), "test", &[]).unwrap();
+        let preserved = copy_entries_to_root(
+            &entries,
+            ext.path(),
+            root.path(),
+            &mut tx,
+            &config_paths,
+            &orig,
+            &divert_paths,
+        )
+        .await
+        .unwrap();
+        tx.commit();
+        assert_eq!(preserved, vec!["/etc/app.conf".to_string()]);
+        assert_eq!(
+            std::fs::read_to_string(etc.join("app.conf.wnew")).unwrap(),
+            "v3"
         );
     }
 }

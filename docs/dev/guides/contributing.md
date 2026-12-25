@@ -116,7 +116,7 @@ as `docs:`.
 2. CI runs four jobs in parallel: `rustfmt`, `clippy`, `supply chain`,
    and `build & test`. All four must be green.
 3. If the PR touches code with a corresponding documentation surface
-   (see [Code-to-Doc Synchronization](standards/workflow.md#2-code-to-doc-synchronization)),
+   (see [Code-to-Doc Synchronization](workflow.md#2-code-to-doc-synchronization)),
    state in the PR description whether the documentation was updated or why not.
 4. Squash-merge on approval; the commit title becomes the changelog
    source for release notes.
@@ -126,15 +126,15 @@ as `docs:`.
 Wright follows the Diátaxis framework with strict routing. Before
 writing or moving any documentation:
 
-1. Read the [Engineering Standards](standards/README.md).
-2. Route the content with [Taxonomy](standards/taxonomy.md).
-3. Match voice and formatting with [Style](standards/style.md).
+1. Read the [Engineering Standards](../standards/README.md).
+2. Route the content with [Taxonomy](../standards/documentation.md).
+3. Match voice and formatting with [Style](../standards/style.md).
 
 Hard rules to keep in mind:
 
 - `docs/adr/` records are durable. To change a decision, write a new ADR
   and mark the old one `superseded` with `superseded_by: ADR-NNNN`. See
-  [ADR Standards](standards/adr.md).
+  [ADR Standards](../standards/adr.md).
 - `CHANGELOG.md` entries are append-only. Do not edit released history;
   add under `Unreleased`.
 - `crates/wright-registry/migrations/*.sql` are immutable. To change schema,
@@ -152,12 +152,12 @@ frontmatter.
 New contributors should read these once to understand the lay of the
 land before opening non-trivial PRs:
 
-- [System Architecture Governance](standards/architecture.md) — crate
+- [System Architecture Governance](../standards/architecture.md) — crate
   layers, dependency direction, and architectural red-lines
-- [Module Layout](module-layout.md) — where each subsystem lives
-- [CLI Output & Tracing Design](tracing-output-design.md) — the
+- [Module Layout](../module-layout.md) — where each subsystem lives
+- [CLI Output & Tracing Design](../internals/tracing-output-design.md) — the
   Compact Ledger and Live Deck output model every command must follow
-- [Isolation Race Handling](isolation-pitfalls.md) — OverlayFS and
+- [Isolation Race Handling](../internals/isolation-pitfalls.md) — OverlayFS and
   ETXTBSY traps that bite sandboxed builds
 
 Architectural decisions are recorded as ADRs under `docs/adr/`. Read the

@@ -101,7 +101,7 @@ The user provides targets — plan names, directory paths, or folio references s
 
 - A bare name like `zlib` is looked up in the index.
 - A path like `./plans/zlib` is resolved directly.
-- A folio reference like `@core` is expanded later by `folio::expand_folio_references`.
+- A folio reference like `@core` is expanded via `wright_part::folio` in the install and launch operations.
 
 If a target cannot be resolved, the command fails before any work begins.
 

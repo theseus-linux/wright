@@ -2,7 +2,7 @@
 
 Thanks for considering a contribution to Wright. The full contributor
 guide lives behind the contributor/user firewall in
-[`docs/dev/contributing.md`](docs/dev/contributing.md) and covers:
+[`docs/dev/guides/contributing.md`](docs/dev/guides/contributing.md) and covers:
 
 - Build prerequisites and system libraries
 - Running `cargo test` and filtering tests

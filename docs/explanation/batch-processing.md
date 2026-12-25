@@ -42,7 +42,7 @@ Before any work begins, Wright computes a **closure fingerprint** for each plan 
 
 ### 2. Parallel Fetch and Build
 
-Every non-CAS task in the batch is spawned as an independent `tokio::task` driven by `drive_batches`:
+Every non-CAS task in the current wave is spawned as an independent `tokio::task` directly by `execute_install` (while standalone `wright build` uses `drive_batches` in `crates/wright-actions/src/operations/drive.rs`). In addition, `execute_install` spawns background `Foundry::fetch` pre-fetch tasks for upcoming waves (`wave >= 1`) bounded by `network_pool`, overlapping source downloads with earlier wave builds:
 
 ```text
 Fetch (Charge):  fetch → verify → extract        (Foundry::fetch)
@@ -110,7 +110,7 @@ skip straight back to the failed task.
 
 ### Deploy Failure
 
-If batch validation or file copy fails, the delivery transaction is rolled back.  Per-part rollback journals (`RollbackState`) restore backups, remove newly created files, and recreate diverted symlinks in reverse order.
+If batch validation or file copy fails, the delivery transaction is rolled back. Per-part filesystem transactions (`FsTransaction`, `crates/wright-actions/src/transaction/fs_tx.rs`) restore backups, remove newly created files, and recreate diverted symlinks in reverse order.
 
 ---
 

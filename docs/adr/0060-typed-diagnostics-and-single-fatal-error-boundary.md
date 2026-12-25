@@ -140,7 +140,7 @@ error renderer.
 
 ## References
 
-- [CLI Output & Tracing Design](../dev/tracing-output-design.md) — operational
+- [CLI Output & Tracing Design](../dev/internals/tracing-output-design.md) — operational
   guide for authors adding diagnostics.
 - [ADR-0059](0059-width-safe-single-line-terminal-output.md) — block layout,
   width safety, and the aggregate progress row.

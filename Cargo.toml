@@ -1,5 +1,4 @@
 [workspace]
-exclude = ["fuzz"]
 members = [
     "crates/wright-actions",
     "crates/wright-cache",
@@ -50,7 +49,6 @@ clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tokio = { version = "1.52.1", features = ["rt-multi-thread", "macros"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-wright-cache = { path = "crates/wright-cache" }
 wright-actions = { path = "crates/wright-actions" }
 wright-lock = { path = "crates/wright-lock" }
 wright-part = { path = "crates/wright-part" }

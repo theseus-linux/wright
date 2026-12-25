@@ -406,8 +406,12 @@ Relations are **per-output**, not per-plan. In multi-output mode, each sub-part 
 
 Files listed in `backup` are treated as **user-owned config files**. List clean absolute paths starting with `/` (for example, `"/etc/nginx/nginx.conf"`):
 
-- **On install or redeploy:** if the file already exists on disk (for example after a remove-then-install cycle or forced redeploy), Wright leaves the live file intact, writes the incoming default alongside as `<path>.wnew`, and prints a warning.
-- **On upgrade:** when the live file exists, Wright leaves it intact and writes the new default alongside as `<path>.wnew` (for example `/etc/nginx/nginx.conf.wnew`) with a warning. If the live file is missing, Wright installs the new default directly.
+- **On install:** if the file is absent, Wright installs the default directly. If it already exists with identical content, Wright leaves it alone silently. If it already exists with different content (for example after a remove-then-install cycle), Wright leaves the live file intact, writes the incoming default alongside as `<path>.wnew`, and prints a warning.
+- **On upgrade or forced redeploy:** Wright performs a three-way hash check (`original` vs. `current` vs. `new`):
+  - If the live file is missing, Wright installs the new default directly.
+  - If the live file already matches the incoming default, or the package default did not change, Wright silently preserves the live file without creating `.wnew`.
+  - If the user never modified the live file (`current == original`), Wright silently updates it to the new default.
+  - Only when both the user and the new package changed the file in different ways does Wright leave the live file intact, write `<path>.wnew` (for example `/etc/nginx/nginx.conf.wnew`), and print a warning.
 - **On remove:** config files are **not deleted**, even when the part is removed.
 
 ## Handle Circular Dependencies

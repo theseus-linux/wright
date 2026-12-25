@@ -377,7 +377,10 @@ async fn test_force_redeploy_preserves_backup_config() {
         std::fs::read_to_string(&config_path).unwrap(),
         "user-custom-config"
     );
-    assert_eq!(std::fs::read_to_string(&wnew_path).unwrap(), "default-v1");
+    assert!(
+        !wnew_path.exists(),
+        "force redeploying the same version with unchanged default must not create a noisy .wnew"
+    );
 }
 
 #[tokio::test]
@@ -555,10 +558,12 @@ chmod 0755 ${{STAGING_DIR}}/usr/bin/app
         .unwrap();
 
     let config_path = root.path().join("etc/app/config.toml");
+    let zzz_path = root.path().join("etc/app/zzz.conf");
     let wnew_path = root.path().join("etc/app/config.toml.wnew");
     let zzz_wnew_path = root.path().join("etc/app/zzz.conf.wnew");
     let bin_path = root.path().join("usr/bin/app");
     std::fs::write(&config_path, "user-custom-config").unwrap();
+    std::fs::write(&zzz_path, "user-custom-zzz").unwrap();
 
     transaction::upgrade_part(
         &db,
@@ -738,4 +743,383 @@ printf '%s' 'cfg' > ${STAGING_DIR}/etc/app/zzz.conf
         std::fs::read_link(&sym_path).unwrap(),
         Path::new("/original/symlink/target")
     );
+}
+
+#[tokio::test]
+async fn test_upgrade_silently_updates_untouched_backup_config() {
+    let db = InstalledDb::open_in_memory().await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ledger = tempfile::tempdir().unwrap();
+    let archives = tempfile::tempdir().unwrap();
+
+    let v1 = build_part_archive(
+        archives.path(),
+        "app",
+        "1.0.0",
+        "default-v1",
+        "bin-v1",
+        true,
+    )
+    .await;
+    let v2 = build_part_archive(
+        archives.path(),
+        "app",
+        "2.0.0",
+        "default-v2",
+        "bin-v2",
+        true,
+    )
+    .await;
+
+    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+        .await
+        .unwrap();
+
+    let config_path = root.path().join("etc/app/config.toml");
+    let wnew_path = root.path().join("etc/app/config.toml.wnew");
+
+    // User never modifies config.toml; upgrade should silently update it.
+    transaction::upgrade_part(
+        &db,
+        &v2,
+        root.path(),
+        false,
+        false,
+        session(),
+        ledger.path(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        "default-v2",
+        "untouched backup config should be silently updated to new default"
+    );
+    assert!(
+        !wnew_path.exists(),
+        ".wnew must not be created when user did not modify the config"
+    );
+}
+
+#[tokio::test]
+async fn test_upgrade_silently_preserves_config_when_default_unchanged() {
+    let db = InstalledDb::open_in_memory().await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ledger = tempfile::tempdir().unwrap();
+    let archives = tempfile::tempdir().unwrap();
+
+    let v1 = build_part_archive(
+        archives.path(),
+        "app",
+        "1.0.0",
+        "same-default",
+        "bin-v1",
+        true,
+    )
+    .await;
+    let v2 = build_part_archive(
+        archives.path(),
+        "app",
+        "2.0.0",
+        "same-default",
+        "bin-v2",
+        true,
+    )
+    .await;
+
+    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+        .await
+        .unwrap();
+
+    let config_path = root.path().join("etc/app/config.toml");
+    let wnew_path = root.path().join("etc/app/config.toml.wnew");
+    std::fs::write(&config_path, "user-custom-config").unwrap();
+
+    transaction::upgrade_part(
+        &db,
+        &v2,
+        root.path(),
+        false,
+        false,
+        session(),
+        ledger.path(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        "user-custom-config",
+        "user edits must be preserved when default did not change"
+    );
+    assert!(
+        !wnew_path.exists(),
+        ".wnew must not be created when package default did not change"
+    );
+}
+
+#[tokio::test]
+async fn test_install_and_upgrade_silent_when_live_config_matches_incoming() {
+    let db = InstalledDb::open_in_memory().await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ledger = tempfile::tempdir().unwrap();
+    let archives = tempfile::tempdir().unwrap();
+
+    let v1 = build_part_archive(
+        archives.path(),
+        "app",
+        "1.0.0",
+        "default-v1",
+        "bin-v1",
+        true,
+    )
+    .await;
+    let v2 = build_part_archive(
+        archives.path(),
+        "app",
+        "2.0.0",
+        "default-v2",
+        "bin-v2",
+        true,
+    )
+    .await;
+
+    // Pre-populate identical file before initial install.
+    let config_path = root.path().join("etc/app/config.toml");
+    let wnew_path = root.path().join("etc/app/config.toml.wnew");
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    std::fs::write(&config_path, "default-v1").unwrap();
+
+    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&config_path).unwrap(), "default-v1");
+    assert!(
+        !wnew_path.exists(),
+        ".wnew must not be created when pre-existing file matches incoming default"
+    );
+
+    // User manually updates config to match v2 before upgrading.
+    std::fs::write(&config_path, "default-v2").unwrap();
+    transaction::upgrade_part(
+        &db,
+        &v2,
+        root.path(),
+        false,
+        false,
+        session(),
+        ledger.path(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&config_path).unwrap(), "default-v2");
+    assert!(
+        !wnew_path.exists(),
+        ".wnew must not be created when live file already matches incoming default"
+    );
+}
+
+#[tokio::test]
+async fn test_upgrade_rollback_restores_silently_updated_untouched_config() {
+    let db = InstalledDb::open_in_memory().await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ledger = tempfile::tempdir().unwrap();
+    let archives = tempfile::tempdir().unwrap();
+
+    let build_two_config = |version: &str, cfg: &str, zzz: &str| {
+        let archive_dir = archives.path().to_path_buf();
+        let version = version.to_string();
+        let cfg = cfg.to_string();
+        let zzz = zzz.to_string();
+        async move {
+            let plan_tmp = tempfile::tempdir().unwrap();
+            let plan_dir = plan_tmp.path();
+            let plan_toml = format!(
+                r#"
+name = "app"
+version = "{version}"
+release = 1
+arch = "x86_64"
+description = "untouched config rollback test"
+license = "MIT"
+
+[[output]]
+backup = ["/etc/app/config.toml", "/etc/app/zzz.conf"]
+
+[pipeline.staging]
+isolation = "none"
+script = """
+install -dm755 ${{STAGING_DIR}}/etc/app
+printf '%s' '{cfg}' > ${{STAGING_DIR}}/etc/app/config.toml
+printf '%s' '{zzz}' > ${{STAGING_DIR}}/etc/app/zzz.conf
+"""
+"#
+            );
+            std::fs::write(plan_dir.join("plan.toml"), plan_toml).unwrap();
+            let manifest = PlanManifest::from_file(&plan_dir.join("plan.toml")).unwrap();
+            let mut config = GlobalConfig::default();
+            let build_tmp = tempfile::tempdir().unwrap();
+            config.build.forge_dir = build_tmp.path().to_path_buf();
+            let foundry = Foundry::new(config);
+            let charge = foundry
+                .fetch(&manifest, plan_dir, FetchOptions::default())
+                .await
+                .unwrap();
+            let result = foundry
+                .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+                .await
+                .unwrap();
+            archive::create_part(&result.staging_dir, &manifest, &archive_dir, None).unwrap()
+        }
+    };
+
+    let v1 = build_two_config("1.0.0", "default-v1", "z-v1").await;
+    let v2 = build_two_config("2.0.0", "default-v2", "z-v2").await;
+
+    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+        .await
+        .unwrap();
+
+    let config_path = root.path().join("etc/app/config.toml");
+    let zzz_path = root.path().join("etc/app/zzz.conf");
+    let zzz_wnew = root.path().join("etc/app/zzz.conf.wnew");
+
+    // Leave config.toml untouched so upgrade silently updates it, but make
+    // zzz.conf conflict and fail when writing zzz.conf.wnew onto a directory.
+    std::fs::write(&zzz_path, "user-custom-zzz").unwrap();
+    std::fs::create_dir(&zzz_wnew).unwrap();
+
+    let err = transaction::upgrade_part(
+        &db,
+        &v2,
+        root.path(),
+        false,
+        false,
+        session(),
+        ledger.path(),
+    )
+    .await;
+    assert!(err.is_err());
+
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        "default-v1",
+        "rollback must restore untouched config file after silent in-place update"
+    );
+}
+
+#[tokio::test]
+async fn test_upgrade_cleans_obsolete_wnew_when_resolved_and_keeps_when_default_unchanged() {
+    let db = InstalledDb::open_in_memory().await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ledger = tempfile::tempdir().unwrap();
+    let archives = tempfile::tempdir().unwrap();
+
+    let v1 = build_part_archive(archives.path(), "app", "1.0.0", "default-v1", "b1", true).await;
+    let v2 = build_part_archive(archives.path(), "app", "2.0.0", "default-v2", "b2", true).await;
+    let v3 = build_part_archive(archives.path(), "app", "3.0.0", "default-v2", "b3", true).await;
+    let v4 = build_part_archive(archives.path(), "app", "4.0.0", "default-v4", "b4", true).await;
+
+    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+        .await
+        .unwrap();
+
+    let config_path = root.path().join("etc/app/config.toml");
+    let wnew_path = root.path().join("etc/app/config.toml.wnew");
+    std::fs::write(&config_path, "user-custom").unwrap();
+
+    // v1 -> v2: conflict creates .wnew
+    transaction::upgrade_part(
+        &db,
+        &v2,
+        root.path(),
+        false,
+        false,
+        session(),
+        ledger.path(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&wnew_path).unwrap(), "default-v2");
+
+    // v2 -> v3: default unchanged (still default-v2), user still has custom -> keep .wnew
+    transaction::upgrade_part(
+        &db,
+        &v3,
+        root.path(),
+        false,
+        false,
+        session(),
+        ledger.path(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&wnew_path).unwrap(),
+        "default-v2",
+        "existing .wnew must be kept while default is unchanged and user has not merged"
+    );
+
+    // User adopts default-v2 (or matches incoming) and upgrades v3 -> v4 -> obsolete .wnew removed
+    std::fs::write(&config_path, "default-v2").unwrap();
+    transaction::upgrade_part(
+        &db,
+        &v4,
+        root.path(),
+        false,
+        false,
+        session(),
+        ledger.path(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&config_path).unwrap(), "default-v4");
+    assert!(
+        !wnew_path.exists(),
+        "obsolete .wnew must be cleaned up when live config is silently updated to latest default"
+    );
+}
+
+#[tokio::test]
+async fn test_upgrade_preserves_user_symlink_config_and_writes_wnew() {
+    let db = InstalledDb::open_in_memory().await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let ledger = tempfile::tempdir().unwrap();
+    let archives = tempfile::tempdir().unwrap();
+
+    let v1 = build_part_archive(archives.path(), "app", "1.0.0", "default-v1", "b1", true).await;
+    let v2 = build_part_archive(archives.path(), "app", "2.0.0", "default-v2", "b2", true).await;
+
+    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+        .await
+        .unwrap();
+
+    let config_path = root.path().join("etc/app/config.toml");
+    let wnew_path = root.path().join("etc/app/config.toml.wnew");
+    let dotfiles_target = root.path().join("etc/app/my-dotfile.toml");
+    std::fs::write(&dotfiles_target, "dotfile-content").unwrap();
+    std::fs::remove_file(&config_path).unwrap();
+    std::os::unix::fs::symlink(&dotfiles_target, &config_path).unwrap();
+
+    transaction::upgrade_part(
+        &db,
+        &v2,
+        root.path(),
+        false,
+        false,
+        session(),
+        ledger.path(),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        std::fs::symlink_metadata(&config_path)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "user symlink at config path must be preserved"
+    );
+    assert_eq!(std::fs::read_to_string(&wnew_path).unwrap(), "default-v2");
 }

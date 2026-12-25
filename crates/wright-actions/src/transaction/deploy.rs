@@ -738,8 +738,8 @@ pub async fn deploy_part_with_origin(
                     .await
                     .is_ok()
             {
-                // Live config file will be preserved in place and the new
-                // default written as `<path>.wnew`, so no diversion occurs.
+                // Live config file is handled by content comparison in `copy_entries_to_root`,
+                // so no diversion occurs.
                 continue;
             }
             debug!(
@@ -803,12 +803,14 @@ pub async fn deploy_part_with_origin(
         }
     }
 
+    let original_hashes = std::collections::HashMap::new();
     let preserved_configs = match copy_entries_to_root(
         &file_entries,
         temp_dir.path(),
         root_dir,
         tx.fs(),
         &config_paths,
+        &original_hashes,
         &divert_paths,
     )
     .await
@@ -826,8 +828,7 @@ pub async fn deploy_part_with_origin(
             event = "deploy.config_preserved",
             plan_name = partinfo.name,
             path = %path,
-            "Preserved {}; new default written to {}.wnew",
-            path,
+            "Preserved {} (new default saved as .wnew)",
             path
         );
     }

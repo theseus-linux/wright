@@ -132,10 +132,6 @@ pub fn layer_index(stage: &str) -> Option<usize> {
     LAYER_STAGES.iter().position(|&s| s == stage)
 }
 
-pub fn canonical_layer_order() -> Vec<String> {
-    LAYER_STAGES.iter().map(|&s| s.to_string()).collect()
-}
-
 /// Manage the per-stage OverlayFS layers for a single plan build.
 /// # Merged-base design
 ///

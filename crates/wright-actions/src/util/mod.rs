@@ -24,8 +24,3 @@ pub fn compact_path(path: &str) -> String {
     let n = parts.len();
     format!("/{}/.../{}/{}", parts[0], parts[n - 2], parts[n - 1])
 }
-
-/// Strip path separators and dangerous components from a filename derived from a URL.
-pub fn sanitize_filename(raw: &str) -> String {
-    wright_part::store::sanitize_cache_filename(raw)
-}

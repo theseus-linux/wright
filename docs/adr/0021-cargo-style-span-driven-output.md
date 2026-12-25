@@ -206,7 +206,7 @@ selection a required argument at every callsite.
 
 ## References
 
-- [tracing-output-design](../dev/tracing-output-design.md) — operational guide
+- [tracing-output-design](../dev/internals/tracing-output-design.md) — operational guide
   for authors adding new CLI messages.
 - [ADR-0018](0018-unified-cli-porcelain-plumbing.md) — porcelain/plumbing
   split (independent concern, both still hold).

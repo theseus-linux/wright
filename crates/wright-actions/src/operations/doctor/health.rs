@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::error::{Result, WrightError};
-use crate::query;
 use wright_part::elf;
 use wright_registry::database::{FileType, InstalledPart, Origin, ReadOnlyDb};
 
@@ -256,19 +255,66 @@ pub(super) async fn metadata_leak_check(
 
 // ── registry deps ───────────────────────────────────────────────────────
 
-async fn registry_check(
-    db: &ReadOnlyDb,
-    only_parts: Option<&[String]>,
-) -> Result<Vec<query::BrokenDep>> {
+/// One unsatisfied runtime dependency edge — a part declared a need the
+/// registry cannot resolve (directly or via `replaces`).
+#[derive(Debug, Clone)]
+struct BrokenDep {
+    part: String,
+    required_name: String,
+    version_constraint: Option<String>,
+}
+
+async fn registry_check(db: &ReadOnlyDb, only_parts: Option<&[String]>) -> Result<Vec<BrokenDep>> {
     crate::cli_action!("check", "registry dependencies");
-    let mut broken = query::check_dependencies_structured(db).await?;
+    let mut broken = check_dependencies_structured(db).await?;
     if let Some(names) = only_parts {
         broken.retain(|b| names.iter().any(|name| name == &b.part));
     }
     Ok(broken)
 }
 
-fn report_registry_findings(broken: &[query::BrokenDep]) {
+/// Check all deployed parts for unsatisfied runtime dependencies (ADR-0016).
+async fn check_dependencies_structured(db: &ReadOnlyDb) -> Result<Vec<BrokenDep>> {
+    let all_parts = db.list_parts().await?;
+    let mut broken = Vec::new();
+
+    for part in all_parts {
+        let deps = db.get_dependencies(part.id).await?;
+        for dep in deps {
+            if !is_dep_satisfied(db, &dep.name).await? {
+                broken.push(BrokenDep {
+                    part: part.name.clone(),
+                    required_name: dep.name,
+                    version_constraint: dep.version_constraint,
+                });
+            }
+        }
+    }
+    Ok(broken)
+}
+
+async fn is_dep_satisfied(db: &ReadOnlyDb, required: &str) -> Result<bool> {
+    let target = wright_model::version::dep_output_name(required);
+    if db.get_part(target).await?.is_some() {
+        return Ok(true);
+    }
+    if !required.contains(':')
+        && let Some(plan_id) = db.get_plan_id_by_name(target).await?
+        && !db.get_parts_by_plan_id(plan_id).await?.is_empty()
+    {
+        return Ok(true);
+    }
+    let parts = db.list_parts().await?;
+    for p in parts {
+        let replaces = db.get_replaces(p.id).await?;
+        if replaces.iter().any(|n| n == target) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn report_registry_findings(broken: &[BrokenDep]) {
     if broken.is_empty() {
         return;
     }

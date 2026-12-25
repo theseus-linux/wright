@@ -378,14 +378,6 @@ where
             }
         } else {
             match level {
-                tracing::Level::ERROR if v.finding => {
-                    if crate::util::progress::is_deck_active() {
-                        // Deck already settled the inline failure into scrollback.
-                        None
-                    } else {
-                        Some(format_error(&body))
-                    }
-                }
                 tracing::Level::WARN => Some(format_warn(&body)),
                 _ => None,
             }
@@ -394,9 +386,6 @@ where
         if let Some(line) = line
             && !line.trim().is_empty()
         {
-            if event.metadata().name() == "execution.summary" {
-                crate::util::progress::term_println("");
-            }
             crate::util::progress::term_println(&line);
         }
     }
@@ -407,7 +396,6 @@ struct FieldExtractor {
     msg: Option<String>,
     verb: Option<String>,
     error: Option<String>,
-    finding: bool,
 }
 
 impl Visit for FieldExtractor {
@@ -427,12 +415,6 @@ impl Visit for FieldExtractor {
             "verb" => self.verb = Some(value.to_string()),
             "error" => self.error = Some(value.to_string()),
             _ => {}
-        }
-    }
-
-    fn record_bool(&mut self, field: &Field, value: bool) {
-        if field.name() == "finding" {
-            self.finding = value;
         }
     }
 }

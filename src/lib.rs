@@ -2,11 +2,9 @@ pub mod cli;
 
 pub use wright_actions::{cli_action, cli_output, cli_span, cli_warn, errln, out, outln};
 pub use wright_actions::{
-    config, error, foundry, identify, isolation, ledger, operations, query, resolve, seal,
-    transaction,
+    config, error, foundry, identify, isolation, ledger, operations, resolve, seal, transaction,
 };
 
-pub use wright_cache as cache;
 pub use wright_plan as plan;
 pub use wright_registry as registry;
 pub use wright_registry::database;
@@ -36,7 +34,7 @@ pub mod part {
 pub mod util {
     pub use wright_actions::util::{
         checksum, compact_path, diagnostic, display, download, logging, output, panel, progress,
-        sanitize_filename, stdin, term, timing,
+        stdin, term, timing,
     };
 
     pub mod lock {

@@ -81,36 +81,6 @@ jobs:
           path: mutants.out
           if-no-files-found: ignore
 
-  fuzz:
-    name: fuzz (${{ matrix.target }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [identifier_parse, plan_toml]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libsqlite3-dev liblzma-dev libbz2-dev libzstd-dev \
-            pkg-config cmake mold
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: fuzz
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-fuzz
-      - name: Fuzz for two minutes
-        run: |
-          cargo +nightly fuzz run ${{ matrix.target }} -- \
-            -max_total_time=120 \
-            -rss_limit_mb=2048 \
-            -seed_inputs=seeds/${{ matrix.target }}
-
   system-e2e:
     name: namespace system e2e
     runs-on: ubuntu-latest

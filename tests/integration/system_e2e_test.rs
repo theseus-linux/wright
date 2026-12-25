@@ -46,9 +46,10 @@ fn install_query_remove_in_a_target_root() {
         "{install_log}"
     );
     assert!(
-        install_log.contains("\n\ndone        1 installed in "),
+        install_log.contains("\ndone        1 installed in "),
         "{install_log}"
     );
+    assert!(!install_log.contains("\n\ndone        "), "{install_log}");
     assert!(!install_log.contains("built       "), "{install_log}");
 
     fs::write(plan_dir.join("plan.toml"), PLAN.replace("1.0.0", "1.1.0")).unwrap();
@@ -59,7 +60,8 @@ fn install_query_remove_in_a_target_root() {
         "{log}"
     );
     assert!(!log.contains("upgrading   "), "{log}");
-    assert!(log.contains("\n\ndone        1 upgraded in "), "{log}");
+    assert!(log.contains("\ndone        1 upgraded in "), "{log}");
+    assert!(!log.contains("\n\ndone        "), "{log}");
     assert_eq!(log.matches("done        ").count(), 1, "{log}");
 
     // A single output named after its plan is listed as the bare plan name.
@@ -80,9 +82,10 @@ fn install_query_remove_in_a_target_root() {
     let remove = harness.run_ok(&["remove", "--root", root_arg, "--yes", "hello-e2e"]);
     let remove_log = String::from_utf8_lossy(&remove.stderr);
     assert!(
-        remove_log.contains("\n\ndone        1 removed in "),
+        remove_log.contains("\ndone        1 removed in "),
         "{remove_log}"
     );
+    assert!(!remove_log.contains("\n\ndone        "), "{remove_log}");
     assert!(
         !root.join("usr/bin/hello-e2e").exists(),
         "remove left the deployed file behind; log:\n{remove_log}"
@@ -124,9 +127,10 @@ fn build_reports_only_the_final_requested_result() {
             .collect();
         assert_eq!(results, [verb, "done"], "{log}");
         assert!(
-            log.contains(&format!("\n\ndone        1 {verb} in ")),
+            log.contains(&format!("\ndone        1 {verb} in ")),
             "{log}"
         );
+        assert!(!log.contains("\n\ndone        "), "{log}");
     }
     let quiet = harness.run_ok(&["build", "--quiet", "hello-e2e"]);
     assert!(quiet.stderr.is_empty(), "{:?}", quiet.stderr);
@@ -205,9 +209,10 @@ fn mixed_archive_install_counts_actual_changes() {
         "{same_log}"
     );
     assert!(
-        same_log.contains("\n\ndone        1 unchanged in "),
+        same_log.contains("\ndone        1 unchanged in "),
         "{same_log}"
     );
+    assert!(!same_log.contains("\n\ndone        "), "{same_log}");
 
     let forced = harness.run_ok(&["install", "--force", &second, "--root", root]);
     let forced_log = String::from_utf8_lossy(&forced.stderr);
@@ -217,7 +222,8 @@ fn mixed_archive_install_counts_actual_changes() {
     );
     assert!(!forced_log.contains("upgrading   "), "{forced_log}");
     assert!(
-        forced_log.contains("\n\ndone        1 replaced in "),
+        forced_log.contains("\ndone        1 replaced in "),
         "{forced_log}"
     );
+    assert!(!forced_log.contains("\n\ndone        "), "{forced_log}");
 }

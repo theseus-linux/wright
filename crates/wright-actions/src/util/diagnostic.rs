@@ -402,7 +402,6 @@ pub fn report_bootstrap_error(diagnostic: &Diagnostic) {
 /// The single fatal-error boundary used by the binary entry point.
 pub fn report_fatal_error(err: &WrightError, log_path: &Path) {
     let deck_already_rendered = progress::has_rendered_deck_failure();
-    progress::clear();
     progress::stop();
     suppress_cli_output();
 
@@ -468,33 +467,9 @@ pub fn format_panic_report(
     format_diagnostic(&diagnostic, None)
 }
 
-/// Flatten an error's chain into a single line. Used only for the immediate
-/// per-task notice while batch siblings are still running.
+/// Flatten an error's cause chain into a single `": "`-separated line.
 pub fn flatten_error_causes(err: &(dyn Error + 'static)) -> String {
     error_chain_messages(err).join(": ")
-}
-
-/// Emit the immediate one-line notice for a task that failed while batch
-/// siblings are still running. The terminal settlement report follows once
-/// the batch drains.
-pub fn report_task_failure(task: &str, panicked: bool, error: &(dyn Error + 'static)) {
-    let causes = flatten_error_causes(error);
-    let outcome = if panicked { "panicked" } else { "failed" };
-    if causes.is_empty() {
-        tracing::error!(
-            event = "task.failed",
-            task_name = %task,
-            finding = true,
-            "task '{task}' {outcome}"
-        );
-    } else {
-        tracing::error!(
-            event = "task.failed",
-            task_name = %task,
-            finding = true,
-            "task '{task}' {outcome}: {causes}"
-        );
-    }
 }
 
 fn diagnostic_from_error(err: &(dyn Error + 'static)) -> Diagnostic {

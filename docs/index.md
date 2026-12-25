@@ -11,4 +11,4 @@ the Diátaxis framework; engineering standards live with the contributor documen
 | [Explanation](explanation/) | Architecture deep-dives, isolation model, dependency DAG, and design rationale |
 | [Architecture Decision Records](adr/) | Durable records of significant technical decisions and their context |
 | [Contributor Guides](dev/) | Build, test, and module-layout guides for contributors |
-| [Engineering Standards](dev/standards/README.md) | Architecture, invariants, ADR/RFC rules, documentation taxonomy, style, and review gates |
+| [Engineering Standards](dev/standards/README.md) | Architecture, invariants, decision records, documentation taxonomy, style, and review gates |

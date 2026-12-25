@@ -1,19 +1,8 @@
-# Architectural Decision Records (ADR) Standards
+# Architecture decision records
 
-This document defines when an ADR is warranted, how it changes state, what its frontmatter must
-contain, and how citations stay resolvable.
+## 1. Scope
 
----
-
-## 1. Qualification: The 3-Question Test
-
-Author an ADR only if a proposal answers **at least two** of these questions with yes:
-
-1. **High reversal cost** — undoing the decision would require a migration, a data-layout
-   change, or a multi-crate refactor.
-2. **Cross-boundary blast radius** — it changes crate boundaries, a public CLI surface, a
-   persisted format, isolation policy, or a performance/safety guarantee.
-3. **Binding red-lines** — it creates a constraint that future code and reviews must follow.
+Apply the [project decision criteria](../../governance.md#decisions). This standard defines the local record format and lifecycle.
 
 ### Rejected patterns
 

@@ -6,7 +6,7 @@ use crate::cli::common::DomainArg;
 #[cfg(with_handlers)]
 use crate::cli::common::map_domain;
 #[cfg(with_handlers)]
-use crate::error::{Result, WrightError};
+use crate::error::Result;
 #[cfg(with_handlers)]
 use crate::resolve::DepDomain;
 
@@ -136,17 +136,10 @@ pub async fn run(args: UpgradeArgs, ctx: &Context<'_>) -> Result<()> {
     };
 
     // Cold upgrades purge shared caches, so they must also exclude ordinary
-    // builds, which hold only the `build` lock. Lock order is `wright` then
-    // `build` (ADR-0057).
-    let _build_lock = if args.no_cache {
-        Some(
-            crate::util::lock::acquire_lock(
-                &crate::util::lock::lock_dir_from_db(&ctx.db_path),
-                crate::util::lock::LockIdentity::Command("build"),
-                crate::util::lock::LockMode::Exclusive,
-            )
-            .map_err(|e| WrightError::context("failed to acquire cold-build cache lock", e))?,
-        )
+    // builds, which hold only the `build` lock. Never take it on dry runs.
+    // Lock order is `wright` then `build` (ADR-0057).
+    let _build_lock = if args.no_cache && !args.dry_run {
+        Some(ctx.cold_build_lock()?)
     } else {
         None
     };

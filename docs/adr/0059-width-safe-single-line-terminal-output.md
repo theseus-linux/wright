@@ -103,7 +103,7 @@ Cursor erase/redraw sequences for the live row remain when stderr is a TTY.
 
 ## References
 
-- [CLI Output & Tracing Design](../dev/tracing-output-design.md) — operational
+- [CLI Output & Tracing Design](../dev/internals/tracing-output-design.md) — operational
   guide for authors adding CLI messages.
 - [ADR-0021](0021-cargo-style-span-driven-output.md) — span-driven action
   model and tense rules.

@@ -143,7 +143,7 @@ impl WorkflowTiming {
     /// The event is emitted at INFO without a `verb` field so that it lands
     /// in the persistent daily file log only and never pollutes the human
     /// CLI output.
-    pub fn log_report(&self, workflow: &str, ok: bool, _quiet: bool) {
+    pub fn log_report(&self, workflow: &str, ok: bool) {
         let summary = self.summary();
         let total_secs = summary.total.as_secs_f64();
         let steps = summary.compact();
@@ -224,13 +224,9 @@ pub struct TimingSummary {
 }
 
 impl TimingSummary {
-    /// Render the Cargo-style report block: a header line (rendered after
-    /// the verb column by the CLI layer) followed by one row per step and
-    /// a `total` row, each continuation line indented to sit under the
-    /// header. Failed steps keep their duration and carry a `(failed)`
-    /// marker. The header itself stays unmarked: on failure the block
-    /// closes the terminal failure report, which already carries the
-    /// failure signal.
+    /// Render the timing report block for structured file logs: a header line
+    /// followed by one row per step and a `total` row. Failed steps keep their
+    /// duration and carry a `(failed)` marker.
     pub fn render(&self, workflow: &str) -> String {
         let mut out = String::new();
         let _ = write!(out, "{workflow} step timing:");

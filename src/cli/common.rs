@@ -165,6 +165,18 @@ impl<'a> Context<'a> {
         .map_err(|e| WrightError::context("failed to start wright operation", e))
     }
 
+    /// Take the exclusive `build` lock required by `--no-cache` cold runs so
+    /// shared cache purges exclude concurrent builds (ADR-0057). Lock order
+    /// is always `wright` then `build`; dry runs must not call this.
+    pub fn cold_build_lock(&self) -> Result<ProcessLock> {
+        crate::util::lock::acquire_lock(
+            &crate::util::lock::lock_dir_from_db(&self.db_path),
+            crate::util::lock::LockIdentity::Command("build"),
+            crate::util::lock::LockMode::Exclusive,
+        )
+        .map_err(|e| WrightError::context("failed to acquire cold-build cache lock", e))
+    }
+
     pub fn ensure_lock_and_part_store(&self) -> Result<(LocalPartStore, ProcessLock)> {
         let part_store = self.part_store()?;
         let lock = self.exclusive_command_lock()?;

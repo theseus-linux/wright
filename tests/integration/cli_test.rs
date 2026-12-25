@@ -304,7 +304,7 @@ async fn launch_and_image_require_global_root() {
         String::from_utf8_lossy(&launch_err.stderr)
     );
 
-    let image_err = root.run(&["image", "--output", "/tmp/out.iso"]);
+    let image_err = root.run(&["image", "--output", "/tmp/out.squashfs"]);
     assert!(!image_err.status.success());
     assert!(
         String::from_utf8_lossy(&image_err.stderr).contains("--root <DIR>"),
@@ -355,11 +355,13 @@ chmod 755 "${STAGING_DIR}/usr/bin/hello-arch"
     let installed = root.run_ok(&["install", &archive_path, "--root", root_arg]);
     let log = String::from_utf8_lossy(&installed.stderr);
     assert!(log.contains("installed   hello-arch  1.0.0-1"), "{log}");
-    assert!(log.contains("\n\ndone        1 installed in "), "{log}");
+    assert!(log.contains("\ndone        1 installed in "), "{log}");
+    assert!(!log.contains("\n\ndone        "), "{log}");
     let repeated = root.run_ok(&["install", &archive_path, "--root", root_arg]);
     let log = String::from_utf8_lossy(&repeated.stderr);
     assert!(log.contains("unchanged   hello-arch"), "{log}");
-    assert!(log.contains("\n\ndone        1 unchanged in "), "{log}");
+    assert!(log.contains("\ndone        1 unchanged in "), "{log}");
+    assert!(!log.contains("\n\ndone        "), "{log}");
     assert!(target_root.join("usr/bin/hello-arch").is_file());
 
     // History must record `install`, never the removed `merge` verb.
