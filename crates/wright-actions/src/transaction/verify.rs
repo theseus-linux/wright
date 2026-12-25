@@ -15,7 +15,11 @@ pub async fn verify_part(db: &ReadOnlyDb, name: &str, root_dir: &Path) -> Result
     for file in &files {
         let full_path = root_dir.join(file.path.trim_start_matches('/'));
 
-        if !full_path.exists() {
+        // Use `symlink_metadata` rather than `exists()` so valid symlinks whose
+        // targets live on runtime filesystems (e.g. `/var/lock -> ../run/lock`
+        // or `/etc/mtab -> /proc/self/mounts`) or optional config files are not
+        // misreported as MISSING when inspecting an unbooted `--root`.
+        if tokio::fs::symlink_metadata(&full_path).await.is_err() {
             issues.push(format!("MISSING: {}", file.path));
             continue;
         }
@@ -52,4 +56,59 @@ pub async fn verify_part(db: &ReadOnlyDb, name: &str, root_dir: &Path) -> Result
     }
 
     Ok(issues)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wright_registry::database::{FileEntry, InstalledDb, NewPart, NewPlan};
+
+    #[tokio::test]
+    async fn verify_part_accepts_valid_dangling_symlink_and_detects_target_drift() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("var")).unwrap();
+        std::os::unix::fs::symlink("../run/lock", root.join("var/lock")).unwrap();
+
+        let db = InstalledDb::open_in_memory().await.unwrap();
+        let plan_id = db
+            .insert_plan(NewPlan {
+                name: "filesystem",
+                version: "1.0",
+                release: 1,
+                epoch: 0,
+                arch: "x86_64",
+            })
+            .await
+            .unwrap();
+        let part_id = db
+            .insert_part(NewPart {
+                name: "filesystem",
+                plan_id,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        db.insert_files(
+            part_id,
+            &[FileEntry {
+                path: "/var/lock".to_string(),
+                file_hash: Some("../run/lock".to_string()),
+                file_type: FileType::Symlink,
+                file_mode: Some(0o777),
+                file_size: None,
+                is_config: false,
+            }],
+        )
+        .await
+        .unwrap();
+
+        let issues = verify_part(&db, "filesystem", root).await.unwrap();
+        assert!(issues.is_empty(), "expected no issues, got {issues:?}");
+
+        std::fs::remove_file(root.join("var/lock")).unwrap();
+        std::os::unix::fs::symlink("../run/other", root.join("var/lock")).unwrap();
+        let drifted = verify_part(&db, "filesystem", root).await.unwrap();
+        assert_eq!(drifted, vec!["MODIFIED: /var/lock"]);
+    }
 }
