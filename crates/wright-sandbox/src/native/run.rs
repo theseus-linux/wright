@@ -264,11 +264,12 @@ fn run_local(config: &IsolationConfig, command: &str, args: &[String]) -> Result
                         })?;
 
                         if readonly {
+                            let remount_flags = readonly_remount_flags(&dest);
                             mount(
                                 None::<&str>,
                                 &dest,
                                 None::<&str>,
-                                MsFlags::MS_BIND | MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY,
+                                remount_flags,
                                 None::<&str>,
                             )
                             .map_err(|e| format!("remount ro {}: {e}", dest.display()))?;
@@ -709,6 +710,42 @@ fn can_unshare(flags: CloneFlags) -> bool {
     }
 }
 
+/// Compute `MS_BIND | MS_REMOUNT | MS_RDONLY` flags while preserving locked
+/// mount flags from the underlying mount (e.g. `nosuid`, `nodev`, `noexec`,
+/// `noatime`, `nodiratime`, `relatime`). Inside a child user namespace
+/// (`CLONE_NEWUSER`), Linux rejects a bind remount with `EPERM` if any locked
+/// mount flag from the parent mount is omitted (common for `/run`-backed
+/// symlinks such as `/etc/resolv.conf` under `systemd-resolved`).
+fn readonly_remount_flags(path: &Path) -> MsFlags {
+    let mut flags = MsFlags::MS_BIND | MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY;
+    if let Ok(vfs) = nix::sys::statvfs::statvfs(path) {
+        use nix::sys::statvfs::FsFlags;
+        let existing = vfs.flags();
+        if existing.contains(FsFlags::ST_NOSUID) {
+            flags |= MsFlags::MS_NOSUID;
+        }
+        if existing.contains(FsFlags::ST_NODEV) {
+            flags |= MsFlags::MS_NODEV;
+        }
+        if existing.contains(FsFlags::ST_NOEXEC) {
+            flags |= MsFlags::MS_NOEXEC;
+        }
+        if existing.contains(FsFlags::ST_NOATIME) {
+            flags |= MsFlags::MS_NOATIME;
+        }
+        if existing.contains(FsFlags::ST_NODIRATIME) {
+            flags |= MsFlags::MS_NODIRATIME;
+        }
+        // Linux kernel ST_RELATIME (0x1000) is present in statvfs::f_flag on
+        // both glibc and musl, even though musl's nix FsFlags omits the alias.
+        const LINUX_ST_RELATIME: libc::c_ulong = 0x1000;
+        if (existing.bits() & LINUX_ST_RELATIME) != 0 {
+            flags |= MsFlags::MS_RELATIME;
+        }
+    }
+    flags
+}
+
 fn require_namespace_support(level: IsolationLevel, available: bool) -> Result<()> {
     if available {
         Ok(())
@@ -727,5 +764,20 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("refusing to execute directly on the host"));
+    }
+
+    #[test]
+    fn readonly_remount_flags_preserves_run_mount_flags() {
+        let flags = readonly_remount_flags(Path::new("/run"));
+        assert!(flags.contains(MsFlags::MS_BIND | MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY));
+        if let Ok(vfs) = nix::sys::statvfs::statvfs("/run") {
+            use nix::sys::statvfs::FsFlags;
+            if vfs.flags().contains(FsFlags::ST_NOSUID) {
+                assert!(flags.contains(MsFlags::MS_NOSUID));
+            }
+            if vfs.flags().contains(FsFlags::ST_NODEV) {
+                assert!(flags.contains(MsFlags::MS_NODEV));
+            }
+        }
     }
 }
