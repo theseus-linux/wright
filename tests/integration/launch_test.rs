@@ -106,6 +106,9 @@ fn folio_req(path: PathBuf, dry_run: bool, force: bool) -> LaunchRequest {
         min_free_mib: 0,
         exact: false,
         prune: false,
+        prebuilt_dirs: Vec::new(),
+        no_build: false,
+        sysroot: None,
     }
 }
 
@@ -121,7 +124,11 @@ fn targets_req(
     force: bool,
 ) -> LaunchRequest {
     LaunchRequest {
-        source: LaunchSource::Targets { plans_dir, targets },
+        source: LaunchSource::Targets {
+            plans_dirs: plans_dir.into_iter().collect(),
+            isolated_plans: false,
+            targets,
+        },
         dry_run,
         force,
         fresh: false,
@@ -131,6 +138,9 @@ fn targets_req(
         min_free_mib: 0,
         exact: false,
         prune: false,
+        prebuilt_dirs: Vec::new(),
+        no_build: false,
+        sysroot: None,
     }
 }
 
@@ -269,7 +279,8 @@ async fn no_cache_launch_purges_only_the_target_root() {
     launch::execute_launch(
         LaunchRequest {
             source: LaunchSource::Targets {
-                plans_dir: None,
+                plans_dirs: Vec::new(),
+                isolated_plans: false,
                 targets: vec!["simple-nc".to_string()],
             },
             dry_run: false,
@@ -281,6 +292,9 @@ async fn no_cache_launch_purges_only_the_target_root() {
             min_free_mib: 0,
             exact: false,
             prune: false,
+            prebuilt_dirs: Vec::new(),
+            no_build: false,
+            sysroot: None,
         },
         &config,
         &temp.path().join("target-db.db"),
@@ -1410,4 +1424,347 @@ async fn retry_reuses_successful_peer_after_batch_rollback() {
     }
     assert_eq!(fs::read_to_string(runs).unwrap(), "ran\n");
     assert!(!config.general.db_path.exists());
+}
+
+#[tokio::test]
+async fn launches_offline_from_prebuilt_archives_without_forging() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(temp.path());
+    let repo = temp.path().join("target-repo");
+    fs::create_dir_all(repo.join("folios")).unwrap();
+    fs::write(
+        repo.join("repo.toml"),
+        "name = \"theseus-core\"\nlayout = \"sharded-v1\"\n",
+    )
+    .unwrap();
+
+    // Use the built-in POSIX `sh` executor and a marker file to prove offline
+    // deployment never invokes the forge pipeline.
+    let forge_marker = temp.path().join("forged.count");
+    let plan_dir = repo.join("plans/co/core-pkg");
+    fs::create_dir_all(&plan_dir).unwrap();
+    fs::write(
+        plan_dir.join("plan.toml"),
+        format!(
+            r#"
+name = "core-pkg"
+version = "1.0.0"
+release = 1
+description = "prebuilt core package"
+license = "MIT"
+arch = "x86_64"
+
+[pipeline.staging]
+executor = "sh"
+isolation = "none"
+script = "echo forged >> {} && install -Dm644 /dev/null ${{STAGING_DIR}}/usr/share/core-pkg"
+"#,
+            forge_marker.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        repo.join("folios/core.toml"),
+        folio_content("core", "1", &["core-pkg"], &FolioOpts::default()),
+    )
+    .unwrap();
+
+    // 1. Build once into a staging root to produce sealed `.wright.tar.zst` archives.
+    let staging = temp.path().join("staging");
+    let staging_db = staging.join("var/lib/wright/wright.db");
+    launch::execute_launch(
+        LaunchRequest {
+            source: LaunchSource::Targets {
+                plans_dirs: vec![repo.clone()],
+                isolated_plans: true,
+                targets: vec!["@core".to_string()],
+            },
+            dry_run: false,
+            force: false,
+            fresh: false,
+            no_cache: false,
+            allow_directory: true,
+            allow_nonempty: true,
+            min_free_mib: 0,
+            exact: true,
+            prune: false,
+            prebuilt_dirs: Vec::new(),
+            no_build: false,
+            sysroot: None,
+        },
+        &config,
+        &staging_db,
+        &staging,
+        0,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read_to_string(&forge_marker).unwrap(), "forged\n");
+
+    let prebuilt_dir = staging.join("var/lib/wright/parts");
+
+    // 2. Offline launch into a brand-new root must deploy strictly from prebuilt
+    //    archives without forging a second time.
+    let offline_root = temp.path().join("offline-target");
+    let offline_db = offline_root.join("var/lib/wright/wright.db");
+    launch::execute_launch(
+        LaunchRequest {
+            source: LaunchSource::Targets {
+                plans_dirs: vec![repo.clone()],
+                isolated_plans: true,
+                targets: vec!["@core".to_string()],
+            },
+            dry_run: false,
+            force: false,
+            fresh: false,
+            no_cache: false,
+            allow_directory: true,
+            allow_nonempty: true,
+            min_free_mib: 0,
+            exact: true,
+            prune: false,
+            prebuilt_dirs: vec![prebuilt_dir.clone()],
+            no_build: true,
+            sysroot: None,
+        },
+        &config,
+        &offline_db,
+        &offline_root,
+        0,
+        true,
+    )
+    .await
+    .unwrap();
+
+    assert!(offline_root.join("usr/share/core-pkg").is_file());
+    assert_eq!(
+        fs::read_to_string(&forge_marker).unwrap(),
+        "forged\n",
+        "offline launch must not invoke forge"
+    );
+    let workshop_entries = fs::read_dir(offline_root.join("var/tmp/wright/workshop"))
+        .unwrap()
+        .count();
+    assert_eq!(
+        workshop_entries, 0,
+        "offline launch must not create forge workspaces"
+    );
+
+    // 3. Offline launch with an empty prebuilt directory fails fast.
+    let empty_prebuilt = temp.path().join("empty-prebuilt");
+    fs::create_dir_all(&empty_prebuilt).unwrap();
+    let missing_root = temp.path().join("missing-target");
+    let missing_db = missing_root.join("var/lib/wright/wright.db");
+    let err = launch::execute_launch(
+        LaunchRequest {
+            source: LaunchSource::Targets {
+                plans_dirs: vec![repo.clone()],
+                isolated_plans: true,
+                targets: vec!["@core".to_string()],
+            },
+            dry_run: false,
+            force: false,
+            fresh: false,
+            no_cache: false,
+            allow_directory: true,
+            allow_nonempty: true,
+            min_free_mib: 0,
+            exact: true,
+            prune: false,
+            prebuilt_dirs: vec![empty_prebuilt],
+            no_build: true,
+            sysroot: None,
+        },
+        &config,
+        &missing_db,
+        &missing_root,
+        0,
+        true,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("--no-build"), "{err}");
+    assert!(err.contains("core-pkg"), "{err}");
+
+    // 4. Editing plan.toml invalidates the prebuilt archive via plan_checksum.
+    let edited = fs::read_to_string(plan_dir.join("plan.toml"))
+        .unwrap()
+        .replace("prebuilt core package", "modified core package");
+    fs::write(plan_dir.join("plan.toml"), edited).unwrap();
+    let stale_root = temp.path().join("stale-target");
+    let stale_db = stale_root.join("var/lib/wright/wright.db");
+    let err = launch::execute_launch(
+        LaunchRequest {
+            source: LaunchSource::Targets {
+                plans_dirs: vec![repo],
+                isolated_plans: true,
+                targets: vec!["@core".to_string()],
+            },
+            dry_run: false,
+            force: false,
+            fresh: false,
+            no_cache: false,
+            allow_directory: true,
+            allow_nonempty: true,
+            min_free_mib: 0,
+            exact: true,
+            prune: false,
+            prebuilt_dirs: vec![prebuilt_dir],
+            no_build: true,
+            sysroot: None,
+        },
+        &config,
+        &stale_db,
+        &stale_root,
+        0,
+        true,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("core-pkg"), "{err}");
+}
+
+#[tokio::test]
+async fn isolated_plans_blocks_host_fallback_and_declarative_repos_preserve_repos_d_and_build_env()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = test_config(temp.path());
+    write_plan(&config.general.plans_dir, "host-only");
+
+    let isolated_repo = temp.path().join("isolated-repo");
+    write_plan(&isolated_repo, "live-only");
+
+    // 1. `--isolated-plans` refuses to see plans from host `plans_dir`.
+    let root_a = temp.path().join("isolated-root");
+    let db_a = root_a.join("var/lib/wright/wright.db");
+    let err = launch::execute_launch(
+        LaunchRequest {
+            source: LaunchSource::Targets {
+                plans_dirs: vec![isolated_repo.clone()],
+                isolated_plans: true,
+                targets: vec!["host-only".to_string()],
+            },
+            dry_run: false,
+            force: false,
+            fresh: false,
+            no_cache: false,
+            allow_directory: true,
+            allow_nonempty: true,
+            min_free_mib: 0,
+            exact: false,
+            prune: false,
+            prebuilt_dirs: Vec::new(),
+            no_build: false,
+            sysroot: None,
+        },
+        &config,
+        &db_a,
+        &root_a,
+        0,
+        true,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("host-only"), "{err}");
+
+    // 2. Declarative `[[repos]]` + `[build.env]` are preserved into target
+    //    `/etc/wright/repos.d/*.toml`, `/var/lib/wright/repos/<name>/`, and
+    //    `/etc/wright/config.toml`.
+    let core_repo = temp.path().join("core-repo");
+    fs::create_dir_all(core_repo.join("plans/en/env-check")).unwrap();
+    fs::write(
+        core_repo.join("repo.toml"),
+        "name = \"theseus-core\"\nlayout = \"sharded-v1\"\n",
+    )
+    .unwrap();
+    fs::write(
+        core_repo.join("plans/en/env-check/plan.toml"),
+        r#"
+name = "env-check"
+version = "1.0.0"
+release = 1
+description = "records declarative build env"
+license = "MIT"
+arch = "x86_64"
+
+[pipeline.staging]
+executor = "sh"
+isolation = "none"
+script = "printf '%s|%s\n' \"$CC\" \"$LDFLAGS\" > \"$WORKDIR/env.txt\" && install -Dm644 \"$WORKDIR/env.txt\" \"${STAGING_DIR}/usr/share/env-check\""
+"#,
+    )
+    .unwrap();
+
+    config.repos = vec![wright::config::RepoConfig {
+        name: "theseus-core".to_string(),
+        path: core_repo,
+        sync: Some(wright::config::RepoSyncConfig {
+            kind: wright::config::RepoSyncKind::Git,
+            url: "https://example.invalid/theseus-core.git".to_string(),
+            git_ref: "main".to_string(),
+            depth: 1,
+        }),
+    }];
+    config
+        .build
+        .env
+        .insert("CC".to_string(), "clang".to_string());
+    config
+        .build
+        .env
+        .insert("LDFLAGS".to_string(), "-fuse-ld=lld -flto=thin".to_string());
+
+    let root_b = temp.path().join("declarative-root");
+    let db_b = root_b.join("var/lib/wright/wright.db");
+    launch::execute_launch(
+        LaunchRequest {
+            source: LaunchSource::Targets {
+                plans_dirs: Vec::new(),
+                isolated_plans: false,
+                targets: vec!["env-check".to_string()],
+            },
+            dry_run: false,
+            force: false,
+            fresh: false,
+            no_cache: false,
+            allow_directory: true,
+            allow_nonempty: true,
+            min_free_mib: 0,
+            exact: false,
+            prune: false,
+            prebuilt_dirs: Vec::new(),
+            no_build: false,
+            sysroot: None,
+        },
+        &config,
+        &db_b,
+        &root_b,
+        0,
+        true,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(root_b.join("usr/share/env-check")).unwrap(),
+        "clang|-fuse-ld=lld -flto=thin\n"
+    );
+    assert!(
+        root_b
+            .join("var/lib/wright/repos/theseus-core/plans/en/env-check/plan.toml")
+            .is_file()
+    );
+    let repo_dropin =
+        fs::read_to_string(root_b.join("etc/wright/repos.d/10-theseus-core.toml")).unwrap();
+    assert!(repo_dropin.contains("name = \"theseus-core\""));
+    assert!(repo_dropin.contains("path = \"/var/lib/wright/repos/theseus-core\""));
+    assert!(repo_dropin.contains("https://example.invalid/theseus-core.git"));
+
+    let target_cfg = fs::read_to_string(root_b.join("etc/wright/config.toml")).unwrap();
+    assert!(target_cfg.contains("[build.env]"));
+    assert!(target_cfg.contains("CC = \"clang\""));
 }

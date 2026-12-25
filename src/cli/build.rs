@@ -1,4 +1,5 @@
 use clap::Args;
+use std::path::PathBuf;
 
 #[cfg(with_handlers)]
 use crate::cli::common::Context;
@@ -93,6 +94,10 @@ pub struct BuildArgs {
     /// Compute and update SHA256 checksums in plan.toml
     #[arg(long, conflicts_with = "fetch")]
     pub checksum: bool,
+
+    /// Isolated build sysroot used as the OverlayFS lower layer instead of host `/`
+    #[arg(long, value_name = "DIR")]
+    pub sysroot: Option<PathBuf>,
 }
 
 #[cfg(with_handlers)]
@@ -111,6 +116,7 @@ pub async fn run(args: BuildArgs, ctx: &Context<'_>) -> Result<()> {
         seal: args.seal,
         checksum: args.checksum,
         dry_run: args.dry_run,
+        sysroot: args.sysroot,
     };
     crate::operations::build::execute_build(
         request,

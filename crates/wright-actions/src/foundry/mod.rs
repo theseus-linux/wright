@@ -142,6 +142,16 @@ impl Foundry {
         Charge::new(&self.config, self.network_pool.clone()).resolve_sources(manifest, plan_dir)
     }
 
+    /// Base root directory passed to the isolation sandbox (`build.sysroot`
+    /// when configured, otherwise the host `/`).
+    pub fn build_base_root(&self) -> &Path {
+        self.config
+            .build
+            .sysroot
+            .as_deref()
+            .unwrap_or_else(|| Path::new("/"))
+    }
+
     /// The plan's build key: a content address of everything that determines
     /// the artefact.
     ///
@@ -163,6 +173,19 @@ impl Foundry {
         hasher.update(manifest.metadata.release.to_string().as_bytes());
         hasher.update(b"\n-- sources --\n");
         hasher.update(sources.as_str().as_bytes());
+        if let Some(sysroot) = &self.config.build.sysroot {
+            hasher.update(b"\n-- sysroot --\n");
+            hasher.update(sysroot.to_string_lossy().as_bytes());
+        }
+        if !self.config.build.env.is_empty() {
+            hasher.update(b"\n-- build-env --\n");
+            for (k, v) in &self.config.build.env {
+                hasher.update(k.as_bytes());
+                hasher.update(b"=");
+                hasher.update(v.as_bytes());
+                hasher.update(b"\0");
+            }
+        }
         let mut stage_names: Vec<_> = manifest.pipeline.keys().collect();
         stage_names.sort();
         for name in stage_names {
@@ -431,6 +454,9 @@ impl Foundry {
             main_part_dir: &staging_dir.to_string_lossy(),
         });
 
+        for (k, v) in &self.config.build.env {
+            vars.insert(k.clone(), v.clone());
+        }
         for (k, v) in &manifest.options.env {
             vars.insert(k.clone(), v.clone());
         }

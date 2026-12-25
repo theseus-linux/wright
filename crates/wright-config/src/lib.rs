@@ -3,6 +3,7 @@ use figment::{
     providers::{Env, Format, Toml},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub mod error;
@@ -139,6 +140,16 @@ pub struct ForgeConfig {
     /// ABI probe proves backward compatibility. Defaults to true.
     #[serde(default = "default_true")]
     pub inhibit_abi_rebuild: bool,
+    /// Optional isolated build sysroot used as the OverlayFS lower layer instead
+    /// of the host `/`. Enables clean cross-libc / bootstrap builds (e.g.
+    /// LLVM + musl + mimalloc) without host `/etc/ld.so.cache` or `/usr` bleed.
+    #[serde(default)]
+    pub sysroot: Option<PathBuf>,
+    /// Declarative build environment injected into every pipeline stage (e.g.
+    /// `CC = "clang"`, `LD = "ld.lld"`, `CFLAGS = "-O2 -flto=thin"`).
+    /// Precedence: stage `[pipeline.<stage>.env]` > plan `[options.env]` > `[build.env]`.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -345,8 +356,26 @@ fn default_isolation() -> String {
 }
 fn default_stable_toolchain() -> Vec<String> {
     [
-        "gcc", "glibc", "binutils", "make", "bison", "flex", "perl", "python", "texinfo", "m4",
-        "sed", "gawk",
+        "gcc",
+        "glibc",
+        "binutils",
+        "llvm",
+        "clang",
+        "lld",
+        "musl",
+        "mimalloc",
+        "compiler-rt",
+        "libcxx",
+        "libunwind",
+        "make",
+        "bison",
+        "flex",
+        "perl",
+        "python",
+        "texinfo",
+        "m4",
+        "sed",
+        "gawk",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -395,6 +424,8 @@ impl Default for ForgeConfig {
             max_cpus: None,
             stable_toolchain: default_stable_toolchain(),
             inhibit_abi_rebuild: true,
+            sysroot: None,
+            env: BTreeMap::new(),
         }
     }
 }
@@ -463,6 +494,14 @@ impl GlobalConfig {
                     config.build.default_isolation
                 ))
             })?;
+        if let Some(sysroot) = &config.build.sysroot
+            && (sysroot.as_os_str().is_empty() || !sysroot.is_absolute())
+        {
+            return Err(ConfigError::Message(format!(
+                "build.sysroot must be an absolute path: {}",
+                sysroot.display()
+            )));
+        }
         config.validate_repos()?;
         config.validate_storage_layout(&config.general.db_path)?;
         Ok(config)
@@ -620,6 +659,13 @@ impl GlobalConfig {
             protected.push((
                 format!("repos['{}'].path", repo.name),
                 repo.path.clone(),
+                Overlap::ContainedOnly,
+            ));
+        }
+        if let Some(sysroot) = &self.build.sysroot {
+            protected.push((
+                "build.sysroot".to_string(),
+                sysroot.clone(),
                 Overlap::ContainedOnly,
             ));
         }
@@ -1355,5 +1401,52 @@ path = "/tmp/r1"
             assert!(GlobalConfig::load_from_dir(&sys).is_err());
             Ok(())
         });
+    }
+
+    #[test]
+    fn parses_build_sysroot_and_env_and_rejects_relative_sysroot() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file(
+                "wright.toml",
+                "[build]\nsysroot = \"/srv/theseus-sysroot\"\n[build.env]\nCC = \"clang\"\nLDFLAGS = \"-fuse-ld=lld -flto=thin\"\n",
+            )?;
+            let cfg = load_jailed().unwrap();
+            assert_eq!(
+                cfg.build.sysroot,
+                Some(PathBuf::from("/srv/theseus-sysroot"))
+            );
+            assert_eq!(cfg.build.env.get("CC").map(String::as_str), Some("clang"));
+            assert_eq!(
+                cfg.build.env.get("LDFLAGS").map(String::as_str),
+                Some("-fuse-ld=lld -flto=thin")
+            );
+            Ok(())
+        });
+
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("wright.toml", "[build]\nsysroot = \"relative/sysroot\"\n")?;
+            let err = load_jailed().unwrap_err().to_string();
+            assert!(
+                err.contains("build.sysroot must be an absolute path"),
+                "{err}"
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn rejects_cache_containing_build_sysroot() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = GlobalConfig::default();
+        config.general.source_dir = root.path().join("cache");
+        config.general.store_dir = root.path().join("store");
+        config.general.parts_dir = root.path().join("parts");
+        config.build.sysroot = Some(root.path().join("cache/sysroot"));
+
+        let err = config
+            .validate_storage_layout(&root.path().join("wright.db"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("build.sysroot"), "{err}");
     }
 }

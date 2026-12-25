@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::config::GlobalConfig;
 use crate::resolve::{BuildPlanOptions, DepDomain, MatchPolicy};
@@ -49,4 +49,10 @@ pub struct InstallRequest<'a> {
     /// Reject targets that are already installed and outdated (enforcing the
     /// `wright install` vs `wright upgrade` boundary, ADR-0065).
     pub reject_outdated_targets: bool,
+    /// External read-only directories containing prebuilt `.wright.tar.zst`
+    /// archives that can satisfy plans without forging from source.
+    pub prebuilt_dirs: Vec<PathBuf>,
+    /// Refuse to fetch or compile from source; every missing plan in the build
+    /// set must be satisfied from `prebuilt_dirs` or existing caches.
+    pub no_build: bool,
 }

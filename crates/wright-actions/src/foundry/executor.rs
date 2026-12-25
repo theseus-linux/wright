@@ -120,6 +120,19 @@ impl ExecutorRegistry {
         registry
             .executors
             .insert("shell".to_string(), ExecutorConfig::default());
+        registry.executors.insert(
+            "sh".to_string(),
+            ExecutorConfig {
+                name: "sh".to_string(),
+                description: "POSIX sh executor (no bash dependency)".to_string(),
+                command: "/bin/sh".to_string(),
+                args: vec!["-eu".to_string()],
+                delivery: "tempfile".to_string(),
+                tempfile_extension: ".sh".to_string(),
+                required_paths: vec![],
+                default_isolation: String::new(),
+            },
+        );
         registry
     }
 
@@ -272,33 +285,38 @@ pub async fn execute_script(
         }
     }
 
-    for key in [
-        "CC",
-        "CXX",
-        "AR",
-        "AS",
-        "LD",
-        "NM",
-        "RANLIB",
-        "STRIP",
-        "OBJCOPY",
-        "OBJDUMP",
-        "CFLAGS",
-        "CXXFLAGS",
-        "CPPFLAGS",
-        "LDFLAGS",
-        "C_INCLUDE_PATH",
-        "CPLUS_INCLUDE_PATH",
-        "LIBRARY_PATH",
-        "PKG_CONFIG_PATH",
-        "PKG_CONFIG_SYSROOT_DIR",
-        "MAKEFLAGS",
-        "JOBS",
-    ] {
-        if let Ok(value) = std::env::var(key)
-            && !config.env.iter().any(|(k, _)| k == key)
-        {
-            config.env.push((key.to_string(), value));
+    // Only inherit ambient host toolchain variables when building directly
+    // against the host root `/`. Explicit sysroot builds (`base_root != "/"`)
+    // must remain hermetic and rely on declarative `[build.env]` / plan env.
+    if options.base_root == Path::new("/") {
+        for key in [
+            "CC",
+            "CXX",
+            "AR",
+            "AS",
+            "LD",
+            "NM",
+            "RANLIB",
+            "STRIP",
+            "OBJCOPY",
+            "OBJDUMP",
+            "CFLAGS",
+            "CXXFLAGS",
+            "CPPFLAGS",
+            "LDFLAGS",
+            "C_INCLUDE_PATH",
+            "CPLUS_INCLUDE_PATH",
+            "LIBRARY_PATH",
+            "PKG_CONFIG_PATH",
+            "PKG_CONFIG_SYSROOT_DIR",
+            "MAKEFLAGS",
+            "JOBS",
+        ] {
+            if let Ok(value) = std::env::var(key)
+                && !config.env.iter().any(|(k, _)| k == key)
+            {
+                config.env.push((key.to_string(), value));
+            }
         }
     }
 

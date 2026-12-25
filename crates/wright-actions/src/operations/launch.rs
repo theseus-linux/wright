@@ -55,16 +55,27 @@ pub struct LaunchRequest {
     /// Remove deployed plans outside the resolved folio closure. Implies
     /// exactness after the removals.
     pub prune: bool,
+    /// Read-only external directories containing prebuilt `.wright.tar.zst`
+    /// archives used to deploy plans without forging from source.
+    pub prebuilt_dirs: Vec<PathBuf>,
+    /// Refuse to fetch or compile from source; every missing plan in the
+    /// launch closure must be satisfied from `prebuilt_dirs` or caches.
+    pub no_build: bool,
+    /// Optional isolated build sysroot overriding `build.sysroot`.
+    pub sysroot: Option<PathBuf>,
 }
 
 /// Where the launch's plan list comes from.
 pub enum LaunchSource {
     /// Direct path to a single `folio.toml`.
     Folio(PathBuf),
-    /// Mix of plan names and `@folio` references, with an optional plan
-    /// repository root searched first (its `folios/` included).
+    /// Mix of plan names and `@folio` references, with optional plan
+    /// repository roots searched before (or instead of) the configured ones.
     Targets {
-        plans_dir: Option<PathBuf>,
+        plans_dirs: Vec<PathBuf>,
+        /// When true, search ONLY `plans_dirs` without falling back to host
+        /// `[[repos]]` or `general.plans_dir`.
+        isolated_plans: bool,
         targets: Vec<String>,
     },
 }
@@ -85,6 +96,10 @@ struct LaunchPlan {
     launched_folio: Option<(String, PathBuf)>,
     /// Plan source directories to mirror into the target root.
     plans_dirs: Vec<PathBuf>,
+    /// When the launch uses declarative `[[repos]]` from config without
+    /// `--plans` overrides, preserve repository boundaries in target
+    /// `/etc/wright/repos.d/` and `/var/lib/wright/repos/<name>/`.
+    preserved_repos: Option<Vec<wright_config::RepoConfig>>,
 }
 
 // ── Entry point ────────────────────────────────────────────────────────
@@ -111,18 +126,38 @@ pub async fn execute_launch(
             "[boot] declares no kernel, initramfs, bootloader, or required_paths",
         ));
     }
+    for dir in &request.prebuilt_dirs {
+        if !dir.is_dir() {
+            return Err(forge_err(format!(
+                "--prebuilt path is not an existing directory: {}",
+                dir.display()
+            )));
+        }
+    }
     let mut launch_config = config.rooted_for_launch(root_dir);
+    if let Some(ref sysroot) = request.sysroot {
+        if !sysroot.is_absolute() || !sysroot.is_dir() {
+            return Err(forge_err(format!(
+                "--sysroot must be an existing absolute directory: {}",
+                sysroot.display()
+            )));
+        }
+        launch_config.build.sysroot = Some(sysroot.clone());
+    }
     // `--db` overrides the derived registry path. Deployment and resolution
     // must agree on this path even when the caller supplied an explicit one.
     launch_config.general.db_path = db_path.to_path_buf();
     // Build from exactly the roots the launch resolved: `--plans` first,
-    // then the configured ones. Resolution, folios, and the target mirror
-    // must all see the same repositories.
+    // then the configured ones (or strictly `--plans` when `--isolated-plans`).
+    // Resolution, folios, and the target mirror must all see the same repositories.
     if let Some((primary, extra)) = plan.plans_dirs.split_first() {
         launch_config.repos.clear();
         launch_config.general.plans_dir = primary.clone();
         launch_config.general.extra_plans_dirs = extra.to_vec();
     }
+    launch_config
+        .validate_storage_layout(db_path)
+        .map_err(|e| forge_err(e.to_string()))?;
 
     if request.dry_run {
         print_dry_run(
@@ -130,6 +165,9 @@ pub async fn execute_launch(
             root_dir,
             request.exact || request.prune,
             request.prune,
+            &request.prebuilt_dirs,
+            request.no_build,
+            launch_config.build.sysroot.as_deref(),
         );
         if request.no_cache {
             let purge = crate::operations::cache_purge::plan(
@@ -185,7 +223,7 @@ pub async fn execute_launch(
     }
 
     sync_sources(&plan, &launch_config, root_dir)?;
-    write_target_config(root_dir, &launch_config)?;
+    write_target_config(root_dir, &launch_config, plan.preserved_repos.as_deref())?;
     register_provides(db_path, &plan.provides).await?;
 
     let part_store = crate::resolve::setup_part_store(&launch_config)?;
@@ -213,6 +251,8 @@ pub async fn execute_launch(
         resolved_build_set: None,
         inhibit_rebuild: false,
         reject_outdated_targets: false,
+        prebuilt_dirs: request.prebuilt_dirs.clone(),
+        no_build: request.no_build,
     })
     .await?;
 
@@ -254,7 +294,8 @@ fn resolve_launch_plan(source: &LaunchSource, config: &GlobalConfig) -> Result<L
                     manifest.folio.name
                 )));
             }
-            let plans_dirs = host_plans_dirs(config, None);
+            let plans_dirs = host_plans_dirs(config, &[], false);
+            let preserved_repos = (!config.repos.is_empty()).then(|| config.repos.clone());
             Ok(LaunchPlan {
                 label: format!("folio {} {}", manifest.folio.name, manifest.folio.version),
                 launched_folio: Some((manifest.folio.name.clone(), path.clone())),
@@ -265,15 +306,27 @@ fn resolve_launch_plan(source: &LaunchSource, config: &GlobalConfig) -> Result<L
                 hooks: manifest.hooks,
                 boot: manifest.boot,
                 plans_dirs,
+                preserved_repos,
             })
         }
-        LaunchSource::Targets { plans_dir, targets } => {
+        LaunchSource::Targets {
+            plans_dirs: cli_plans,
+            isolated_plans,
+            targets,
+        } => {
+            if *isolated_plans && cli_plans.is_empty() {
+                return Err(forge_err(
+                    "--isolated-plans requires at least one --plans <DIR> repository",
+                ));
+            }
             if targets.is_empty() {
                 return Err(forge_err(
                     "wright launch needs --folio or one or more targets; nothing to do",
                 ));
             }
-            let plans_dirs = host_plans_dirs(config, plans_dir.as_deref());
+            let plans_dirs = host_plans_dirs(config, cli_plans, *isolated_plans);
+            let preserved_repos =
+                (cli_plans.is_empty() && !config.repos.is_empty()).then(|| config.repos.clone());
             let folio_dirs = wright_plan::repo::folio_dirs(&plans_dirs);
             let expansion: Expansion = folio::expand(targets, &folio_dirs)?;
             if expansion.plans.is_empty() {
@@ -289,18 +342,19 @@ fn resolve_launch_plan(source: &LaunchSource, config: &GlobalConfig) -> Result<L
                 boot: expansion.boot,
                 launched_folio: None,
                 plans_dirs,
+                preserved_repos,
             })
         }
     }
 }
 
 /// Plan source directories on the host, in priority order, deduplicated.
-fn host_plans_dirs(config: &GlobalConfig, override_: Option<&Path>) -> Vec<PathBuf> {
+fn host_plans_dirs(config: &GlobalConfig, overrides: &[PathBuf], isolated: bool) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(o) = override_ {
-        dirs.push(o.to_path_buf());
+    dirs.extend(overrides.iter().cloned());
+    if !isolated {
+        dirs.extend(config.plan_dirs());
     }
-    dirs.extend(config.plan_dirs());
     dedup(dirs)
 }
 
@@ -311,7 +365,15 @@ fn dedup(v: Vec<PathBuf>) -> Vec<PathBuf> {
 
 // ── Dry run ────────────────────────────────────────────────────────────
 
-fn print_dry_run(plan: &LaunchPlan, root_dir: &Path, exact: bool, prune: bool) {
+fn print_dry_run(
+    plan: &LaunchPlan,
+    root_dir: &Path,
+    exact: bool,
+    prune: bool,
+    prebuilt_dirs: &[PathBuf],
+    no_build: bool,
+    sysroot: Option<&Path>,
+) {
     crate::cli_action!(
         "dry-run",
         "{} -> {} ({} plans)",
@@ -321,6 +383,23 @@ fn print_dry_run(plan: &LaunchPlan, root_dir: &Path, exact: bool, prune: bool) {
     );
     for t in &plan.targets {
         crate::cli_output!("  {t}");
+    }
+    if !prebuilt_dirs.is_empty() {
+        let joined = prebuilt_dirs
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        crate::cli_action!("dry-run", "consume prebuilt parts from {joined}");
+    }
+    if no_build {
+        crate::cli_action!(
+            "dry-run",
+            "offline mode (--no-build): refuse to forge missing parts from source"
+        );
+    }
+    if let Some(sr) = sysroot {
+        crate::cli_action!("dry-run", "build in isolated sysroot {}", sr.display());
     }
     if !plan.provides.is_empty() {
         crate::cli_action!("dry-run", "assume {} external(s)", plan.provides.len());
@@ -526,18 +605,45 @@ fn ensure_target_skeleton(root_dir: &Path) -> io::Result<()> {
 
 /// Plan repository of a launched system, relative to its root.
 const TARGET_REPO: &str = "var/lib/wright/repo";
+/// Multi-repository root inside a launched system when declarative `[[repos]]`
+/// entries are preserved.
+const TARGET_REPOS_DIR: &str = "var/lib/wright/repos";
 
 /// Mirror the host plan repositories into the target so the deployed system
 /// can self-maintain without referring back to the host.
 fn sync_sources(plan: &LaunchPlan, config: &GlobalConfig, root_dir: &Path) -> Result<()> {
-    // `plans_dirs` is every host root in precedence order (`--plans`, then
-    // `plans_dir`, then `extra_plans_dirs`): the first root wins.
-    let index = wright_plan::PlanIndex::discover(&plan.plans_dirs)?;
     let launched = plan
         .launched_folio
         .as_ref()
         .map(|(name, path)| (name.as_str(), path.as_path()));
-    sync_plan_repo(&index, launched, &root_dir.join(TARGET_REPO))?;
+    if let Some(repos) = &plan.preserved_repos {
+        let target_repos = root_dir.join(TARGET_REPOS_DIR);
+        std::fs::create_dir_all(&target_repos).map_err(forge_io)?;
+        let mut keep_repos: HashSet<OsString> = HashSet::new();
+        for (idx, repo) in repos.iter().enumerate() {
+            let index = wright_plan::PlanIndex::discover(std::slice::from_ref(&repo.path))?;
+            let repo_dest = target_repos.join(&repo.name);
+            let folio_override = if idx == 0 { launched } else { None };
+            sync_plan_repo(&index, folio_override, &repo_dest)?;
+            keep_repos.insert(OsString::from(&repo.name));
+        }
+        for entry in std::fs::read_dir(&target_repos).map_err(forge_io)? {
+            let entry = entry.map_err(forge_io)?;
+            if !keep_repos.contains(&entry.file_name()) {
+                let path = entry.path();
+                if path.is_dir() {
+                    std::fs::remove_dir_all(&path).map_err(forge_io)?;
+                } else {
+                    std::fs::remove_file(&path).map_err(forge_io)?;
+                }
+            }
+        }
+    } else {
+        // `plans_dirs` is every host root in precedence order (`--plans`, then
+        // `plans_dir`, then `extra_plans_dirs`): the first root wins.
+        let index = wright_plan::PlanIndex::discover(&plan.plans_dirs)?;
+        sync_plan_repo(&index, launched, &root_dir.join(TARGET_REPO))?;
+    }
     sync_executors(
         &config.general.executors_dir,
         &root_dir.join("etc/wright/executors"),
@@ -968,12 +1074,18 @@ fn verify_boot_contract(root_dir: &Path, boot: Option<&BootManifest>) -> Result<
     )))
 }
 
-/// Write the deployed system's `/etc/wright/config.toml`. Every path is
+/// Write the deployed system's `/etc/wright/config.toml` and (when declarative
+/// `[[repos]]` were preserved) `/etc/wright/repos.d/*.toml`. Every path is
 /// target-local so a fresh boot into the target has a working config.
-fn write_target_config(root_dir: &Path, config: &GlobalConfig) -> Result<()> {
+fn write_target_config(
+    root_dir: &Path,
+    config: &GlobalConfig,
+    preserved_repos: Option<&[wright_config::RepoConfig]>,
+) -> Result<()> {
     let config_dir = root_dir.join("etc/wright");
+    let repos_d = config_dir.join("repos.d");
     std::fs::create_dir_all(config_dir.join("conf.d")).map_err(forge_io)?;
-    std::fs::create_dir_all(config_dir.join("repos.d")).map_err(forge_io)?;
+    std::fs::create_dir_all(&repos_d).map_err(forge_io)?;
     let path = config_dir.join("config.toml");
 
     let target_db = match config.general.db_path.strip_prefix(root_dir) {
@@ -987,7 +1099,7 @@ fn write_target_config(root_dir: &Path, config: &GlobalConfig) -> Result<()> {
         }
     };
 
-    let content = format!(
+    let mut content = format!(
         r#"# Generated by `wright launch`.
 [general]
 arch          = "{arch}"
@@ -1008,7 +1120,37 @@ default_isolation = "{isolation}"
         isolation = config.build.default_isolation,
         target_db = target_db,
     );
+    if !config.build.env.is_empty() {
+        content.push_str("\n[build.env]\n");
+        for (k, v) in &config.build.env {
+            let rendered_v = toml::Value::String(v.clone()).to_string();
+            content.push_str(&format!("{k} = {rendered_v}\n"));
+        }
+    }
     std::fs::write(&path, content).map_err(forge_io)?;
+
+    if let Some(repos) = preserved_repos {
+        let mut wanted = HashSet::new();
+        for (idx, repo) in repos.iter().enumerate() {
+            let filename = format!("{:02}-{}.toml", (idx + 1) * 10, repo.name);
+            let target_repo_cfg = wright_config::RepoConfig {
+                name: repo.name.clone(),
+                path: PathBuf::from(format!("/{TARGET_REPOS_DIR}/{}", repo.name)),
+                sync: repo.sync.clone(),
+            };
+            let body = toml::to_string_pretty(&target_repo_cfg)
+                .map_err(|e| forge_err(format!("serialize target repo {}: {e}", repo.name)))?;
+            std::fs::write(repos_d.join(&filename), body).map_err(forge_io)?;
+            wanted.insert(OsString::from(filename));
+        }
+        for entry in std::fs::read_dir(&repos_d).map_err(forge_io)? {
+            let entry = entry.map_err(forge_io)?;
+            let name = entry.file_name();
+            if name.to_string_lossy().ends_with(".toml") && !wanted.contains(&name) {
+                std::fs::remove_file(entry.path()).map_err(forge_io)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1206,7 +1348,12 @@ async fn run_finalize_hook(root_dir: &Path, hook: &Hook) -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let mut command = tokio::process::Command::new("/bin/sh");
+    let shell = if root.join("bin/sh").exists() {
+        "/bin/sh"
+    } else {
+        "/usr/bin/sh"
+    };
+    let mut command = tokio::process::Command::new(shell);
     command
         .arg("-c")
         .arg(&hook.script)
@@ -1327,7 +1474,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let request = LaunchRequest {
             source: LaunchSource::Targets {
-                plans_dir: None,
+                plans_dirs: Vec::new(),
+                isolated_plans: false,
                 targets: vec!["x".into()],
             },
             dry_run: false,
@@ -1339,6 +1487,9 @@ mod tests {
             min_free_mib: u64::MAX,
             exact: false,
             prune: false,
+            prebuilt_dirs: Vec::new(),
+            no_build: false,
+            sysroot: None,
         };
         let error = prepare_target_root(temp.path(), &request)
             .unwrap_err()
@@ -1354,7 +1505,8 @@ mod tests {
         std::os::unix::fs::symlink("/", &link).unwrap();
         let request = LaunchRequest {
             source: LaunchSource::Targets {
-                plans_dir: None,
+                plans_dirs: Vec::new(),
+                isolated_plans: false,
                 targets: vec!["x".into()],
             },
             dry_run: false,
@@ -1366,6 +1518,9 @@ mod tests {
             min_free_mib: 0,
             exact: false,
             prune: false,
+            prebuilt_dirs: Vec::new(),
+            no_build: false,
+            sysroot: None,
         };
         let error = prepare_target_root(&link, &request)
             .unwrap_err()
@@ -1379,7 +1534,8 @@ mod tests {
         std::fs::create_dir(temp.path().join("lost+found")).unwrap();
         let request = LaunchRequest {
             source: LaunchSource::Targets {
-                plans_dir: None,
+                plans_dirs: Vec::new(),
+                isolated_plans: false,
                 targets: vec!["x".into()],
             },
             dry_run: false,
@@ -1391,6 +1547,9 @@ mod tests {
             min_free_mib: 0,
             exact: false,
             prune: false,
+            prebuilt_dirs: Vec::new(),
+            no_build: false,
+            sysroot: None,
         };
         prepare_target_root(temp.path(), &request).unwrap();
     }

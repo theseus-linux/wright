@@ -680,5 +680,53 @@ mod tests {
         };
         assert!(args.no_cache);
         assert!(args.dry_run);
+
+        let cli = Cli::try_parse_from([
+            "wright",
+            "launch",
+            "--root",
+            "/mnt/new",
+            "--plans",
+            "/repo-a",
+            "--plans",
+            "/repo-b",
+            "--isolated-plans",
+            "--prebuilt",
+            "/cd/target/parts",
+            "--no-build",
+            "--sysroot",
+            "/srv/sysroot",
+            "@core",
+        ])
+        .unwrap();
+        let Commands::System(SystemCommands::Launch(args)) = cli.command else {
+            panic!("expected launch");
+        };
+        assert_eq!(
+            args.plans,
+            vec![PathBuf::from("/repo-a"), PathBuf::from("/repo-b")]
+        );
+        assert!(args.isolated_plans);
+        assert_eq!(args.prebuilt, vec![PathBuf::from("/cd/target/parts")]);
+        assert!(args.no_build);
+        assert_eq!(args.sysroot, Some(PathBuf::from("/srv/sysroot")));
+
+        assert!(
+            Cli::try_parse_from([
+                "wright",
+                "launch",
+                "--root",
+                "/mnt/new",
+                "--isolated-plans",
+                "@core",
+            ])
+            .is_err()
+        );
+
+        let cli = Cli::try_parse_from(["wright", "build", "zlib", "--sysroot", "/srv/sr"]).unwrap();
+        let Commands::Local(LocalCommands::Build(args)) = cli.command else {
+            panic!("expected build");
+        };
+        assert_eq!(args.sysroot, Some(PathBuf::from("/srv/sr")));
     }
 }

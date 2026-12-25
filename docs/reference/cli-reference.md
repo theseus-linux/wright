@@ -174,8 +174,12 @@ wright launch --root /mnt/new --plans ./plans --no-cache glibc
 
 | Flag | Description |
 |------|-------------|
-| `--folio <FILE>` | Path to a single folio manifest (conflicts with `--plans` and positional targets) |
-| `--plans <DIR>` | Plan repository searched before configured repositories |
+| `--folio <FILE>` | Path to a single folio manifest (conflicts with `--plans`, `--isolated-plans`, and positional targets) |
+| `--plans <DIR>` | Plan repository searched before configured repositories (repeatable) |
+| `--isolated-plans` | Search only `--plans` repositories without appending host-configured repositories |
+| `--prebuilt <DIR>` | Read-only directory containing prebuilt `.wright.tar.zst` archives (repeatable) |
+| `--no-build` | Offline launch: deploy strictly from `--prebuilt` archives or existing caches without forging |
+| `--sysroot <DIR>` | Isolated build sysroot used as the OverlayFS lower layer instead of host `/` |
 | `-n`, `--dry-run` | Print deploy order, hooks, and boot contract without touching the target |
 | `-f`, `--force` | Reforge, redeploy, and replay completed hooks |
 | `-c`, `--fresh` | Wipe forge workspaces before building |
@@ -242,6 +246,7 @@ wright info openssl --rdeps | wright build
 | `--fetch` | Download sources only; do not build |
 | `--seal` | Seal built staging trees into `.wright.tar.zst` part archives in `parts_dir` |
 | `--checksum` | Compute and update SHA-256 checksums in `plan.toml` |
+| `--sysroot <DIR>` | Isolated build sysroot used as the OverlayFS lower layer instead of host `/` |
 
 ### `wright image`
 

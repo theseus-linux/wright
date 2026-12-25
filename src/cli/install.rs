@@ -215,6 +215,8 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
         resolved_build_set: None,
         inhibit_rebuild: false,
         reject_outdated_targets: true,
+        prebuilt_dirs: Vec::new(),
+        no_build: false,
     })
     .await
 }

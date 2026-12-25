@@ -290,23 +290,27 @@ fn run_local(config: &IsolationConfig, command: &str, args: &[String]) -> Result
                         die(e);
                     }
 
-                    // On merged-/usr systems the lowerdir collapses to a single
-                    // directory (e.g. /usr), which overlayfs flattens so that
-                    // /usr/lib appears as /lib and there is no /usr directory.
-                    // The host's ld.so.cache (bind-mounted below) contains
-                    // absolute paths like /usr/lib/..., which would fail to
-                    // resolve.  Bind-mount the host /usr to restore the
-                    // expected hierarchy.
-                    if newroot.join("usr").metadata().is_err()
-                        && let Err(e) = bind(Path::new("/usr"), Path::new("/usr"), true)
-                    {
-                        die(e);
-                    }
-                    if Path::new("/opt").exists()
-                        && newroot.join("opt").metadata().is_err()
-                        && let Err(e) = bind(Path::new("/opt"), Path::new("/opt"), true)
-                    {
-                        die(e);
+                    // On merged-/usr host roots the lowerdir collapses to a
+                    // single directory (e.g. /usr), which overlayfs flattens so
+                    // that /usr/lib appears as /lib and there is no /usr
+                    // directory. Bind-mount the host /usr to restore the
+                    // expected hierarchy. Never apply host /usr or /opt
+                    // fixups when building against an explicit non-host sysroot
+                    // (`base_root != "/"`), where host binaries and libraries
+                    // would contaminate the target ABI (e.g. glibc into musl).
+                    let is_host_root = config.base_root == Path::new("/");
+                    if is_host_root {
+                        if newroot.join("usr").metadata().is_err()
+                            && let Err(e) = bind(Path::new("/usr"), Path::new("/usr"), true)
+                        {
+                            die(e);
+                        }
+                        if Path::new("/opt").exists()
+                            && newroot.join("opt").metadata().is_err()
+                            && let Err(e) = bind(Path::new("/opt"), Path::new("/opt"), true)
+                        {
+                            die(e);
+                        }
                     }
                     // Extra binds.
                     for (host, dest, ro) in &config.extra_binds {
@@ -399,22 +403,52 @@ fn run_local(config: &IsolationConfig, command: &str, args: &[String]) -> Result
                     }
 
                     // --- Essential /etc files ---
-                    // Always bind-mount these to ensure they are available and correct,
-                    // especially when /etc/resolv.conf is a symlink to /run which we masked.
-                    for etc_file in [
-                        "/etc/ld.so.conf",
-                        "/etc/ld.so.cache",
-                        "/etc/resolv.conf",
-                        "/etc/hosts",
-                        "/etc/passwd",
-                        "/etc/group",
-                        "/etc/ssl",
-                    ] {
-                        let p = Path::new(etc_file);
-                        if p.exists()
-                            && let Err(e) = bind(p, Path::new(etc_file), true)
-                        {
-                            die(e);
+                    // On host-root builds, bind-mount host /etc files (including
+                    // ld.so.cache and resolv.conf, which may symlink into /run).
+                    // On explicit non-host sysroots, never leak host ld.so.conf
+                    // or ld.so.cache (which would poison a different libc/ABI);
+                    // keep the sysroot's own /etc entries and only provide host
+                    // fallback files when missing (and network files only under
+                    // relaxed isolation).
+                    if is_host_root {
+                        for etc_file in [
+                            "/etc/ld.so.conf",
+                            "/etc/ld.so.cache",
+                            "/etc/resolv.conf",
+                            "/etc/hosts",
+                            "/etc/passwd",
+                            "/etc/group",
+                            "/etc/ssl",
+                        ] {
+                            let p = Path::new(etc_file);
+                            if p.exists()
+                                && let Err(e) = bind(p, Path::new(etc_file), true)
+                            {
+                                die(e);
+                            }
+                        }
+                    } else {
+                        for etc_file in ["/etc/passwd", "/etc/group"] {
+                            let p = Path::new(etc_file);
+                            let dest = newroot.join(etc_file.trim_start_matches('/'));
+                            if dest.symlink_metadata().is_err()
+                                && p.exists()
+                                && let Err(e) = bind(p, Path::new(etc_file), true)
+                            {
+                                die(e);
+                            }
+                        }
+                        if config.level == IsolationLevel::Relaxed {
+                            for etc_file in ["/etc/resolv.conf", "/etc/hosts", "/etc/ssl"] {
+                                let p = Path::new(etc_file);
+                                let dest = newroot.join(etc_file.trim_start_matches('/'));
+                                if dest.symlink_metadata().is_err()
+                                    && p.exists()
+                                    && let Err(e) = bind(p, Path::new(etc_file), true)
+                                {
+                                    die(e);
+                                }
+                            }
                         }
                     }
 

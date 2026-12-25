@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::error::{Result, WrightError};
@@ -62,6 +62,8 @@ pub struct BuildRequest {
     /// Preview the cold-build purge and the targets, then return without
     /// purging, fetching, or building.
     pub dry_run: bool,
+    /// Optional isolated build sysroot overriding `build.sysroot`.
+    pub sysroot: Option<PathBuf>,
 }
 
 pub async fn execute_build(
@@ -71,6 +73,22 @@ pub async fn execute_build(
     verbose: u8,
     quiet: bool,
 ) -> Result<()> {
+    let owned_config;
+    let config = if let Some(ref sysroot) = request.sysroot {
+        if !sysroot.is_absolute() {
+            return Err(WrightError::ValidationError(format!(
+                "--sysroot must be an absolute path: {}",
+                sysroot.display()
+            )));
+        }
+        let mut cloned = config.clone();
+        cloned.build.sysroot = Some(sysroot.clone());
+        cloned.validate_storage_layout(db_path)?;
+        owned_config = cloned;
+        &owned_config
+    } else {
+        config
+    };
     // A cold build deletes the shared source cache, so it must serialize
     // against every other state-changing command, not just other builds.
     // Lock order is fixed as `wright` then `build`; install/upgrade take the
@@ -275,7 +293,7 @@ pub async fn execute_build(
                         .forge(
                             &manifest,
                             &charge,
-                            std::path::Path::new("/"),
+                            foundry.build_base_root(),
                             ForgeOptions {
                                 stages: request.stages,
                                 force_stage: request.force_stages,
@@ -401,9 +419,14 @@ pub async fn execute_build(
                     .to_path_buf();
 
                 // A checkpoint hit skips forging, but a requested seal still runs.
+                // When declarative `[build.env]` or a custom `sysroot` is configured,
+                // let `Forge::run()` verify the full stage input hash chain rather
+                // than short-circuiting before `Forge`.
                 let reuse = !force
                     && !options.no_cache
                     && !options.clean
+                    && config.build.env.is_empty()
+                    && config.build.sysroot.is_none()
                     && options.stages.is_empty()
                     && options.force_stage.is_empty()
                     && options.until_stage.is_none()
@@ -437,7 +460,7 @@ pub async fn execute_build(
                             .forge(
                                 &manifest,
                                 &charge,
-                                std::path::Path::new("/"),
+                                foundry.build_base_root(),
                                 ForgeOptions {
                                     stages: options.stages.clone(),
                                     force_stage: options.force_stage.clone(),

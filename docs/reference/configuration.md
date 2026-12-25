@@ -96,6 +96,16 @@ max_cpus = 16
 stable_toolchain = ["gcc", "glibc", "binutils", "make", "bison", "flex",
                     "perl", "python", "texinfo", "m4", "sed", "gawk"]
 inhibit_abi_rebuild = true
+# Optional isolated build sysroot used as OverlayFS lower layer instead of `/`
+# sysroot = "/srv/theseus-sysroot"
+
+# Optional declarative build environment (precedence: stage.env > plan options.env > build.env)
+# [build.env]
+# CC = "clang"
+# CXX = "clang++"
+# LD = "ld.lld"
+# CFLAGS = "-O2 -flto=thin"
+# LDFLAGS = "-fuse-ld=lld -flto=thin"
 
 [network]
 download_timeout = 300

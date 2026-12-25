@@ -51,6 +51,18 @@ ccache            = false
 # probe proves backward compatibility (override per run with --no-inhibit-rebuild).
 inhibit_abi_rebuild = true
 
+# Optional isolated build sysroot (OverlayFS lower layer instead of host `/`).
+# sysroot = "/srv/theseus-sysroot"
+
+# Optional declarative build environment injected into every pipeline stage.
+# [build.env]
+# CC      = "clang"
+# CXX     = "clang++"
+# LD      = "ld.lld"
+# AR      = "llvm-ar"
+# CFLAGS  = "-O2 -flto=thin"
+# LDFLAGS = "-fuse-ld=lld -flto=thin"
+
 [network]
 download_timeout         = 300
 retry_count              = 3

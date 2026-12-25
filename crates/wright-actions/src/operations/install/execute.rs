@@ -230,6 +230,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         resolved_build_set,
         inhibit_rebuild,
         reject_outdated_targets,
+        prebuilt_dirs,
+        no_build,
     } = request;
 
     if targets.is_empty() {
@@ -349,10 +351,51 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     } else {
         Some(PlanFingerprints::compute(&plan, &foundry)?)
     };
-    let display_cached: HashSet<String> = match (&precomputed_fps, force || no_cache) {
+    let use_prebuilt = no_build || (!prebuilt_dirs.is_empty() && !force && !no_cache);
+    let prebuilt_matches = if use_prebuilt {
+        resolve_prebuilt_matches(&plan, &prebuilt_dirs, part_store, no_build).await?
+    } else {
+        HashMap::new()
+    };
+    let mut display_cached: HashSet<String> = match (&precomputed_fps, force || no_cache) {
         (Some(fps), false) => compute_cas_hits(&plan, fps, &build_cache),
         _ => HashSet::new(),
     };
+    for base in prebuilt_matches.keys() {
+        display_cached.insert(base.clone());
+    }
+
+    if no_build {
+        let mut missing = Vec::new();
+        let mut checked = HashSet::new();
+        for batch in plan.batches() {
+            for task in batch {
+                let base = BuildExecutionPlan::task_base_name(task);
+                if !checked.insert(base.to_string()) {
+                    continue;
+                }
+                if prebuilt_matches.contains_key(base) || display_cached.contains(base) {
+                    continue;
+                }
+                let detail = plan
+                    .plan_path_for_task(task)
+                    .and_then(|p| PlanManifest::from_file(p).ok())
+                    .map(|m| {
+                        let ver = m.metadata.version.as_deref().unwrap_or("-");
+                        format!("{base} ({ver}-{})", m.metadata.release)
+                    })
+                    .unwrap_or_else(|| base.to_string());
+                missing.push(detail);
+            }
+        }
+        if !missing.is_empty() {
+            missing.sort();
+            return Err(WrightError::PartNotFound(format!(
+                "--no-build requires prebuilt archives for every missing plan; not found: {}",
+                missing.join(", ")
+            )));
+        }
+    }
 
     // ── Preview & Confirmation (ADR-0068) ───────────────────────────
     let resolution_rows = if dry_run || !quiet {
@@ -573,43 +616,48 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     // Spawn cross-wave parallel source pre-fetch tasks for non-cached plans in
     // future waves (wave_idx >= 1), bounded by Foundry's network_pool semaphore.
     let mut prefetch_by_wave: HashMap<usize, Vec<tokio::task::JoinHandle<()>>> = HashMap::new();
-    for (wave_idx, batch) in plan.batches().iter().enumerate().skip(1) {
-        let mut handles = Vec::new();
-        let mut seen_bases = HashSet::new();
-        for task in batch {
-            let base = BuildExecutionPlan::task_base_name(task).to_string();
-            if !seen_bases.insert(base.clone()) || all_cas_hit_tasks.contains(task) {
-                continue;
-            }
-            let Some(plan_path) = plan
-                .plan_path_for_task(task)
-                .or_else(|| plan.plan_path_for_task(&base))
-                .cloned()
-            else {
-                continue;
-            };
-            let foundry_clone = Arc::clone(&foundry);
-            let no_cache_flag = build_opts.no_cache;
-            let cancel_rx_clone = cancel_rx.clone();
-            handles.push(tokio::spawn(async move {
-                if *cancel_rx_clone.borrow() {
-                    return;
+    if !no_build {
+        for (wave_idx, batch) in plan.batches().iter().enumerate().skip(1) {
+            let mut handles = Vec::new();
+            let mut seen_bases = HashSet::new();
+            for task in batch {
+                let base = BuildExecutionPlan::task_base_name(task).to_string();
+                if !seen_bases.insert(base.clone())
+                    || all_cas_hit_tasks.contains(task)
+                    || prebuilt_matches.contains_key(&base)
+                {
+                    continue;
                 }
-                let Ok(manifest) = PlanManifest::from_file(&plan_path) else {
-                    return;
+                let Some(plan_path) = plan
+                    .plan_path_for_task(task)
+                    .or_else(|| plan.plan_path_for_task(&base))
+                    .cloned()
+                else {
+                    continue;
                 };
-                let Some(plan_dir) = plan_path.parent().map(Path::to_path_buf) else {
-                    return;
-                };
-                deck_start_node(&base, PipelineNode::Fetch);
-                let _ = foundry_clone
-                    .prefetch_sources(&manifest, &plan_dir, no_cache_flag)
-                    .await;
-                deck_finish_node(&base, PipelineNode::Fetch);
-            }));
-        }
-        if !handles.is_empty() {
-            prefetch_by_wave.insert(wave_idx, handles);
+                let foundry_clone = Arc::clone(&foundry);
+                let no_cache_flag = build_opts.no_cache;
+                let cancel_rx_clone = cancel_rx.clone();
+                handles.push(tokio::spawn(async move {
+                    if *cancel_rx_clone.borrow() {
+                        return;
+                    }
+                    let Ok(manifest) = PlanManifest::from_file(&plan_path) else {
+                        return;
+                    };
+                    let Some(plan_dir) = plan_path.parent().map(Path::to_path_buf) else {
+                        return;
+                    };
+                    deck_start_node(&base, PipelineNode::Fetch);
+                    let _ = foundry_clone
+                        .prefetch_sources(&manifest, &plan_dir, no_cache_flag)
+                        .await;
+                    deck_finish_node(&base, PipelineNode::Fetch);
+                }));
+            }
+            if !handles.is_empty() {
+                prefetch_by_wave.insert(wave_idx, handles);
+            }
         }
     }
 
@@ -642,6 +690,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     }
 
     let mut inhibited_tasks: HashSet<String> = HashSet::new();
+    let mut deployed_prebuilt: HashSet<String> = HashSet::new();
 
     for (batch_idx, batch) in plan.batches().iter().enumerate() {
         if *cancel_rx.borrow() {
@@ -721,8 +770,19 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             }
         }
 
+        let mut prebuilt_hit_bases: HashSet<String> = HashSet::new();
+        for task in &active_tasks {
+            let base = BuildExecutionPlan::task_base_name(task).to_string();
+            if !cas_hit_bases.contains(&base)
+                && prebuilt_matches.contains_key(&base)
+                && !deployed_prebuilt.contains(&base)
+            {
+                prebuilt_hit_bases.insert(base);
+            }
+        }
+
         // 1. Forge all tasks in this batch in parallel.
-        //    Skip tasks whose base has a CAS hit.
+        //    Skip tasks whose base has a CAS hit or prebuilt archive match.
         //
         //    Tasks within a batch have no inter-dependencies, so a failing
         //    task never interrupts its siblings: each failure is announced
@@ -732,8 +792,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         let mut task_ids: HashMap<tokio::task::Id, String> = HashMap::new();
         for task in &active_tasks {
             let base = BuildExecutionPlan::task_base_name(task).to_string();
-            if cas_hit_bases.contains(&base) {
-                // CAS hit — skip forge for this task.
+            if cas_hit_bases.contains(&base) || prebuilt_matches.contains_key(&base) {
+                // CAS or prebuilt archive hit — skip forge for this task.
                 continue;
             }
 
@@ -801,7 +861,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         .forge(
                             &manifest,
                             &charge,
-                            std::path::Path::new("/"),
+                            foundry.build_base_root(),
                             ForgeOptions {
                                 stages: build_opts.stages.clone(),
                                 force_stage: build_opts.force_stage.clone(),
@@ -951,6 +1011,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             if task.ends_with(":bootstrap")
                 || !bases_seen.insert(base.clone())
                 || cas_hit_bases.contains(&base)
+                || prebuilt_matches.contains_key(&base)
             {
                 continue;
             }
@@ -1132,7 +1193,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         //    parts_dir for the deploy step).
         let deploy_step = timing.step("deploy");
         bail_if_cancelled!();
-        if !bases_in_batch.is_empty() || !cas_hit_bases.is_empty() {
+        if !bases_in_batch.is_empty() || !cas_hit_bases.is_empty() || !prebuilt_hit_bases.is_empty()
+        {
             // Publish CAS parts for bases with CAS hits.
             for base in &cas_hit_bases {
                 deck_start_node(base, PipelineNode::Deploy);
@@ -1270,11 +1332,38 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 }
             }
 
+            // Collect parts from prebuilt-hit bases.
+            for base in &prebuilt_hit_bases {
+                if let Some(paths) = prebuilt_matches.get(base) {
+                    let plan_path = plan
+                        .plan_path_for_task(base)
+                        .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
+                        .ok_or_else(|| {
+                            WrightError::ForgeError(format!("no plan path for {}", base))
+                        })?;
+                    let manifest = PlanManifest::from_file(plan_path)
+                        .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
+                    let part_names = manifest_part_names(&manifest);
+                    for (pn, path) in part_names.iter().zip(paths.iter()) {
+                        if !archive_paths.contains(path) {
+                            archive_paths.push(path.clone());
+                            if explicit_plan_names.contains(base) {
+                                explicit.insert(pn.clone());
+                            }
+                        }
+                    }
+                    deployed_prebuilt.insert(base.clone());
+                }
+            }
+
             if !archive_paths.is_empty() {
                 for base in &bases_in_batch {
                     deck_start_node(base, PipelineNode::Deploy);
                 }
                 for base in &cas_hit_bases {
+                    deck_start_node(base, PipelineNode::Deploy);
+                }
+                for base in &prebuilt_hit_bases {
                     deck_start_node(base, PipelineNode::Deploy);
                 }
 
@@ -1325,6 +1414,100 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     deck_guard.finish(timing.elapsed(), 0);
 
     Ok(())
+}
+
+/// Resolve prebuilt `.wright.tar.zst` archives matching each plan in `plan`.
+///
+/// A plan is satisfied only when every declared output resolves by
+/// `(part_name, plan_name, version, release, epoch)` and, when both the plan
+/// manifest and `.PARTINFO` provenance carry a `plan_checksum`, the checksums
+/// agree. This prevents stale prebuilt archives from silently deploying after
+/// `plan.toml` changes.
+async fn resolve_prebuilt_matches(
+    plan: &BuildExecutionPlan,
+    prebuilt_dirs: &[PathBuf],
+    part_store: &LocalPartStore,
+    include_target_parts: bool,
+) -> Result<HashMap<String, Vec<PathBuf>>> {
+    let mut store = LocalPartStore::new();
+    for dir in prebuilt_dirs {
+        store.add_search_dir(dir.clone());
+    }
+    if include_target_parts {
+        for dir in &part_store.search_dirs {
+            if !store.search_dirs.contains(dir) {
+                store.add_search_dir(dir.clone());
+            }
+        }
+    }
+    if store.search_dirs.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut matches: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for batch in plan.batches() {
+        for task in batch {
+            let base = BuildExecutionPlan::task_base_name(task).to_string();
+            if !seen.insert(base.clone()) {
+                continue;
+            }
+            let Some(plan_path) = plan
+                .plan_path_for_task(&base)
+                .or_else(|| plan.plan_path_for_task(task))
+            else {
+                continue;
+            };
+            let manifest = PlanManifest::from_file(plan_path)
+                .map_err(|e| WrightError::context(format!("read plan {base}"), e))?;
+            let part_names = manifest_part_names(&manifest);
+            if part_names.is_empty() {
+                continue;
+            }
+            let mut resolved_paths = Vec::with_capacity(part_names.len());
+            let mut complete = true;
+            for pn in &part_names {
+                let candidates = store
+                    .resolve_all_from_plan(pn, &manifest.metadata.name)
+                    .await
+                    .map_err(|e| WrightError::context(format!("resolve prebuilt part {pn}"), e))?;
+                let expected_ver = manifest.metadata.version.as_deref().unwrap_or("");
+                let matched = candidates.into_iter().find(|cand| {
+                    if cand.version != expected_ver
+                        || cand.release != manifest.metadata.release
+                        || cand.epoch != manifest.metadata.epoch
+                    {
+                        return false;
+                    }
+                    if let Some(ref expected_checksum) = manifest.plan_checksum
+                        && let Ok(info) = wright_part::archive::read_partinfo(&cand.path)
+                        && let Some(ref recorded) =
+                            info.provenance.and_then(|prov| prov.plan_checksum)
+                    {
+                        return recorded == expected_checksum;
+                    }
+                    true
+                });
+                match matched {
+                    Some(cand) => resolved_paths.push(cand.path),
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if complete {
+                info!(
+                    event = "prebuilt.hit",
+                    plan_name = %base,
+                    parts = resolved_paths.len(),
+                    "Using prebuilt archive(s)"
+                );
+                matches.insert(base, resolved_paths);
+            }
+        }
+    }
+    Ok(matches)
 }
 
 /// Resolve which tasks have every sealed output already present in the

@@ -77,3 +77,4 @@
 | [ADR-0073](0073-configuration-layout-and-drop-in-directories.md) | Configuration directory layout (`config.toml`, `conf.d/`, and `repos.d/`) | Accepted (XDG and `./wright.toml` layers removed by ADR-0075) |
 | [ADR-0074](0074-http-downloads-via-netune.md) | HTTP source downloads via `netune` (async streaming, proxy/NO_PROXY, connection reuse) | Accepted |
 | [ADR-0075](0075-single-system-configuration-root.md) | Single system configuration root (`/etc/wright/`) and UID-independent defaults | Accepted |
+| [ADR-0076](0076-isolated-sysroot-build-env-and-offline-launch.md) | Isolated build sysroots, declarative `[build.env]`, and offline prebuilt `launch` | Accepted |

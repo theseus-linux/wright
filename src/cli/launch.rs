@@ -10,14 +10,16 @@ pub const LAUNCH_AFTER_HELP: &str = "\
 Examples:
   wright launch --root /mnt/new --folio ./core.toml
   wright launch --root /mnt/new --plans ./repo bash coreutils glibc
-  wright launch --root /mnt/new --plans ./repo @core
+  wright launch --root /mnt/new --plans ./repo --isolated-plans @core
+  wright launch --root /mnt/new --plans ./repo --isolated-plans --prebuilt ./parts --no-build @core
   wright launch --root /mnt/new @base @maintenance @desktop
 
 Launch fills a target root from a folio manifest or from explicit plan
 names.  --folio takes a single manifest path.  Positional arguments are
 plan names, or folio names prefixed with '@', resolved from the folios/
 directory of each plan repository (--plans first, then configured
-[[repos]] / repos.d/ or plans_dir/extra_plans_dirs; the first match wins).
+[[repos]] / repos.d/ or plans_dir/extra_plans_dirs unless --isolated-plans
+is set; the first match wins).
 Re-running on the same root converges drift rather than erroring.";
 
 #[derive(Args, Debug)]
@@ -27,14 +29,19 @@ pub struct LaunchArgs {
     #[arg(
         long,
         value_name = "FILE",
-        conflicts_with_all = ["plans", "plan_targets"],
+        conflicts_with_all = ["plans", "isolated_plans", "plan_targets"],
     )]
     pub folio: Option<PathBuf>,
 
-    /// Plan repository root searched before the configured ones (its
-    /// plans and folios).
+    /// Plan repository root searched before the configured ones (repeatable;
+    /// covers both plans and folios).
     #[arg(long, value_name = "DIR")]
-    pub plans: Option<PathBuf>,
+    pub plans: Vec<PathBuf>,
+
+    /// Search only `--plans` repositories without appending host-configured
+    /// repositories (`[[repos]]` or `general.plans_dir`).
+    #[arg(long, requires = "plans")]
+    pub isolated_plans: bool,
 
     /// Plan names, or folio names prefixed with '@'.
     #[arg(value_name = "TARGET")]
@@ -81,6 +88,20 @@ pub struct LaunchArgs {
     /// Remove deployed plans outside the folio closure, then verify exactness.
     #[arg(long)]
     pub prune: bool,
+
+    /// Read-only directories containing prebuilt `.wright.tar.zst` archives
+    /// used to satisfy plans without compiling from source (repeatable).
+    #[arg(long = "prebuilt", value_name = "DIR")]
+    pub prebuilt: Vec<PathBuf>,
+
+    /// Offline launch: refuse to fetch or forge from source; every missing
+    /// plan must be satisfied by `--prebuilt` archives or existing caches.
+    #[arg(long)]
+    pub no_build: bool,
+
+    /// Isolated build sysroot used as the OverlayFS lower layer instead of host `/`
+    #[arg(long, value_name = "DIR")]
+    pub sysroot: Option<PathBuf>,
 }
 
 #[cfg(with_handlers)]
@@ -90,7 +111,8 @@ pub async fn run(args: LaunchArgs, ctx: &Context<'_>) -> Result<()> {
     let source = match args.folio {
         Some(path) => LaunchSource::Folio(path),
         None => LaunchSource::Targets {
-            plans_dir: args.plans,
+            plans_dirs: args.plans,
+            isolated_plans: args.isolated_plans,
             targets: args.plan_targets,
         },
     };
@@ -107,6 +129,9 @@ pub async fn run(args: LaunchArgs, ctx: &Context<'_>) -> Result<()> {
             min_free_mib: args.min_free_mib,
             exact: args.exact,
             prune: args.prune,
+            prebuilt_dirs: args.prebuilt,
+            no_build: args.no_build,
+            sysroot: args.sysroot,
         },
         ctx.config(),
         &ctx.db_path,

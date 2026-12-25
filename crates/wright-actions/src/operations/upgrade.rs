@@ -162,6 +162,8 @@ pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
         resolved_build_set: Some(build_set),
         inhibit_rebuild: !no_inhibit_rebuild && config.build.inhibit_abi_rebuild && !no_cache,
         reject_outdated_targets: false,
+        prebuilt_dirs: Vec::new(),
+        no_build: false,
     })
     .await
 }
@@ -833,6 +835,8 @@ arch = "x86_64"
             resolved_build_set: None,
             inhibit_rebuild: false,
             reject_outdated_targets: true,
+            prebuilt_dirs: Vec::new(),
+            no_build: false,
         })
         .await
         .unwrap_err();
