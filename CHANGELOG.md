@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.10.5] - 2026-12-25
+
+### Changed
+- **Three-way config file preservation.** Upgraded deploy and upgrade transactions to compare original, live, and incoming config file hashes so unmodified configs update cleanly while user-modified configs are preserved alongside `.wnew` defaults.
+- **Codebase & documentation cleanup.** Removed the unused `wright_actions::query` module, `owo-colors` dependency, stale nightly fuzz job, and unused utility helpers/re-exports; reorganized developer documentation under `docs/dev/{guides,internals,standards}/`.
+
+### Fixed
+- **Dry-run cold-build locking.** Deduplicated cold-build lock acquisition into `Context::cold_build_lock` and skipped acquiring the exclusive `build` lock during `--no-cache --dry-run` install and upgrade runs.
+
 ## [5.10.4] - 2026-12-23
 
 ### Changed
