@@ -109,6 +109,7 @@ fn folio_req(path: PathBuf, dry_run: bool, force: bool) -> LaunchRequest {
         prebuilt_dirs: Vec::new(),
         no_build: false,
         sysroot: None,
+        cross_sysroot: false,
     }
 }
 
@@ -141,6 +142,7 @@ fn targets_req(
         prebuilt_dirs: Vec::new(),
         no_build: false,
         sysroot: None,
+        cross_sysroot: false,
     }
 }
 
@@ -295,6 +297,7 @@ async fn no_cache_launch_purges_only_the_target_root() {
             prebuilt_dirs: Vec::new(),
             no_build: false,
             sysroot: None,
+            cross_sysroot: false,
         },
         &config,
         &temp.path().join("target-db.db"),
@@ -1491,6 +1494,7 @@ script = "echo forged >> {} && install -Dm644 /dev/null ${{STAGING_DIR}}/usr/sha
             prebuilt_dirs: Vec::new(),
             no_build: false,
             sysroot: None,
+            cross_sysroot: false,
         },
         &config,
         &staging_db,
@@ -1527,6 +1531,7 @@ script = "echo forged >> {} && install -Dm644 /dev/null ${{STAGING_DIR}}/usr/sha
             prebuilt_dirs: vec![prebuilt_dir.clone()],
             no_build: true,
             sysroot: None,
+            cross_sysroot: false,
         },
         &config,
         &offline_db,
@@ -1575,6 +1580,7 @@ script = "echo forged >> {} && install -Dm644 /dev/null ${{STAGING_DIR}}/usr/sha
             prebuilt_dirs: vec![empty_prebuilt],
             no_build: true,
             sysroot: None,
+            cross_sysroot: false,
         },
         &config,
         &missing_db,
@@ -1614,6 +1620,7 @@ script = "echo forged >> {} && install -Dm644 /dev/null ${{STAGING_DIR}}/usr/sha
             prebuilt_dirs: vec![prebuilt_dir],
             no_build: true,
             sysroot: None,
+            cross_sysroot: false,
         },
         &config,
         &stale_db,
@@ -1659,6 +1666,7 @@ async fn isolated_plans_blocks_host_fallback_and_declarative_repos_preserve_repo
             prebuilt_dirs: Vec::new(),
             no_build: false,
             sysroot: None,
+            cross_sysroot: false,
         },
         &config,
         &db_a,
@@ -1739,6 +1747,7 @@ script = "printf '%s|%s\n' \"$CC\" \"$LDFLAGS\" > \"$WORKDIR/env.txt\" && instal
             prebuilt_dirs: Vec::new(),
             no_build: false,
             sysroot: None,
+            cross_sysroot: false,
         },
         &config,
         &db_b,
@@ -1767,4 +1776,90 @@ script = "printf '%s|%s\n' \"$CC\" \"$LDFLAGS\" > \"$WORKDIR/env.txt\" && instal
     let target_cfg = fs::read_to_string(root_b.join("etc/wright/config.toml")).unwrap();
     assert!(target_cfg.contains("[build.env]"));
     assert!(target_cfg.contains("CC = \"clang\""));
+}
+
+#[tokio::test]
+async fn cross_sysroot_exposes_wave1_outputs_read_only_to_wave2() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = test_config(temp.path());
+    let repo = temp.path().join("cross-repo");
+    fs::create_dir_all(repo.join("plans/wa/wave1-hdr")).unwrap();
+    fs::create_dir_all(repo.join("plans/wa/wave2-app")).unwrap();
+    fs::write(
+        repo.join("repo.toml"),
+        "name = \"cross-test\"\nlayout = \"sharded-v1\"\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("plans/wa/wave1-hdr/plan.toml"),
+        r#"
+name = "wave1-hdr"
+version = "1.0"
+release = 1
+description = "wave 1 target header"
+license = "MIT"
+arch = "x86_64"
+
+[pipeline.staging]
+executor = "sh"
+isolation = "none"
+script = "printf 'MAGIC=42\n' > \"$WORKDIR/h.txt\" && install -Dm644 \"$WORKDIR/h.txt\" \"${STAGING_DIR}/usr/include/wave1.h\""
+"#,
+    )
+    .unwrap();
+    fs::write(
+        repo.join("plans/wa/wave2-app/plan.toml"),
+        r#"
+name = "wave2-app"
+version = "1.0"
+release = 1
+description = "wave 2 consumer reading $WRIGHT_SYSROOT"
+license = "MIT"
+arch = "x86_64"
+build_deps = ["wave1-hdr"]
+
+[pipeline.staging]
+executor = "sh"
+isolation = "none"
+script = "test -n \"$WRIGHT_SYSROOT\" && grep -q '^MAGIC=42$' \"$WRIGHT_SYSROOT/usr/include/wave1.h\" && cp \"$WRIGHT_SYSROOT/usr/include/wave1.h\" \"$WORKDIR/out.txt\" && install -Dm644 \"$WORKDIR/out.txt\" \"${STAGING_DIR}/usr/share/wave2.txt\""
+"#,
+    )
+    .unwrap();
+
+    let root = temp.path().join("target");
+    let db = root.join("var/lib/wright/wright.db");
+    launch::execute_launch(
+        LaunchRequest {
+            source: LaunchSource::Targets {
+                plans_dirs: vec![repo],
+                isolated_plans: true,
+                targets: vec!["wave2-app".to_string()],
+            },
+            dry_run: false,
+            force: false,
+            fresh: false,
+            no_cache: false,
+            allow_directory: true,
+            allow_nonempty: true,
+            min_free_mib: 0,
+            exact: true,
+            prune: false,
+            prebuilt_dirs: Vec::new(),
+            no_build: false,
+            sysroot: None,
+            cross_sysroot: true,
+        },
+        &config,
+        &db,
+        &root,
+        0,
+        true,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(root.join("usr/share/wave2.txt")).unwrap(),
+        "MAGIC=42\n"
+    );
 }

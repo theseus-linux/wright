@@ -728,5 +728,41 @@ mod tests {
             panic!("expected build");
         };
         assert_eq!(args.sysroot, Some(PathBuf::from("/srv/sr")));
+
+        let cli =
+            Cli::try_parse_from(["wright", "build", "zlib", "--target-sysroot", "/srv/target"])
+                .unwrap();
+        let Commands::Local(LocalCommands::Build(args)) = cli.command else {
+            panic!("expected build");
+        };
+        assert_eq!(args.target_sysroot, Some(PathBuf::from("/srv/target")));
+
+        let cli = Cli::try_parse_from([
+            "wright",
+            "launch",
+            "--root",
+            "/mnt/new",
+            "--cross-sysroot",
+            "@core",
+        ])
+        .unwrap();
+        let Commands::System(SystemCommands::Launch(args)) = cli.command else {
+            panic!("expected launch");
+        };
+        assert!(args.cross_sysroot);
+
+        assert!(
+            Cli::try_parse_from([
+                "wright",
+                "launch",
+                "--root",
+                "/mnt/new",
+                "--cross-sysroot",
+                "--sysroot",
+                "/srv/sr",
+                "@core",
+            ])
+            .is_err()
+        );
     }
 }

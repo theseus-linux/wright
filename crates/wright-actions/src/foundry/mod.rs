@@ -177,6 +177,9 @@ impl Foundry {
             hasher.update(b"\n-- sysroot --\n");
             hasher.update(sysroot.to_string_lossy().as_bytes());
         }
+        if self.config.build.target_sysroot.is_some() {
+            hasher.update(b"\n-- cross-sysroot --\n");
+        }
         if !self.config.build.env.is_empty() {
             hasher.update(b"\n-- build-env --\n");
             for (k, v) in &self.config.build.env {
@@ -469,6 +472,7 @@ impl Foundry {
             working_dir: &build_root,
             logs_dir: &logs_dir,
             base_root: base_root.to_path_buf(),
+            target_sysroot: self.config.build.target_sysroot.clone(),
             work_dir: build_root.clone(),
             output_dir: output_dir.clone(),
             stages: opts.stages,

@@ -98,6 +98,8 @@ stable_toolchain = ["gcc", "glibc", "binutils", "make", "bison", "flex",
 inhibit_abi_rebuild = true
 # Optional isolated build sysroot used as OverlayFS lower layer instead of `/`
 # sysroot = "/srv/theseus-sysroot"
+# Optional read-only target sysroot mounted at /sysroot inside host-tool isolation
+# target_sysroot = "/srv/theseus-target"
 
 # Optional declarative build environment (precedence: stage.env > plan options.env > build.env)
 # [build.env]

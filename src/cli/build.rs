@@ -96,8 +96,12 @@ pub struct BuildArgs {
     pub checksum: bool,
 
     /// Isolated build sysroot used as the OverlayFS lower layer instead of host `/`
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", conflicts_with = "target_sysroot")]
     pub sysroot: Option<PathBuf>,
+
+    /// Read-only target sysroot mounted at `/sysroot` inside host-tool isolation
+    #[arg(long, value_name = "DIR", conflicts_with = "sysroot")]
+    pub target_sysroot: Option<PathBuf>,
 }
 
 #[cfg(with_handlers)]
@@ -117,6 +121,7 @@ pub async fn run(args: BuildArgs, ctx: &Context<'_>) -> Result<()> {
         checksum: args.checksum,
         dry_run: args.dry_run,
         sysroot: args.sysroot,
+        target_sysroot: args.target_sysroot,
     };
     crate::operations::build::execute_build(
         request,

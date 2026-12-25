@@ -64,6 +64,9 @@ pub struct BuildRequest {
     pub dry_run: bool,
     /// Optional isolated build sysroot overriding `build.sysroot`.
     pub sysroot: Option<PathBuf>,
+    /// Optional read-only target sysroot mounted at `/sysroot` inside host-tool
+    /// isolation, overriding `build.target_sysroot`.
+    pub target_sysroot: Option<PathBuf>,
 }
 
 pub async fn execute_build(
@@ -74,15 +77,28 @@ pub async fn execute_build(
     quiet: bool,
 ) -> Result<()> {
     let owned_config;
-    let config = if let Some(ref sysroot) = request.sysroot {
-        if !sysroot.is_absolute() {
-            return Err(WrightError::ValidationError(format!(
-                "--sysroot must be an absolute path: {}",
-                sysroot.display()
-            )));
-        }
+    let config = if request.sysroot.is_some() || request.target_sysroot.is_some() {
         let mut cloned = config.clone();
-        cloned.build.sysroot = Some(sysroot.clone());
+        if let Some(ref sysroot) = request.sysroot {
+            if !sysroot.is_absolute() {
+                return Err(WrightError::ValidationError(format!(
+                    "--sysroot must be an absolute path: {}",
+                    sysroot.display()
+                )));
+            }
+            cloned.build.sysroot = Some(sysroot.clone());
+            cloned.build.target_sysroot = None;
+        }
+        if let Some(ref ts) = request.target_sysroot {
+            if !ts.is_absolute() {
+                return Err(WrightError::ValidationError(format!(
+                    "--target-sysroot must be an absolute path: {}",
+                    ts.display()
+                )));
+            }
+            cloned.build.target_sysroot = Some(ts.clone());
+            cloned.build.sysroot = None;
+        }
         cloned.validate_storage_layout(db_path)?;
         owned_config = cloned;
         &owned_config
@@ -427,6 +443,7 @@ pub async fn execute_build(
                     && !options.clean
                     && config.build.env.is_empty()
                     && config.build.sysroot.is_none()
+                    && config.build.target_sysroot.is_none()
                     && options.stages.is_empty()
                     && options.force_stage.is_empty()
                     && options.until_stage.is_none()

@@ -188,6 +188,7 @@ struct ExecutorWrapper {
 pub struct ExecutorOptions {
     pub level: IsolationLevel,
     pub base_root: PathBuf,
+    pub target_sysroot: Option<PathBuf>,
     pub work_dir: PathBuf,
     pub output_dir: PathBuf,
     pub rlimits: ResourceLimits,
@@ -207,7 +208,7 @@ pub async fn execute_script(
     vars: &HashMap<String, String>,
     options: &mut ExecutorOptions,
 ) -> Result<IsolationOutput> {
-    let effective_vars = if options.level != IsolationLevel::None {
+    let mut effective_vars = if options.level != IsolationLevel::None {
         let mut v = vars.clone();
         v.insert("WORKDIR".to_string(), "/build".to_string());
         v.insert("STAGING_DIR".to_string(), "/output".to_string());
@@ -223,6 +224,14 @@ pub async fn execute_script(
     } else {
         vars.clone()
     };
+    if let Some(ref ts) = options.target_sysroot {
+        let sysroot_value = if options.level != IsolationLevel::None {
+            "/sysroot".to_string()
+        } else {
+            ts.to_string_lossy().into_owned()
+        };
+        effective_vars.insert("WRIGHT_SYSROOT".to_string(), sysroot_value);
+    }
 
     let expanded = variables::substitute(script, &effective_vars);
     let script_name = format!(".wright_script{}", executor.tempfile_extension);
@@ -272,6 +281,14 @@ pub async fn execute_script(
             .push((main_part.clone(), PathBuf::from("/main-part"), false));
     }
 
+    if let Some(ref ts) = options.target_sysroot
+        && options.level != IsolationLevel::None
+    {
+        config
+            .extra_binds
+            .push((ts.clone(), PathBuf::from("/sysroot"), true));
+    }
+
     add_required_paths(executor, &mut config)?;
 
     for (key, value) in env_vars {
@@ -286,9 +303,10 @@ pub async fn execute_script(
     }
 
     // Only inherit ambient host toolchain variables when building directly
-    // against the host root `/`. Explicit sysroot builds (`base_root != "/"`)
-    // must remain hermetic and rely on declarative `[build.env]` / plan env.
-    if options.base_root == Path::new("/") {
+    // against the host root `/` without a target cross-sysroot. Explicit
+    // sysroot and cross-sysroot builds must remain hermetic and rely on
+    // declarative `[build.env]` / plan env.
+    if options.base_root == Path::new("/") && options.target_sysroot.is_none() {
         for key in [
             "CC",
             "CXX",

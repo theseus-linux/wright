@@ -141,10 +141,16 @@ pub struct ForgeConfig {
     #[serde(default = "default_true")]
     pub inhibit_abi_rebuild: bool,
     /// Optional isolated build sysroot used as the OverlayFS lower layer instead
-    /// of the host `/`. Enables clean cross-libc / bootstrap builds (e.g.
-    /// LLVM + musl + mimalloc) without host `/etc/ld.so.cache` or `/usr` bleed.
+    /// of the host `/`. Enables clean self-hosted builds without host `/etc/ld.so.cache`
+    /// or `/usr` bleed. Mutually exclusive with `target_sysroot`.
     #[serde(default)]
     pub sysroot: Option<PathBuf>,
+    /// Optional read-only target sysroot mounted at `/sysroot` inside host-tool
+    /// isolation (`WRIGHT_SYSROOT=/sysroot`), enabling cross-libc bootstrapping
+    /// with host compilers while targeting a separate root. Mutually exclusive
+    /// with `sysroot`.
+    #[serde(default)]
+    pub target_sysroot: Option<PathBuf>,
     /// Declarative build environment injected into every pipeline stage (e.g.
     /// `CC = "clang"`, `LD = "ld.lld"`, `CFLAGS = "-O2 -flto=thin"`).
     /// Precedence: stage `[pipeline.<stage>.env]` > plan `[options.env]` > `[build.env]`.
@@ -425,6 +431,7 @@ impl Default for ForgeConfig {
             stable_toolchain: default_stable_toolchain(),
             inhibit_abi_rebuild: true,
             sysroot: None,
+            target_sysroot: None,
             env: BTreeMap::new(),
         }
     }
@@ -501,6 +508,19 @@ impl GlobalConfig {
                 "build.sysroot must be an absolute path: {}",
                 sysroot.display()
             )));
+        }
+        if let Some(target_sysroot) = &config.build.target_sysroot
+            && (target_sysroot.as_os_str().is_empty() || !target_sysroot.is_absolute())
+        {
+            return Err(ConfigError::Message(format!(
+                "build.target_sysroot must be an absolute path: {}",
+                target_sysroot.display()
+            )));
+        }
+        if config.build.sysroot.is_some() && config.build.target_sysroot.is_some() {
+            return Err(ConfigError::Message(
+                "cannot combine build.sysroot with build.target_sysroot".to_string(),
+            ));
         }
         config.validate_repos()?;
         config.validate_storage_layout(&config.general.db_path)?;
@@ -666,6 +686,13 @@ impl GlobalConfig {
             protected.push((
                 "build.sysroot".to_string(),
                 sysroot.clone(),
+                Overlap::ContainedOnly,
+            ));
+        }
+        if let Some(target_sysroot) = &self.build.target_sysroot {
+            protected.push((
+                "build.target_sysroot".to_string(),
+                target_sysroot.clone(),
                 Overlap::ContainedOnly,
             ));
         }

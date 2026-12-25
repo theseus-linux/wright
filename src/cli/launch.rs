@@ -100,8 +100,14 @@ pub struct LaunchArgs {
     pub no_build: bool,
 
     /// Isolated build sysroot used as the OverlayFS lower layer instead of host `/`
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", conflicts_with = "cross_sysroot")]
     pub sysroot: Option<PathBuf>,
+
+    /// Cross-bootstrap mode: mount `--root` read-only at `/sysroot`
+    /// (`WRIGHT_SYSROOT=/sysroot`) inside host-tool isolation so each wave
+    /// builds against previously deployed target libraries and headers
+    #[arg(long, conflicts_with = "sysroot")]
+    pub cross_sysroot: bool,
 }
 
 #[cfg(with_handlers)]
@@ -132,6 +138,7 @@ pub async fn run(args: LaunchArgs, ctx: &Context<'_>) -> Result<()> {
             prebuilt_dirs: args.prebuilt,
             no_build: args.no_build,
             sysroot: args.sysroot,
+            cross_sysroot: args.cross_sysroot,
         },
         ctx.config(),
         &ctx.db_path,

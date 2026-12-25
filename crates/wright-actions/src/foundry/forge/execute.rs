@@ -196,6 +196,7 @@ impl<'a> Forge<'a> {
             let mut options = ExecutorOptions {
                 level: isolation_level,
                 base_root: self.base_root.clone(),
+                target_sysroot: self.target_sysroot.clone(),
                 work_dir: working_dir.to_path_buf(),
                 output_dir: self.output_dir.clone(),
                 rlimits: self.rlimits.clone(),
@@ -347,6 +348,7 @@ impl<'a> Forge<'a> {
             let mut options = ExecutorOptions {
                 level: isolation_level,
                 base_root: self.base_root.clone(),
+                target_sysroot: self.target_sysroot.clone(),
                 work_dir: self.layers.target_dir().to_path_buf(),
                 output_dir: self.output_dir.clone(),
                 rlimits: self.rlimits.clone(),

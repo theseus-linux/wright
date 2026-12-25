@@ -78,3 +78,4 @@
 | [ADR-0074](0074-http-downloads-via-netune.md) | HTTP source downloads via `netune` (async streaming, proxy/NO_PROXY, connection reuse) | Accepted |
 | [ADR-0075](0075-single-system-configuration-root.md) | Single system configuration root (`/etc/wright/`) and UID-independent defaults | Accepted |
 | [ADR-0076](0076-isolated-sysroot-build-env-and-offline-launch.md) | Isolated build sysroots, declarative `[build.env]`, and offline prebuilt `launch` | Accepted |
+| [ADR-0077](0077-cross-root-target-sysroot.md) | Cross-root target sysroot (`--cross-sysroot` and `--target-sysroot`) | Accepted |

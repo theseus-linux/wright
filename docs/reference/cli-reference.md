@@ -180,6 +180,7 @@ wright launch --root /mnt/new --plans ./plans --no-cache glibc
 | `--prebuilt <DIR>` | Read-only directory containing prebuilt `.wright.tar.zst` archives (repeatable) |
 | `--no-build` | Offline launch: deploy strictly from `--prebuilt` archives or existing caches without forging |
 | `--sysroot <DIR>` | Isolated build sysroot used as the OverlayFS lower layer instead of host `/` |
+| `--cross-sysroot` | Cross-bootstrap mode: mount `--root` read-only at `/sysroot` (`WRIGHT_SYSROOT=/sysroot`) inside host-tool isolation |
 | `-n`, `--dry-run` | Print deploy order, hooks, and boot contract without touching the target |
 | `-f`, `--force` | Reforge, redeploy, and replay completed hooks |
 | `-c`, `--fresh` | Wipe forge workspaces before building |
@@ -247,6 +248,7 @@ wright info openssl --rdeps | wright build
 | `--seal` | Seal built staging trees into `.wright.tar.zst` part archives in `parts_dir` |
 | `--checksum` | Compute and update SHA-256 checksums in `plan.toml` |
 | `--sysroot <DIR>` | Isolated build sysroot used as the OverlayFS lower layer instead of host `/` |
+| `--target-sysroot <DIR>` | Read-only target sysroot mounted at `/sysroot` inside host-tool isolation |
 
 ### `wright image`
 

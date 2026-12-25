@@ -27,7 +27,7 @@ use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
 use crate::operations::install::{InstallRequest, execute_install};
 use crate::operations::remove::execute_remove;
-use crate::resolve::{BuildPlanOptions, DepDomain, create_execution_plan};
+use crate::resolve::{DepDomain, MatchPolicy, ResolveOptions, resolve_build_set};
 use wright_part::folio::{
     self, BootManifest, Expansion, FolioManifest, FolioProvide, Hook, HookStage,
 };
@@ -63,6 +63,9 @@ pub struct LaunchRequest {
     pub no_build: bool,
     /// Optional isolated build sysroot overriding `build.sysroot`.
     pub sysroot: Option<PathBuf>,
+    /// Mount `--root` read-only at `/sysroot` (`WRIGHT_SYSROOT=/sysroot`) inside
+    /// host-tool isolation so cross-libc waves can build against earlier waves.
+    pub cross_sysroot: bool,
 }
 
 /// Where the launch's plan list comes from.
@@ -134,6 +137,11 @@ pub async fn execute_launch(
             )));
         }
     }
+    if request.cross_sysroot && (request.sysroot.is_some() || config.build.sysroot.is_some()) {
+        return Err(forge_err(
+            "cannot combine --cross-sysroot with --sysroot / build.sysroot",
+        ));
+    }
     let mut launch_config = config.rooted_for_launch(root_dir);
     if let Some(ref sysroot) = request.sysroot {
         if !sysroot.is_absolute() || !sysroot.is_dir() {
@@ -143,6 +151,7 @@ pub async fn execute_launch(
             )));
         }
         launch_config.build.sysroot = Some(sysroot.clone());
+        launch_config.build.target_sysroot = None;
     }
     // `--db` overrides the derived registry path. Deployment and resolution
     // must agree on this path even when the caller supplied an explicit one.
@@ -187,6 +196,15 @@ pub async fn execute_launch(
 
     prepare_target_root(root_dir, &request)
         .map_err(|e| forge_err(format!("prepare target root {}: {}", root_dir.display(), e)))?;
+    if request.cross_sysroot {
+        let canonical = root_dir.canonicalize().map_err(|e| {
+            forge_err(format!(
+                "resolve cross-sysroot target {}: {e}",
+                root_dir.display()
+            ))
+        })?;
+        launch_config.build.target_sysroot = Some(canonical);
+    }
     // `launch` mutates a target root; serialize against installs and, when it
     // purges caches, against ordinary builds. Lock order: wright → build.
     let _wright_lock = wright_lock::acquire_lock(
@@ -230,7 +248,7 @@ pub async fn execute_launch(
     execute_install(InstallRequest {
         build_opts: None,
         targets: plan.targets.clone(),
-        deps: DepDomain::empty(),
+        deps: DepDomain::ALL,
         rdeps: DepDomain::empty(),
         match_policies: Vec::new(),
         dep_match_policies: None,
@@ -914,20 +932,28 @@ async fn enforce_closed_world(
         return Ok(());
     }
 
-    // Build the expected closure from the plan graph, not from whatever the
-    // previous target state happened to contain. `fetch_only` avoids injecting
-    // bootstrap tasks that are build mechanics, not installed plans.
-    let expected = create_execution_plan(
+    // Build the expected transitive dependency closure from the plan graph
+    // (against MatchPolicy::All so already-installed state never drops a member
+    // of the closure).
+    let expected: HashSet<String> = resolve_build_set(
         config,
+        db_path,
         plan.targets.clone(),
-        &BuildPlanOptions {
-            fetch_only: true,
-            ..Default::default()
+        ResolveOptions {
+            deps: DepDomain::ALL,
+            rdeps: DepDomain::empty(),
+            match_policies: vec![MatchPolicy::All],
+            dep_match_policies: Some(vec![MatchPolicy::All]),
+            deps_depth: None,
+            rdeps_depth: None,
+            include_targets: true,
+            preserve_targets: true,
         },
-        DepDomain::ALL,
-    )?
-    .build_set()
-    .clone();
+    )
+    .await?
+    .names
+    .into_iter()
+    .collect();
 
     let provided: std::collections::HashSet<&str> = plan
         .provides
@@ -1490,6 +1516,7 @@ mod tests {
             prebuilt_dirs: Vec::new(),
             no_build: false,
             sysroot: None,
+            cross_sysroot: false,
         };
         let error = prepare_target_root(temp.path(), &request)
             .unwrap_err()
@@ -1521,6 +1548,7 @@ mod tests {
             prebuilt_dirs: Vec::new(),
             no_build: false,
             sysroot: None,
+            cross_sysroot: false,
         };
         let error = prepare_target_root(&link, &request)
             .unwrap_err()
@@ -1550,6 +1578,7 @@ mod tests {
             prebuilt_dirs: Vec::new(),
             no_build: false,
             sysroot: None,
+            cross_sysroot: false,
         };
         prepare_target_root(temp.path(), &request).unwrap();
     }
