@@ -39,9 +39,8 @@ fn load_manifest_without_isolation(name: &str) -> (PlanManifest, PathBuf) {
 async fn test_build_hello_fixture() {
     let (manifest, plan_dir) = load_manifest_without_isolation("hello");
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let foundry = Foundry::new(config);
     let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
@@ -56,9 +55,8 @@ async fn test_build_hello_fixture() {
 async fn test_build_and_archive_hello() {
     let (manifest, plan_dir) = load_manifest_without_isolation("hello");
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let foundry = Foundry::new(config);
     let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
@@ -96,7 +94,7 @@ async fn test_build_and_archive_hello() {
 #[tokio::test]
 async fn test_sealed_provenance_addresses_local_sources_by_content() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = GlobalConfig::default();
+    let mut config = GlobalConfig::default().rooted_for_target(root.path());
     config.build.forge_dir = root.path().join("build");
     config.general.source_dir = root.path().join("sources");
     config.general.parts_dir = root.path().join("parts");
@@ -203,7 +201,7 @@ script = "install -Dm644 unit.service ${STAGING_DIR}/etc/unit.service"
 #[tokio::test]
 async fn test_edited_local_source_is_rebuilt_into_staging() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = GlobalConfig::default();
+    let mut config = GlobalConfig::default().rooted_for_target(root.path());
     config.build.forge_dir = root.path().join("build");
     config.general.source_dir = root.path().join("sources");
     std::fs::create_dir_all(&config.build.forge_dir).unwrap();
@@ -273,7 +271,7 @@ script = "install -Dm644 unit.service ${STAGING_DIR}/etc/local-source.service"
 #[tokio::test]
 async fn test_failed_first_build_preserves_work_for_stage_resume() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = GlobalConfig::default();
+    let mut config = GlobalConfig::default().rooted_for_target(root.path());
     config.build.forge_dir = root.path().join("build");
     std::fs::create_dir_all(&config.build.forge_dir).unwrap();
 
@@ -381,7 +379,7 @@ install -Dm644 /dev/null ${{STAGING_DIR}}/usr/share/staging-cache
 #[tokio::test]
 async fn test_successful_rebuild_restores_staging_from_cache_without_rerunning() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = GlobalConfig::default();
+    let mut config = GlobalConfig::default().rooted_for_target(root.path());
     config.build.forge_dir = root.path().join("build");
     std::fs::create_dir_all(&config.build.forge_dir).unwrap();
 
@@ -425,7 +423,7 @@ async fn test_successful_rebuild_restores_staging_from_cache_without_rerunning()
 #[tokio::test]
 async fn test_missing_staging_cache_forces_staging_rerun() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = GlobalConfig::default();
+    let mut config = GlobalConfig::default().rooted_for_target(root.path());
     config.build.forge_dir = root.path().join("build");
     std::fs::create_dir_all(&config.build.forge_dir).unwrap();
 
@@ -472,7 +470,7 @@ async fn test_missing_staging_cache_forces_staging_rerun() {
 #[tokio::test]
 async fn test_corrupt_staging_cache_forces_staging_rerun() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = GlobalConfig::default();
+    let mut config = GlobalConfig::default().rooted_for_target(root.path());
     config.build.forge_dir = root.path().join("build");
     std::fs::create_dir_all(&config.build.forge_dir).unwrap();
 
@@ -526,7 +524,7 @@ async fn test_corrupt_staging_cache_forces_staging_rerun() {
 #[tokio::test]
 async fn test_empty_staging_output_is_rejected() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = GlobalConfig::default();
+    let mut config = GlobalConfig::default().rooted_for_target(root.path());
     config.build.forge_dir = root.path().join("build");
     std::fs::create_dir_all(&config.build.forge_dir).unwrap();
 
@@ -588,9 +586,8 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/runtime-link-overlap
     )
     .unwrap();
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
@@ -644,9 +641,8 @@ include = ["/usr/share/doc/**"]
     )
     .unwrap();
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
@@ -691,9 +687,8 @@ include = ["/usr/bin/**"]
     )
     .unwrap();
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
@@ -741,9 +736,8 @@ reason = "documentation is intentionally not packaged"
     )
     .unwrap();
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
@@ -796,9 +790,8 @@ include = ["/usr/**"]
     )
     .unwrap();
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let plan_dir = tempfile::tempdir().unwrap();
     let foundry = Foundry::new(config);
@@ -859,9 +852,8 @@ async fn test_lint_nginx_fixture() {
 async fn test_build_single_stage() {
     let (manifest, plan_dir) = load_manifest_without_isolation("hello");
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let foundry = Foundry::new(config);
 
@@ -886,9 +878,8 @@ async fn test_build_single_stage() {
 async fn test_build_until_stage_runs_prior_stages_without_prior_workspace() {
     let (manifest, plan_dir) = load_manifest_without_isolation("hello");
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let foundry = Foundry::new(config);
     let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())

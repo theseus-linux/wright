@@ -59,9 +59,8 @@ chmod 0755 ${{STAGING_DIR}}/usr/bin/{name}
     std::fs::write(plan_dir.join("plan.toml"), plan_toml).unwrap();
 
     let manifest = PlanManifest::from_file(&plan_dir.join("plan.toml")).unwrap();
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let foundry = Foundry::new(config);
     let charge = foundry
@@ -533,9 +532,8 @@ chmod 0755 ${{STAGING_DIR}}/usr/bin/app
             );
             std::fs::write(plan_dir.join("plan.toml"), plan_toml).unwrap();
             let manifest = PlanManifest::from_file(&plan_dir.join("plan.toml")).unwrap();
-            let mut config = GlobalConfig::default();
             let build_tmp = tempfile::tempdir().unwrap();
-            config.build.forge_dir = build_tmp.path().to_path_buf();
+            let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
             let foundry = Foundry::new(config);
             let charge = foundry
                 .fetch(&manifest, plan_dir, FetchOptions::default())
@@ -641,7 +639,7 @@ async fn test_reindex_preserves_backup_config_on_subsequent_remove() {
     std::fs::write(&config_path, "user-custom-config").unwrap();
 
     // Rebuild the registry from parts_dir (as `wright doctor --reindex` does).
-    let mut cfg = GlobalConfig::default();
+    let mut cfg = GlobalConfig::default().rooted_for_target(root.path());
     cfg.general.parts_dir = parts_dir.path().to_path_buf();
     wright::operations::db::execute_repair(&cfg, root.path(), Some(&db), false, false, false)
         .await
@@ -696,9 +694,8 @@ printf '%s' 'cfg' > ${STAGING_DIR}/etc/app/zzz.conf
 "#;
     std::fs::write(plan_dir.join("plan.toml"), plan_toml).unwrap();
     let manifest = PlanManifest::from_file(&plan_dir.join("plan.toml")).unwrap();
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
     let foundry = Foundry::new(config);
     let charge = foundry
         .fetch(&manifest, plan_dir, FetchOptions::default())
@@ -958,9 +955,8 @@ printf '%s' '{zzz}' > ${{STAGING_DIR}}/etc/app/zzz.conf
             );
             std::fs::write(plan_dir.join("plan.toml"), plan_toml).unwrap();
             let manifest = PlanManifest::from_file(&plan_dir.join("plan.toml")).unwrap();
-            let mut config = GlobalConfig::default();
             let build_tmp = tempfile::tempdir().unwrap();
-            config.build.forge_dir = build_tmp.path().to_path_buf();
+            let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
             let foundry = Foundry::new(config);
             let charge = foundry
                 .fetch(&manifest, plan_dir, FetchOptions::default())

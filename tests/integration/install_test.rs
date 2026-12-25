@@ -25,9 +25,8 @@ async fn build_hello_archive() -> PathBuf {
     }
     let plan_dir = manifest_path.parent().unwrap();
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let foundry = Foundry::new(config);
     let charge = foundry
@@ -308,7 +307,7 @@ async fn test_install_command_resolves_plan_name_to_all_outputs() {
     );
 
     let db_path = state_dir.join("wright.db");
-    let mut config = GlobalConfig::default();
+    let mut config = GlobalConfig::default().rooted_for_target(temp.path());
     config.general.plans_dir = plans_dir;
     config.general.parts_dir = parts_dir;
     config.general.db_path = db_path.clone();
@@ -355,7 +354,7 @@ async fn test_install_rejects_outdated_target_and_points_at_upgrade() {
     create_split_archive_from_manifest(&manifest, "y", Some(&parts_dir));
 
     let db_path = state_dir.join("wright.db");
-    let mut config = GlobalConfig::default();
+    let mut config = GlobalConfig::default().rooted_for_target(temp.path());
     config.general.plans_dir = plans_dir.clone();
     config.general.parts_dir = parts_dir;
     config.general.db_path = db_path.clone();

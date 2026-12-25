@@ -35,9 +35,8 @@ script = "mkdir -p ${{STAGING_DIR}}/usr/bin && echo -n '{}' > ${{STAGING_DIR}}/u
     std::fs::write(plan_dir.join("plan.toml"), plan_toml).unwrap();
 
     let manifest = PlanManifest::from_file(&plan_dir.join("plan.toml")).unwrap();
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let foundry = Foundry::new(config);
     let charge = foundry

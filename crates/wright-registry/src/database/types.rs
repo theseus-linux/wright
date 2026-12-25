@@ -1,5 +1,7 @@
 //! Persistent state value types shared by queries and transactions.
 
+use std::str::FromStr;
+
 use crate::error::{Result, WrightError};
 use rusqlite::Row;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
@@ -21,10 +23,10 @@ impl FileType {
     }
 }
 
-impl TryFrom<&str> for FileType {
-    type Error = WrightError;
+impl FromStr for FileType {
+    type Err = WrightError;
 
-    fn try_from(s: &str) -> Result<Self> {
+    fn from_str(s: &str) -> Result<Self> {
         match s {
             "file" => Ok(Self::File),
             "symlink" => Ok(Self::Symlink),
@@ -46,7 +48,7 @@ impl ToSql for FileType {
 impl FromSql for FileType {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         let s = value.as_str()?;
-        Self::try_from(s).map_err(|e| FromSqlError::Other(Box::new(e)))
+        s.parse().map_err(|e| FromSqlError::Other(Box::new(e)))
     }
 }
 
@@ -88,10 +90,10 @@ impl std::fmt::Display for Origin {
     }
 }
 
-impl TryFrom<&str> for Origin {
-    type Error = WrightError;
+impl FromStr for Origin {
+    type Err = WrightError;
 
-    fn try_from(s: &str) -> Result<Self> {
+    fn from_str(s: &str) -> Result<Self> {
         match s {
             "dependency" => Ok(Self::Dependency),
             "forge" => Ok(Self::Forge),
@@ -111,7 +113,7 @@ impl ToSql for Origin {
 impl FromSql for Origin {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         let s = value.as_str()?;
-        Self::try_from(s).map_err(|e| FromSqlError::Other(Box::new(e)))
+        s.parse().map_err(|e| FromSqlError::Other(Box::new(e)))
     }
 }
 
@@ -140,10 +142,10 @@ impl std::fmt::Display for HistoryAction {
     }
 }
 
-impl TryFrom<&str> for HistoryAction {
-    type Error = WrightError;
+impl FromStr for HistoryAction {
+    type Err = WrightError;
 
-    fn try_from(s: &str) -> Result<Self> {
+    fn from_str(s: &str) -> Result<Self> {
         match s {
             "install" => Ok(Self::Install),
             "upgrade" => Ok(Self::Upgrade),
@@ -166,7 +168,7 @@ impl ToSql for HistoryAction {
 impl FromSql for HistoryAction {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         let s = value.as_str()?;
-        Self::try_from(s).map_err(|e| FromSqlError::Other(Box::new(e)))
+        s.parse().map_err(|e| FromSqlError::Other(Box::new(e)))
     }
 }
 
@@ -195,10 +197,10 @@ impl std::fmt::Display for HistoryStatus {
     }
 }
 
-impl TryFrom<&str> for HistoryStatus {
-    type Error = WrightError;
+impl FromStr for HistoryStatus {
+    type Err = WrightError;
 
-    fn try_from(s: &str) -> Result<Self> {
+    fn from_str(s: &str) -> Result<Self> {
         match s {
             "pending" => Ok(Self::Pending),
             "completed" => Ok(Self::Completed),
@@ -221,7 +223,7 @@ impl ToSql for HistoryStatus {
 impl FromSql for HistoryStatus {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         let s = value.as_str()?;
-        Self::try_from(s).map_err(|e| FromSqlError::Other(Box::new(e)))
+        s.parse().map_err(|e| FromSqlError::Other(Box::new(e)))
     }
 }
 
@@ -247,10 +249,10 @@ impl DeliveryStatus {
     }
 }
 
-impl TryFrom<&str> for DeliveryStatus {
-    type Error = WrightError;
+impl FromStr for DeliveryStatus {
+    type Err = WrightError;
 
-    fn try_from(s: &str) -> Result<Self> {
+    fn from_str(s: &str) -> Result<Self> {
         match s {
             "planning" => Ok(Self::Planning),
             "ready" => Ok(Self::Ready),
@@ -274,7 +276,7 @@ impl ToSql for DeliveryStatus {
 impl FromSql for DeliveryStatus {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         let s = value.as_str()?;
-        Self::try_from(s).map_err(|e| FromSqlError::Other(Box::new(e)))
+        s.parse().map_err(|e| FromSqlError::Other(Box::new(e)))
     }
 }
 
@@ -300,10 +302,10 @@ impl OpStatus {
     }
 }
 
-impl TryFrom<&str> for OpStatus {
-    type Error = WrightError;
+impl FromStr for OpStatus {
+    type Err = WrightError;
 
-    fn try_from(s: &str) -> Result<Self> {
+    fn from_str(s: &str) -> Result<Self> {
         match s {
             "pending" => Ok(Self::Pending),
             "extracting" => Ok(Self::Extracting),
@@ -327,7 +329,7 @@ impl ToSql for OpStatus {
 impl FromSql for OpStatus {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         let s = value.as_str()?;
-        Self::try_from(s).map_err(|e| FromSqlError::Other(Box::new(e)))
+        s.parse().map_err(|e| FromSqlError::Other(Box::new(e)))
     }
 }
 

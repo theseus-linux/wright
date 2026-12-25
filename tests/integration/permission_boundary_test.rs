@@ -27,9 +27,8 @@ async fn test_build_log_and_workspace_permissions_under_strict_umask() {
 
     let (manifest, plan_dir) = load_manifest_without_isolation("hello");
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let foundry = Foundry::new(config);
     let charge = foundry
@@ -143,8 +142,8 @@ async fn test_slice_errors_log_world_readable() {
     )];
     manifest.outputs = Some(wright::plan::manifest::OutputConfig::Multi(outputs_vec));
 
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
+    let mut config = GlobalConfig::default().rooted_for_target(build_tmp.path());
     config.build.forge_dir = build_tmp.path().to_path_buf();
 
     let foundry = Foundry::new(config.clone());
@@ -431,9 +430,8 @@ echo '; lisp' > ${STAGING_DIR}/usr/share/mytool/lisp/init.el
 "#;
     std::fs::write(plan_tmp.path().join("plan.toml"), plan_toml).unwrap();
     let manifest = PlanManifest::from_file(&plan_tmp.path().join("plan.toml")).unwrap();
-    let mut config = GlobalConfig::default();
     let build_tmp = tempfile::tempdir().unwrap();
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    let mut config = GlobalConfig::default().rooted_for_target(build_tmp.path());
     let parts_tmp = tempfile::tempdir().unwrap();
     config.general.parts_dir = parts_tmp.path().to_path_buf();
 

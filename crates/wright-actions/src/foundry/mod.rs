@@ -716,7 +716,7 @@ script = "true"
         let unit = plan_dir.join("demo.service");
         std::fs::write(&unit, "ExecStart=/bin/old\n").unwrap();
 
-        let mut config = GlobalConfig::default();
+        let mut config = GlobalConfig::default().rooted_for_target(root.path());
         config.general.source_dir = root.path().join("sources");
         let foundry = Foundry::new(config);
         let manifest = local_manifest("demo.service");
@@ -755,7 +755,7 @@ script = "true"
         let plan_dir = root.path().join("plan");
         std::fs::create_dir_all(&plan_dir).unwrap();
 
-        let mut config = GlobalConfig::default();
+        let mut config = GlobalConfig::default().rooted_for_target(root.path());
         config.general.source_dir = root.path().join("sources");
         let foundry = Foundry::new(config);
 
@@ -794,7 +794,7 @@ git_metadata = true
         std::fs::create_dir_all(&plan_dir).unwrap();
         std::fs::write(plan_dir.join("hello.txt"), "hello\n").unwrap();
 
-        let mut config = GlobalConfig::default();
+        let mut config = GlobalConfig::default().rooted_for_target(root.path());
         config.general.source_dir = root.path().join("sources");
         config.build.forge_dir = root.path().join("forge");
         let foundry = Foundry::new(config);
@@ -822,7 +822,7 @@ git_metadata = true
         std::fs::create_dir_all(&plan_dir).unwrap();
         std::fs::write(plan_dir.join("hello.txt"), "hello\n").unwrap();
 
-        let mut config = GlobalConfig::default();
+        let mut config = GlobalConfig::default().rooted_for_target(root.path());
         config.general.source_dir = root.path().join("sources");
         config.build.forge_dir = root.path().join("forge");
         let foundry = Foundry::new(config);
@@ -881,7 +881,7 @@ name = "forge-only"
         std::fs::create_dir_all(&plan_dir).unwrap();
         std::fs::write(plan_dir.join("hello.txt"), "hello\n").unwrap();
 
-        let mut config = GlobalConfig::default();
+        let mut config = GlobalConfig::default().rooted_for_target(root.path());
         config.general.source_dir = root.path().join("sources");
         config.build.forge_dir = root.path().join("forge");
         let foundry = Foundry::new(config);

@@ -518,7 +518,7 @@ runtime_deps = ['optics:flux = ${VERSION}', 'glibc']
     #[tokio::test]
     async fn package_manifest_slices_catchall_from_default_dir_not_staging() {
         let root = tempfile::tempdir().unwrap();
-        let mut config = GlobalConfig::default();
+        let mut config = GlobalConfig::default().rooted_for_target(root.path());
         config.build.forge_dir = root.path().join("forge");
         config.general.parts_dir = root.path().join("parts");
 
@@ -591,7 +591,7 @@ include = ["/usr/share/doc/**"]
     #[tokio::test]
     async fn package_manifest_always_reslices_when_output_rules_change() {
         let root = tempfile::tempdir().unwrap();
-        let mut config = GlobalConfig::default();
+        let mut config = GlobalConfig::default().rooted_for_target(root.path());
         config.build.forge_dir = root.path().join("forge");
         config.general.parts_dir = root.path().join("parts");
 
