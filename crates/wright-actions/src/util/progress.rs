@@ -138,6 +138,7 @@ impl ActiveWorker {
 struct LiveDeck {
     total_plans: usize,
     completed_plans: usize,
+    processed_parts: usize,
     started_at: Instant,
     workers: BTreeMap<String, ActiveWorker>,
     plan_starts: BTreeMap<String, Instant>,
@@ -154,6 +155,7 @@ impl LiveDeck {
         Self {
             total_plans,
             completed_plans: 0,
+            processed_parts: 0,
             started_at: Instant::now(),
             workers: BTreeMap::new(),
             plan_starts: BTreeMap::new(),
@@ -279,6 +281,33 @@ fn lock() -> MutexGuard<'static, ProgressState> {
 
 fn live_deck_enabled() -> bool {
     std::io::stderr().is_terminal() && cli_verbose() == 0
+}
+
+/// Explicit opt-in keeps normal stdout and single-document JSON commands intact.
+pub(crate) fn part_progress_enabled() -> bool {
+    std::env::var("WRIGHT_PROGRESS").as_deref() == Ok("jsonl-v1")
+}
+
+pub(crate) fn part_progress(phase: &str, part: &str, completed: usize, total: usize, done: bool) {
+    let record = serde_json::json!({
+        "phase": phase, "part": part, "completed": completed, "total": total, "done": done,
+    });
+    // A disconnected progress reader must not abort a target transaction.
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{record}").and_then(|_| out.flush());
+}
+
+/// The live deck spans every dependency wave, including on non-TTY launches.
+pub(crate) fn deploy_progress(part: &str, total: usize, done: bool) {
+    let completed = {
+        let mut state = lock();
+        let Some(deck) = state.deck.as_mut() else {
+            return;
+        };
+        deck.processed_parts += usize::from(done);
+        deck.processed_parts
+    };
+    part_progress("deploy", part, completed, total, done);
 }
 
 /// Whether an execution `LiveDeck` is currently active.

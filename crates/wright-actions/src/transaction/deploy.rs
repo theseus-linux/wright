@@ -7,6 +7,7 @@ use crate::error::{Result, WrightError};
 use crate::transaction::context::TransactionContext;
 use crate::transaction::fs::{collect_config_paths, collect_file_entries, copy_entries_to_root};
 use crate::transaction::hooks::{log_running_hook, read_hooks, run_deploy_script};
+use crate::util::progress;
 use wright_model::pipeline::{PlanOutcome, format_plan_triple, format_version_transition};
 use wright_model::version::{self, Version};
 use wright_part::archive;
@@ -179,7 +180,14 @@ pub async fn deploy_parts_with_explicit_targets(
         .map(|c| (&c.partinfo.name, &c.partinfo))
         .collect();
     let mut changed = HashSet::new();
+    let outputs = upcoming_outputs.filter(|_| progress::part_progress_enabled());
+    let report = |name: &str, done| {
+        if let Some(outputs) = outputs {
+            progress::deploy_progress(name, outputs.len(), done);
+        }
+    };
     for name in sorted_names {
+        report(&name, false);
         let started = std::time::Instant::now();
         let partinfo = owners[&name];
         let plan = &partinfo.plan.name;
@@ -236,6 +244,7 @@ pub async fn deploy_parts_with_explicit_targets(
                 changed.insert(plan);
             }
             result.elapsed += started.elapsed();
+            report(&name, true);
             continue;
         }
 
@@ -274,6 +283,7 @@ pub async fn deploy_parts_with_explicit_targets(
         .await?;
         changed.insert(plan);
         result.elapsed += started.elapsed();
+        report(&name, true);
     }
 
     for (name, result) in &mut batch.plans {

@@ -112,10 +112,23 @@ pub async fn execute_verify(
     }
 
     let mut failed: Vec<(String, Vec<String>)> = Vec::new();
-    for part in &parts {
+    let report = !json && crate::util::progress::part_progress_enabled();
+    for (index, part) in parts.iter().enumerate() {
+        if report {
+            crate::util::progress::part_progress("verify", &part.name, index, parts.len(), false);
+        }
         let issues = crate::transaction::verify_part(db, &part.name, root_dir).await?;
         if !issues.is_empty() {
             failed.push((part.name.clone(), issues));
+        }
+        if report {
+            crate::util::progress::part_progress(
+                "verify",
+                &part.name,
+                index + 1,
+                parts.len(),
+                true,
+            );
         }
     }
 

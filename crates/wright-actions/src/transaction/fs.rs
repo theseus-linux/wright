@@ -136,6 +136,48 @@ async fn move_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
 }
 
+// Bound both journal buffering and how far we look ahead. Never prewrite
+// across an overwrite: its backup, diversion or .wnew may change later paths.
+const CREATE_BATCH_SIZE: usize = 256;
+
+/// A dangling link is an existing destination. Only ENOENT permits
+/// journaling a new name.
+async fn destination_metadata(path: &Path) -> Result<Option<std::fs::Metadata>> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(WrightError::context(
+            format!("failed to inspect {}", path.display()),
+            e,
+        )),
+    }
+}
+
+async fn prepare_absent_prefix<'a>(
+    entries: impl Iterator<Item = &'a FileEntry>,
+    root: &Path,
+    tx: &FsTransaction,
+) -> Result<usize> {
+    let mut paths = Vec::new();
+    for entry in entries.take(CREATE_BATCH_SIZE) {
+        let path = root.join(entry.path.trim_start_matches('/'));
+        if destination_metadata(&path).await?.is_some() {
+            break;
+        }
+        paths.push((path, entry.file_type == FileType::Directory));
+        // Creating a symlink can change where a later path resolves. Never
+        // give crash recovery an unchecked name to unlink through that link.
+        if entry.file_type == FileType::Symlink {
+            break;
+        }
+    }
+    let count = paths.len();
+    if count != 0 {
+        tx.prepare_creations(paths)?;
+    }
+    Ok(count)
+}
+
 /// Install `entries` into `root_dir`, journaling every mutation through the
 /// unified [`FsTransaction`] so the whole operation can be undone.
 ///
@@ -151,44 +193,59 @@ pub(super) async fn copy_entries_to_root(
     original_hashes: &HashMap<String, String>,
     divert_paths: &HashSet<String>,
 ) -> Result<Vec<String>> {
-    // --- Phase 1: create directories ---
-    for entry in entries {
-        if entry.file_type != FileType::Directory {
-            continue;
-        }
-        let relative = entry.path.trim_start_matches('/');
-        let dest_path = root_dir.join(relative);
-        if tokio::fs::metadata(&dest_path).await.is_err() {
-            tokio::fs::create_dir_all(&dest_path).await.map_err(|e| {
-                WrightError::context(
-                    format!("failed to create directory {}", dest_path.display()),
-                    e,
-                )
-            })?;
-            tx.record_created(dest_path.clone(), true)?;
-        }
-        // Normalize directory permissions on rootfs to ensure traversability (0755),
-        // preventing ambient sudo umask (0077) from polluting rootfs directories.
-        let target_mode = match entry.file_mode {
-            Some(m) => wright_part::compression::canonicalize_dir_mode(m as u32),
-            None => 0o755,
-        };
-        let _ =
-            tokio::fs::set_permissions(&dest_path, std::fs::Permissions::from_mode(target_mode))
-                .await;
-    }
-
-    // --- Phase 2: install files and symlinks ---
+    // Create directories before files and links. Both phases retain their
+    // original traversal order, so reverse replay visits children first.
+    let dirs = entries
+        .iter()
+        .filter(|e| e.file_type == FileType::Directory);
+    let files = entries
+        .iter()
+        .filter(|e| e.file_type != FileType::Directory);
+    let mut ordered = dirs.chain(files);
     let mut preserved_configs = Vec::new();
-
-    for entry in entries {
+    let mut remaining = 0;
+    while let Some(entry) = ordered.next() {
+        if remaining == 0 {
+            remaining =
+                prepare_absent_prefix(std::iter::once(entry).chain(ordered.clone()), root_dir, tx)
+                    .await?;
+        }
+        let prepared = remaining > 0;
+        remaining = remaining.saturating_sub(1);
+        let relative = entry.path.trim_start_matches('/');
+        let dest_path = root_dir.join(relative);
+        let existing = destination_metadata(&dest_path).await?;
+        if prepared && existing.is_some() {
+            return Err(WrightError::DeployError(format!(
+                "destination appeared during deploy: {}",
+                dest_path.display()
+            )));
+        }
         if entry.file_type == FileType::Directory {
+            if prepared || tokio::fs::metadata(&dest_path).await.is_err() {
+                tokio::fs::create_dir_all(&dest_path).await.map_err(|e| {
+                    WrightError::context(
+                        format!("failed to create directory {}", dest_path.display()),
+                        e,
+                    )
+                })?;
+                tx.finish_creation(dest_path.clone(), true, prepared)?;
+            }
+            // Normalize directory permissions on rootfs to ensure traversability (0755),
+            // preventing ambient sudo umask (0077) from polluting rootfs directories.
+            let target_mode = match entry.file_mode {
+                Some(m) => wright_part::compression::canonicalize_dir_mode(m as u32),
+                None => 0o755,
+            };
+            let _ = tokio::fs::set_permissions(
+                &dest_path,
+                std::fs::Permissions::from_mode(target_mode),
+            )
+            .await;
             continue;
         }
 
-        let relative = entry.path.trim_start_matches('/');
         let src_path = extract_dir.join(relative);
-        let dest_path = root_dir.join(relative);
 
         if entry.file_type == FileType::Symlink {
             let link_target: PathBuf = match entry.file_hash {
@@ -204,7 +261,7 @@ pub(super) async fn copy_entries_to_root(
                 },
             };
 
-            if let Ok(existing_meta) = tokio::fs::symlink_metadata(&dest_path).await {
+            if let Some(existing_meta) = existing {
                 if existing_meta.file_type().is_symlink() {
                     if let Ok(target) = tokio::fs::read_link(&dest_path).await {
                         tx.record_symlink_replaced(
@@ -243,11 +300,11 @@ pub(super) async fn copy_entries_to_root(
                     e,
                 ));
             }
-            tx.record_created(dest_path, false)?;
+            tx.finish_creation(dest_path, false, prepared)?;
         } else {
             // Regular file
             if config_paths.contains(&entry.path)
-                && let Ok(existing_meta) = tokio::fs::symlink_metadata(&dest_path).await
+                && let Some(ref existing_meta) = existing
             {
                 // Three-way config merge (original / current / incoming):
                 // - current == incoming: already identical on disk -> silent no-op.
@@ -336,9 +393,7 @@ pub(super) async fn copy_entries_to_root(
                 divert_name.push(".wright-diverted");
                 let divert_path = PathBuf::from(divert_name);
 
-                if tokio::fs::metadata(&dest_path).await.is_ok()
-                    || tokio::fs::symlink_metadata(&dest_path).await.is_ok()
-                {
+                if existing.is_some() {
                     tx.move_aside(&dest_path, &divert_path).await?;
                 }
 
@@ -360,9 +415,9 @@ pub(super) async fn copy_entries_to_root(
                     )
                     .await;
                 }
-                tx.record_created(dest_path, false)?;
+                tx.finish_creation(dest_path, false, prepared)?;
             } else {
-                if let Ok(existing_meta) = tokio::fs::symlink_metadata(&dest_path).await {
+                if let Some(existing_meta) = existing {
                     if existing_meta.is_file() {
                         tx.back_up(&dest_path).await?;
                     } else if existing_meta.file_type().is_symlink() {
@@ -396,7 +451,7 @@ pub(super) async fn copy_entries_to_root(
                     )
                     .await;
                 }
-                tx.record_created(dest_path, false)?;
+                tx.finish_creation(dest_path, false, prepared)?;
             }
         }
     }
@@ -491,6 +546,42 @@ mod tests {
             entries.iter().any(|e| e.path == "/usr/share/doc/.ABIINFO"),
             "nested file /usr/share/doc/.ABIINFO must be preserved as payload"
         );
+    }
+
+    #[tokio::test]
+    async fn fresh_tree_journals_and_rolls_back_files_links_and_directories() {
+        let root = tempdir().unwrap();
+        let extract = tempdir().unwrap();
+        let payload = extract.path().join("usr/share/data");
+        std::fs::create_dir_all(&payload).unwrap();
+        for i in 0..256 {
+            std::fs::write(payload.join(format!("item-{i}")), b"new").unwrap();
+        }
+        std::os::unix::fs::symlink("item-0", payload.join("link")).unwrap();
+        let entries = collect_file_entries(extract.path(), &dummy_partinfo()).unwrap();
+        let mut tx = FsTransaction::begin(root.path(), "fresh", &[]).unwrap();
+        copy_entries_to_root(
+            &entries,
+            extract.path(),
+            root.path(),
+            &mut tx,
+            &HashSet::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap();
+        let journal = root
+            .path()
+            .join("var/lib/wright/rollback/tx-fresh/journal.jsonl");
+        let lines = std::fs::read_to_string(journal).unwrap();
+        assert_eq!(lines.lines().count(), 1 + entries.len());
+        assert_eq!(
+            std::fs::read(root.path().join("usr/share/data/link")).unwrap(),
+            b"new"
+        );
+        tx.rollback_blocking();
+        assert!(!root.path().join("usr").exists());
     }
 
     #[tokio::test]

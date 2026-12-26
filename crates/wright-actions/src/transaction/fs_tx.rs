@@ -17,8 +17,8 @@
 //! - **Backups are same-inode moves** (`rename(2)`), so a backup or restore is
 //!   a single atomic step with no window in which the data exists in neither
 //!   place. Cross-filesystem targets fall back to copy + fsync + unlink.
-//! - **Write-ahead**: each intent is appended and `fsync`-ed before the
-//!   mutation it describes.
+//! - **Write-ahead**: adjacent creations of absent paths can share a sync.
+//!   Their individual journal lines are durable before the first creation.
 //! - **Directories are never relocated.** Ownership is per exact path, so a
 //!   directory entry says nothing about its contents; a directory is only
 //!   removed when empty, and only created-emptiness is rolled back.
@@ -173,6 +173,16 @@ impl FsTransaction {
     }
 
     fn append(&self, line: &JournalLine) -> Result<()> {
+        self.append_lines(std::iter::once(line))
+    }
+
+    fn append_lines<'a>(&self, lines: impl Iterator<Item = &'a JournalLine>) -> Result<()> {
+        let mut bytes = Vec::new();
+        for line in lines {
+            serde_json::to_writer(&mut bytes, line)
+                .map_err(|e| WrightError::context("failed to serialize journal line", e))?;
+            bytes.push(b'\n');
+        }
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -186,13 +196,27 @@ impl FsTransaction {
                     e,
                 )
             })?;
-        let json = serde_json::to_string(line)
-            .map_err(|e| WrightError::context("failed to serialize journal line", e))?;
-        writeln!(f, "{json}")
+        f.write_all(&bytes)
             .map_err(|e| WrightError::context("failed to write transaction journal", e))?;
         f.sync_data()
             .map_err(|e| WrightError::context("failed to fsync transaction journal", e))?;
         Ok(())
+    }
+
+    /// Write ahead only for paths known absent. A crash may leave a suffix
+    /// uncreated: recovery's unlink/rmdir of missing names is a no-op.
+    pub(super) fn prepare_creations(&self, paths: Vec<(PathBuf, bool)>) -> Result<()> {
+        let lines: Vec<_> = paths
+            .into_iter()
+            .map(|(path, is_dir)| {
+                if is_dir {
+                    JournalLine::DirCreated { path }
+                } else {
+                    JournalLine::FileCreated { path }
+                }
+            })
+            .collect();
+        self.append_lines(lines.iter())
     }
 
     /// Record that `path` was created. `is_dir` selects the undo verb.
@@ -204,6 +228,25 @@ impl FsTransaction {
             self.append(&JournalLine::FileCreated { path: path.clone() })?;
             self.entries.push(Entry::FileCreated(path));
         }
+        Ok(())
+    }
+
+    /// In-process rollback only undoes completed creations, even if a
+    /// later path in a prepared batch failed or was never attempted.
+    pub(super) fn finish_creation(
+        &mut self,
+        path: PathBuf,
+        is_dir: bool,
+        prepared: bool,
+    ) -> Result<()> {
+        if !prepared {
+            return self.record_created(path, is_dir);
+        }
+        self.entries.push(if is_dir {
+            Entry::DirCreated(path)
+        } else {
+            Entry::FileCreated(path)
+        });
         Ok(())
     }
 
