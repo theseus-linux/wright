@@ -149,15 +149,19 @@ user only pays the cost of re-deploying.
 
 ---
 
-## Per-Part Rollback Journal (unchanged)
+## Per-Part Rollback Journal
 
-`FsTransaction` (`crates/wright-actions/src/transaction/fs_tx.rs`) remains active as the
-lowest-level safety net for individual file mutations within each
-`TransactionContext`.  It tracks every file creation, backup, and symlink
-change in a JSON-Lines journal (`journal.jsonl` under `<root>/var/lib/wright/rollback/`),
-`fsync`-ed before each mutation.  On failure or crash recovery, the journal is
-replayed in reverse order to restore the previous filesystem state.
+The delivery WAL tracks which parts need deployment. Within each part,
+`FsTransaction` records how to undo individual changes in `journal.jsonl`
+under `<root>/var/lib/wright/rollback/`.
 
-This is now a *nested* safety net inside the delivery-level WAL.  The WAL
-tracks *which parts* need deployment; the rollback journal tracks *how* each
-part's files can be undone.
+When installing consecutive new paths, Wright writes one JSON line per
+path and syncs up to 256 lines together before creating the first entry.
+An existing path, including a dangling link, stops the batch so Wright can
+handle backups, diversions and configuration conflicts in order. A newly
+created symlink ends its batch because it can change how later paths resolve.
+
+On failure, Wright undoes the changes it completed in reverse order.
+After a crash, recovery checks the registry to decide whether to keep the
+changes. If it rolls back a partially applied batch, reverse replay skips
+missing names and removes newly created directories only when empty.

@@ -462,8 +462,11 @@ pub(super) async fn copy_entries_to_root(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transaction::{FsIntent, recover_transactions};
+    use std::os::unix::fs::symlink;
     use tempfile::tempdir;
     use wright_part::archive::{ARCHIVE_METADATA_FILES, PartInfo, PlanMetadata};
+    use wright_registry::database::InstalledDb;
 
     fn dummy_partinfo() -> PartInfo {
         PartInfo {
@@ -557,7 +560,7 @@ mod tests {
         for i in 0..256 {
             std::fs::write(payload.join(format!("item-{i}")), b"new").unwrap();
         }
-        std::os::unix::fs::symlink("item-0", payload.join("link")).unwrap();
+        symlink("item-0", payload.join("link")).unwrap();
         let entries = collect_file_entries(extract.path(), &dummy_partinfo()).unwrap();
         let mut tx = FsTransaction::begin(root.path(), "fresh", &[]).unwrap();
         copy_entries_to_root(
@@ -582,6 +585,119 @@ mod tests {
         );
         tx.rollback_blocking();
         assert!(!root.path().join("usr").exists());
+    }
+
+    #[tokio::test]
+    async fn journal_write_failure_prevents_the_first_creation() {
+        let root = tempdir().unwrap();
+        let extract = tempdir().unwrap();
+        std::fs::create_dir(extract.path().join("new")).unwrap();
+        std::fs::write(extract.path().join("new/data"), b"payload").unwrap();
+        let entries = collect_file_entries(extract.path(), &dummy_partinfo()).unwrap();
+        let mut tx = FsTransaction::begin(root.path(), "failed", &[]).unwrap();
+        let journal = root
+            .path()
+            .join("var/lib/wright/rollback/tx-failed/journal.jsonl");
+        std::fs::remove_file(&journal).unwrap();
+        std::fs::create_dir(&journal).unwrap();
+
+        let err = copy_entries_to_root(
+            &entries,
+            extract.path(),
+            root.path(),
+            &mut tx,
+            &HashSet::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("transaction journal"));
+        assert!(!root.path().join("new").exists());
+        assert!(extract.path().join("new/data").exists());
+    }
+
+    #[tokio::test]
+    async fn crash_recovers_partial_batch_and_earlier_overwrites() {
+        let root = tempdir().unwrap();
+        let extract = tempdir().unwrap();
+        let dest = root.path();
+        let src = extract.path();
+        std::fs::write(dest.join("a"), b"original").unwrap();
+        symlink("missing", dest.join("b")).unwrap();
+        std::fs::write(dest.join("c"), b"diverted").unwrap();
+        std::fs::create_dir(src.join("new")).unwrap();
+        for path in ["a", "b", "c", "new/one", "new/two", "new/unreached"] {
+            std::fs::write(src.join(path), b"incoming").unwrap();
+        }
+        let entries = collect_file_entries(src, &dummy_partinfo()).unwrap();
+        std::fs::remove_file(src.join("new/two")).unwrap();
+        let mut tx =
+            FsTransaction::begin(dest, "partial", &[FsIntent::install("app", Some("new"))])
+                .unwrap();
+        let err = copy_entries_to_root(
+            &entries,
+            src,
+            dest,
+            &mut tx,
+            &HashSet::new(),
+            &HashMap::new(),
+            &HashSet::from(["/c".to_string()]),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("new/two"));
+        assert!(dest.join("new/one").is_file());
+        assert!(!dest.join("new/unreached").exists());
+        let journal = dest.join("var/lib/wright/rollback/tx-partial/journal.jsonl");
+        assert!(
+            std::fs::read_to_string(journal)
+                .unwrap()
+                .contains("new/unreached")
+        );
+        std::mem::forget(tx); // simulate a crash before rollback
+
+        let db = InstalledDb::open_in_memory().await.unwrap();
+        assert_eq!(recover_transactions(dest, &db).await.unwrap(), 1);
+        assert_eq!(std::fs::read(dest.join("a")).unwrap(), b"original");
+        assert_eq!(
+            std::fs::read_link(dest.join("b")).unwrap(),
+            Path::new("missing")
+        );
+        assert_eq!(std::fs::read(dest.join("c")).unwrap(), b"diverted");
+        assert!(!dest.join("c.wright-diverted").exists());
+        assert!(!dest.join("new").exists());
+        assert_eq!(recover_transactions(dest, &db).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn crash_after_new_link_cannot_unlink_an_existing_file_through_it() {
+        let root = tempdir().unwrap();
+        let dest = root.path();
+        std::fs::create_dir(dest.join("saved")).unwrap();
+        std::fs::write(dest.join("saved/data"), b"keep").unwrap();
+        symlink("a", dest.join("b")).unwrap();
+        let extract = tempdir().unwrap();
+        symlink("saved", extract.path().join("a")).unwrap();
+        std::fs::create_dir(extract.path().join("b")).unwrap();
+        std::fs::write(extract.path().join("b/data"), b"new").unwrap();
+        let entries = collect_file_entries(extract.path(), &dummy_partinfo()).unwrap();
+        let files = entries
+            .iter()
+            .filter(|e| e.file_type != FileType::Directory);
+        let tx =
+            FsTransaction::begin(dest, "link", &[FsIntent::install("app", Some("new"))]).unwrap();
+        assert!(!dest.join("b/data").exists());
+        assert_eq!(prepare_absent_prefix(files, dest, &tx).await.unwrap(), 1);
+        symlink("saved", dest.join("a")).unwrap();
+        assert!(dest.join("b/data").exists());
+        std::mem::forget(tx);
+
+        let db = InstalledDb::open_in_memory().await.unwrap();
+        assert_eq!(recover_transactions(dest, &db).await.unwrap(), 1);
+        assert_eq!(std::fs::read(dest.join("saved/data")).unwrap(), b"keep");
+        assert!(!dest.join("a").is_symlink());
+        assert!(dest.join("b").is_symlink());
     }
 
     #[tokio::test]

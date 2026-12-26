@@ -1556,6 +1556,58 @@ script = "echo forged >> {} && install -Dm644 /dev/null ${{STAGING_DIR}}/usr/sha
         "offline launch must not create forge workspaces"
     );
 
+    // An installer can track the same offline deployment on a pipe. Neither
+    // progress nor diagnostics may disturb the single --json report.
+    let cli = super::support::TestRoot::new();
+    let command = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_wright"));
+        cmd.env("WRIGHT_PROGRESS", "jsonl-v1")
+            .arg("--config")
+            .arg(&cli.config)
+            .arg("--root")
+            .arg(&cli.root);
+        cmd
+    };
+    let launch = command()
+        .args(["launch", "--allow-directory", "--isolated-plans", "--plans"])
+        .arg(&repo)
+        .arg("--prebuilt")
+        .arg(&prebuilt_dir)
+        .args(["--no-build", "--exact", "@core"])
+        .output()
+        .unwrap();
+    let verify = command().args(["doctor", "--verify"]).output().unwrap();
+    for (phase, out) in [("deploy", launch), ("verify", verify)] {
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lines: Vec<serde_json::Value> = std::str::from_utf8(&out.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        for (i, line) in lines.iter().enumerate() {
+            assert_eq!(
+                line,
+                &serde_json::json!({
+                    "phase": phase, "part": "core-pkg", "completed": i, "total": 1, "done": i == 1,
+                })
+            );
+        }
+    }
+    let json = command()
+        .args(["doctor", "--verify", "--json"])
+        .output()
+        .unwrap();
+    assert!(json.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&json.stdout).unwrap()["checked"],
+        1
+    );
+
     // 3. Offline launch with an empty prebuilt directory fails fast.
     let empty_prebuilt = temp.path().join("empty-prebuilt");
     fs::create_dir_all(&empty_prebuilt).unwrap();

@@ -172,6 +172,21 @@ wright launch --root /mnt/new --plans ./plans @core
 wright launch --root /mnt/new --plans ./plans --no-cache glibc
 ```
 
+For installer progress, set `WRIGHT_PROGRESS=jsonl-v1` on `wright launch`
+and `wright doctor --verify`. Wright flushes one JSON object per line to
+stdout as each part starts and finishes. Diagnostics stay on stderr.
+
+```json
+{"phase":"deploy","part":"musl","completed":0,"total":26,"done":false}
+{"phase":"deploy","part":"musl","completed":1,"total":26,"done":true}
+```
+
+`phase` is `deploy` or `verify`. The counters track processed parts within
+that phase across dependency batches. `done` refers to the named part.
+Check the command exit status for the overall result, since hooks or
+integrity checks can still fail. `doctor --verify --json` always writes a
+single report and suppresses progress.
+
 | Flag | Description |
 |------|-------------|
 | `--folio <FILE>` | Path to a single folio manifest (conflicts with `--plans`, `--isolated-plans`, and positional targets) |
