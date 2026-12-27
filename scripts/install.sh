@@ -103,6 +103,12 @@ run() {
     $SUDO "$@"
 }
 
+remove_man_pages() {
+    if [ -d "$MANDIR" ]; then
+        run find "$MANDIR" -maxdepth 1 -type f \( -name 'wright.1' -o -name 'wright-*.1' \) -delete
+    fi
+}
+
 if [ "$UNINSTALL" -eq 1 ]; then
     # Refuse to delete files a wright package owns; that would leave the
     # package database pointing at missing files.
@@ -113,7 +119,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
     info "Removing wright from $DESTDIR$PREFIX"
     run rm -f "$BINDIR/wright" \
         "$BASHDIR/wright" "$ZSHDIR/_wright" "$FISHDIR/wright.fish"
-    run find "$MANDIR" -maxdepth 1 -name 'wright*.1' -type f -exec rm -f {} + 2>/dev/null || true
+    remove_man_pages
     info "Done. Configuration and state under $SYSCONFDIR/wright and /var/lib/wright were left in place."
     exit 0
 fi
@@ -132,12 +138,12 @@ BIN=$TARGET_DIR/release/wright
 info "Installing binary to $BINDIR"
 run install -Dm755 "$BIN" "$BINDIR/wright"
 
-if ls "$TARGET_DIR"/man/wright*.1 >/dev/null 2>&1; then
+if [ -f "$TARGET_DIR/man/wright.1" ]; then
     info "Installing man pages to $MANDIR"
     run install -d "$MANDIR"
     # Drop pages for subcommands that no longer exist before copying new ones.
-    run find "$MANDIR" -maxdepth 1 -name 'wright*.1' -type f -exec rm -f {} +
-    run install -m644 "$TARGET_DIR"/man/wright*.1 "$MANDIR/"
+    remove_man_pages
+    run install -m644 "$TARGET_DIR/man/wright.1" "$TARGET_DIR"/man/wright-*.1 "$MANDIR/"
 else
     info "No man pages in $TARGET_DIR/man; skipping"
 fi
@@ -154,7 +160,7 @@ fi
 
 if [ "$WITH_CONFIG" -eq 1 ]; then
     run install -d "$CONFDIR/conf.d" "$CONFDIR/repos.d"
-    if [ -e "$CONFDIR/config.toml" ]; then
+    if [ -e "$CONFDIR/config.toml" ] || [ -L "$CONFDIR/config.toml" ]; then
         info "Keeping existing $CONFDIR/config.toml"
     else
         info "Installing default config to $CONFDIR/config.toml"

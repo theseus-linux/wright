@@ -75,10 +75,12 @@ jobs:
             prerelease="true"
           fi
 
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
-          echo "target=x86_64-unknown-linux-gnu" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=${tag}"
+            echo "version=${version}"
+            echo "prerelease=${prerelease}"
+            echo "target=x86_64-unknown-linux-gnu"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -98,9 +100,15 @@ jobs:
       - name: Build release binary
         env:
           TARGET: ${{ steps.meta.outputs.target }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          set -euo pipefail
           cargo build --release --locked --target "$TARGET"
-          "target/${TARGET}/release/wright" --version
+          actual=$("target/${TARGET}/release/wright" --version)
+          if [ "$actual" != "wright $VERSION" ]; then
+            echo "::error::Unexpected binary version: $actual"
+            exit 1
+          fi
 
       - name: Package release archive and checksums
         env:
@@ -117,7 +125,7 @@ jobs:
           install -Dm755 "target/${TARGET}/release/wright" "${stage}/bin/wright"
 
           install -d "${stage}/share/man/man1"
-          install -m644 target/man/wright*.1 "${stage}/share/man/man1/"
+          install -m644 target/man/wright.1 target/man/wright-*.1 "${stage}/share/man/man1/"
 
           install -Dm644 target/completions/wright.bash "${stage}/share/bash-completion/completions/wright"
           install -Dm644 target/completions/_wright "${stage}/share/zsh/site-functions/_wright"
@@ -144,8 +152,9 @@ jobs:
             in_section { print }
           ' CHANGELOG.md > dist/release-notes.md
 
-          if [ ! -s dist/release-notes.md ]; then
-            rm -f dist/release-notes.md
+          if ! grep -q '[^[:space:]]' dist/release-notes.md; then
+            echo "::error::Missing changelog entry for $VERSION"
+            exit 1
           fi
 
       - name: Publish GitHub Release
@@ -160,20 +169,23 @@ jobs:
           archive="dist/wright-${TAG}-${TARGET}.tar.gz"
           checksums="dist/SHA256SUMS"
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$archive" "$checksums" --clobber
-            if [ -f dist/release-notes.md ]; then
-              gh release edit "$TAG" --notes-file dist/release-notes.md
+          # A manual run can start on a branch. Pin a new tag to the
+          # checked-out commit and reject any existing tag at another commit.
+          commit=$(git rev-parse HEAD)
+          remote=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          args=(release create "$TAG" "$archive" "$checksums" --title "$TAG"
+                --notes-file dist/release-notes.md)
+          if [ -n "$remote" ]; then
+            tagged=$(awk '/\^\{\}$/ { peeled=$1 } NR==1 { direct=$1 } END { print peeled ? peeled : direct }' <<< "$remote")
+            if [ "$tagged" != "$commit" ]; then
+              echo "::error::$TAG does not point to the built commit"
+              exit 1
             fi
+            args+=(--verify-tag)
           else
-            args=(release create "$TAG" "$archive" "$checksums" --title "$TAG")
-            if [ "$PRERELEASE" = "true" ]; then
-              args+=(--prerelease)
-            fi
-            if [ -f dist/release-notes.md ]; then
-              args+=(--notes-file dist/release-notes.md)
-            else
-              args+=(--generate-notes)
-            fi
-            gh "${args[@]}"
+            args+=(--target "$commit")
           fi
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"

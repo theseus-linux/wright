@@ -1366,3 +1366,86 @@ retry_count = 3
         "resume should skip the already completed dependency build"
     );
 }
+
+#[test]
+fn cli_rechecks_staging_inputs_on_rebuild() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let plan = dir.join("plans/demo");
+    std::fs::create_dir_all(&plan).unwrap();
+    let config = dir.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"
+[general]
+plans_dir = "{dir}/plans"
+parts_dir = "{dir}/parts"
+source_dir = "{dir}/sources"
+store_dir = "{dir}/store"
+db_path = "{dir}/db/wright.db"
+logs_dir = "{dir}/logs"
+ledger_dir = "{dir}/ledger"
+executors_dir = "{dir}/executors"
+[build]
+forge_dir = "{dir}/forge"
+default_isolation = "none"
+"#,
+            dir = dir.display()
+        ),
+    )
+    .unwrap();
+
+    let build = |value: &str, args: &[&str]| {
+        std::fs::write(
+            plan.join("plan.toml"),
+            format!(
+                r#"
+name = "demo"
+version = "1.0.0"
+release = 1
+description = "checkpoint inputs"
+license = "MIT"
+arch = "x86_64"
+
+[pipeline.staging]
+script = 'echo "{value}" > "$STAGING_DIR/result"'
+"#
+            ),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_wright"))
+            .arg("--config")
+            .arg(&config)
+            .args(["build", "demo"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::read_to_string(dir.join("forge/demo-1.0.0/staging/result")).unwrap()
+    };
+    assert_eq!(build("first", &[]), "first\n");
+    assert_eq!(build("second", &[]), "second\n");
+    let target = dir.join("target");
+    std::fs::create_dir(&target).unwrap();
+    let script = "${WRIGHT_SYSROOT:-native}";
+    assert_eq!(
+        build(script, &["--target-sysroot", target.to_str().unwrap()]),
+        format!("{}\n", target.display())
+    );
+    assert_eq!(build(script, &[]), "native\n");
+    let defaults = std::fs::read_to_string(&config).unwrap();
+    let script = "${DEMO_FLAG:-default}";
+    std::fs::write(
+        &config,
+        format!("{defaults}\n[build.env]\nDEMO_FLAG = 'custom'\n"),
+    )
+    .unwrap();
+    assert_eq!(build(script, &[]), "custom\n");
+    std::fs::write(&config, defaults).unwrap();
+    assert_eq!(build(script, &[]), "default\n");
+}

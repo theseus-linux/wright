@@ -156,17 +156,19 @@ impl Checkpoint {
         keys.sort();
         for k in keys {
             if let Some(v) = stage_env.get(k) {
-                h.update(k.as_bytes());
-                h.update(b"=");
-                h.update(v.as_bytes());
-                h.update(b"\n");
+                // Values can contain newlines and additional KEY=value text.
+                for field in [k, v] {
+                    h.update((field.len() as u64).to_le_bytes());
+                    h.update(field.as_bytes());
+                }
             }
         }
         h.update(prev_hash.as_bytes());
         format!("{:x}", h.finalize())
     }
 
-    pub fn compute_expected_hashes(
+    #[cfg(test)]
+    fn compute_expected_hashes(
         stage_order: &[String],
         stage_config: &std::collections::HashMap<
             String,

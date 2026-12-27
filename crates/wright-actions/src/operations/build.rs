@@ -8,7 +8,7 @@ use tracing::info;
 use tokio::sync::Semaphore;
 
 use crate::config::GlobalConfig;
-use crate::foundry::{CHARGE_STAGES, FetchOptions, ForgeOptions, Foundry, SourceDigest};
+use crate::foundry::{CHARGE_STAGES, FetchOptions, ForgeOptions, Foundry};
 use crate::operations::drive::drive_batches;
 use crate::resolve::{BuildExecutionPlan, BuildPlanOptions, DepDomain, create_execution_plan};
 use crate::util::progress::{LiveDeckGuard, deck_fail_plan, deck_finish_plan, deck_start_node};
@@ -435,24 +435,18 @@ pub async fn execute_build(
                     .to_path_buf();
 
                 // A checkpoint hit skips forging, but a requested seal still runs.
-                // When declarative `[build.env]` or a custom `sysroot` is configured,
-                // let `Forge::run()` verify the full stage input hash chain rather
-                // than short-circuiting before `Forge`.
                 let reuse = !force
                     && !options.no_cache
                     && !options.clean
-                    && config.build.env.is_empty()
-                    && config.build.sysroot.is_none()
-                    && config.build.target_sysroot.is_none()
                     && options.stages.is_empty()
                     && options.force_stage.is_empty()
                     && options.until_stage.is_none()
                     && !fetch_only
-                    && staging_matches_checkpoint(
-                        &foundry.build_root(&manifest)?,
+                    && foundry.staging_matches_checkpoint(
                         &manifest,
                         &foundry.resolve_sources(&manifest, &plan_dir)?,
-                    );
+                        &extra_env,
+                    )?;
                 if reuse {
                     info!(
                         event = "build.short_circuited",
@@ -535,49 +529,4 @@ pub async fn execute_build(
     }
     deck.finish(started.elapsed(), 0);
     Ok(())
-}
-
-/// Verify that `staging/` on disk matches the output manifest stored in the
-/// checkpoint **and** that the checkpoint was built from the current sources
-/// (ADR-0054).  Returns `false` when there is no checkpoint, no recorded
-/// manifest, the recorded inputs differ from the current ones, or the on-disk
-/// tree does not match — in every such case the caller must run a real build
-/// rather than trust the short-circuit.
-fn staging_matches_checkpoint(
-    build_root: &std::path::Path,
-    manifest: &PlanManifest,
-    sources: &SourceDigest,
-) -> bool {
-    use crate::foundry::checkpoint::Checkpoint;
-    use crate::foundry::staging_manifest::compute_dir_manifest;
-
-    // A volatile plan has no content address, so no recorded output can be
-    // proven to belong to the current inputs.
-    if sources.is_volatile() {
-        return false;
-    }
-
-    let staging_dir = build_root.join("staging");
-    let checkpoint = match Checkpoint::load(
-        build_root.to_path_buf(),
-        &manifest.metadata.name,
-        manifest.metadata.version.as_deref().unwrap_or(""),
-        sources.as_str(),
-    ) {
-        Ok(ck) => ck,
-        Err(_) => return false,
-    };
-
-    if checkpoint.recorded_source_digest() != sources.as_str() {
-        return false;
-    }
-
-    let Some(stored) = checkpoint.output_manifest_hash("staging") else {
-        return false;
-    };
-
-    match compute_dir_manifest(&staging_dir) {
-        Ok(actual) => actual == stored,
-        Err(_) => false,
-    }
 }

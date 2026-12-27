@@ -158,47 +158,70 @@ impl Foundry {
     /// The sources contribute through their [`SourceDigest`], never through
     /// their declaration in the manifest — a plan that hashes its own text
     /// rather than its inputs is exactly the defect ADR-0054 closes.
-    pub fn compute_build_key(&self, manifest: &PlanManifest, sources: &SourceDigest) -> String {
+    pub fn compute_build_key(
+        &self,
+        manifest: &PlanManifest,
+        sources: &SourceDigest,
+    ) -> Result<String> {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
-        hasher.update(manifest.metadata.name.as_bytes());
-        hasher.update(
-            manifest
-                .metadata
-                .version
-                .as_deref()
-                .unwrap_or("")
-                .as_bytes(),
-        );
-        hasher.update(manifest.metadata.release.to_string().as_bytes());
-        hasher.update(b"\n-- sources --\n");
-        hasher.update(sources.as_str().as_bytes());
-        if let Some(sysroot) = &self.config.build.sysroot {
-            hasher.update(b"\n-- sysroot --\n");
-            hasher.update(sysroot.to_string_lossy().as_bytes());
+        let meta = &manifest.metadata;
+        for field in [
+            "wright-build-v2",
+            &meta.name,
+            meta.version.as_deref().unwrap_or(""),
+            &meta.release.to_string(),
+            &meta.arch,
+            sources.as_str(),
+        ] {
+            hasher.update(field);
+            hasher.update([0]);
         }
-        if self.config.build.target_sysroot.is_some() {
-            hasher.update(b"\n-- cross-sysroot --\n");
+        // Cross builds share a portable CAS key across launch directories (ADR-0077).
+        if let Some(root) = &self.config.build.sysroot {
+            hasher.update(b"sysroot:");
+            hasher.update(root.as_os_str().as_encoded_bytes());
+        } else if self.config.build.target_sysroot.is_some() {
+            hasher.update(b"cross");
         }
-        if !self.config.build.env.is_empty() {
-            hasher.update(b"\n-- build-env --\n");
-            for (k, v) in &self.config.build.env {
-                hasher.update(k.as_bytes());
-                hasher.update(b"=");
-                hasher.update(v.as_bytes());
-                hasher.update(b"\0");
+        hasher.update([0]);
+
+        // Use the same ordered hooks, executors, isolation and environment as
+        // checkpoint validation, without the local work and staging paths.
+        let env = self
+            .declared_env(manifest)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let isolation = self.default_isolation()?;
+        for phase in ["full", "mvp"] {
+            if phase == "mvp" && manifest.mvp.is_none() {
+                continue;
+            }
+            let order = forge::stage_order_for_manifest(manifest, Some(phase));
+            let hashes = forge::compute_expected_hashes(
+                manifest,
+                &order,
+                &env,
+                Some(phase),
+                &self.executors,
+                isolation,
+                sources.as_str(),
+            )?;
+            hasher.update(phase);
+            for name in order {
+                if let Some(hash) = hashes.get(&name) {
+                    hasher.update(hash);
+                }
             }
         }
-        let mut stage_names: Vec<_> = manifest.pipeline.keys().collect();
-        stage_names.sort();
-        for name in stage_names {
-            if let Some(stage) = manifest.pipeline.get(name) {
-                hasher.update(name.as_bytes());
-                hasher.update(stage.script.as_bytes());
-                hasher.update(stage.executor.as_bytes());
-            }
-        }
-        format!("{:x}", hasher.finalize())
+        Ok(format!("{:x}", hasher.finalize()))
+    }
+
+    fn declared_env<'a>(
+        &'a self,
+        manifest: &'a PlanManifest,
+    ) -> impl Iterator<Item = (&'a String, &'a String)> {
+        self.config.build.env.iter().chain(&manifest.options.env)
     }
 
     pub fn build_root(&self, manifest: &PlanManifest) -> Result<PathBuf> {
@@ -444,31 +467,12 @@ impl Foundry {
             .or(self.config.build.nproc_per_isolation)
             .unwrap_or(total_cpus);
 
-        let target_dir = build_root.join("target");
-
-        let mut vars = variables::standard_variables(variables::VariableContext {
-            name: &manifest.metadata.name,
-            version: manifest.metadata.version.as_deref().unwrap_or(""),
-            release: manifest.metadata.release,
-            arch: &manifest.metadata.arch,
-            workdir: &target_dir.to_string_lossy(),
-            part_dir: &staging_dir.to_string_lossy(),
-            main_part_name: &manifest.metadata.name,
-            main_part_dir: &staging_dir.to_string_lossy(),
-        });
-
-        for (k, v) in &self.config.build.env {
-            vars.insert(k.clone(), v.clone());
-        }
-        for (k, v) in &manifest.options.env {
-            vars.insert(k.clone(), v.clone());
-        }
-        vars.extend(opts.extra_env.iter().map(|(k, v)| (k.clone(), v.clone())));
+        let vars = self.stage_variables(manifest, &build_root, &opts.extra_env);
 
         let mut forge = crate::foundry::forge::Forge::new(ForgeContext {
             manifest,
             source_dir: charge.dir.clone(),
-            vars: vars.clone(),
+            vars,
             working_dir: &build_root,
             logs_dir: &logs_dir,
             base_root: base_root.to_path_buf(),
@@ -547,6 +551,92 @@ impl Foundry {
         })
     }
 
+    fn stage_variables(
+        &self,
+        manifest: &PlanManifest,
+        build_root: &Path,
+        extra_env: &HashMap<String, String>,
+    ) -> HashMap<String, String> {
+        let staging_dir = build_root.join("staging");
+        let target_dir = build_root.join("target");
+
+        let mut vars = variables::standard_variables(variables::VariableContext {
+            name: &manifest.metadata.name,
+            version: manifest.metadata.version.as_deref().unwrap_or(""),
+            release: manifest.metadata.release,
+            arch: &manifest.metadata.arch,
+            workdir: &target_dir.to_string_lossy(),
+            part_dir: &staging_dir.to_string_lossy(),
+            main_part_name: &manifest.metadata.name,
+            main_part_dir: &staging_dir.to_string_lossy(),
+        });
+
+        for (k, v) in self.declared_env(manifest).chain(extra_env) {
+            vars.insert(k.clone(), v.clone());
+        }
+        vars
+    }
+
+    fn checkpoint_inputs(
+        &self,
+        manifest: &PlanManifest,
+        build_root: &Path,
+        digest: &SourceDigest,
+        extra_env: &HashMap<String, String>,
+    ) -> Result<(Vec<String>, HashMap<String, String>)> {
+        let phase = extra_env.get("WRIGHT_BUILD_PHASE").map(String::as_str);
+        let mut order = forge::stage_order_for_manifest(manifest, phase);
+        let expected = forge::compute_expected_hashes(
+            manifest,
+            &order,
+            &self.stage_variables(manifest, build_root, extra_env),
+            phase,
+            &self.executors,
+            self.default_isolation()?,
+            &forge::checkpoint_seed(
+                digest,
+                self.build_base_root(),
+                self.config.build.target_sysroot.as_deref(),
+            ),
+        )?;
+        order.retain(|stage| expected.contains_key(stage));
+        Ok((order, expected))
+    }
+
+    pub(crate) fn staging_matches_checkpoint(
+        &self,
+        manifest: &PlanManifest,
+        sources: &SourceDigest,
+        extra_env: &HashMap<String, String>,
+    ) -> Result<bool> {
+        if sources.is_volatile() {
+            return Ok(false);
+        }
+        let root = self.build_root(manifest)?;
+        let Ok(cp) = checkpoint::Checkpoint::load(
+            root.clone(),
+            &manifest.metadata.name,
+            manifest.metadata.version.as_deref().unwrap_or(""),
+            sources.as_str(),
+        ) else {
+            return Ok(false);
+        };
+        let Some(stored) = cp.output_manifest_hash("staging") else {
+            return Ok(false);
+        };
+        if cp.recorded_source_digest() != sources.as_str() {
+            return Ok(false);
+        }
+        let (order, expected) = self.checkpoint_inputs(manifest, &root, sources, extra_env)?;
+        if !expected.contains_key("staging") || cp.find_rewind_point(&order, &expected).is_some() {
+            return Ok(false);
+        }
+        Ok(
+            staging_manifest::compute_dir_manifest(&root.join("staging"))
+                .is_ok_and(|actual| actual == stored),
+        )
+    }
+
     /// Predict the start-to-end [`wright_model::pipeline::ExecutionRange`] for
     /// a plan before execution (ADR-0068), using the exact same CAS and
     /// hash-chain checkpoint predicates that the executor relies on.
@@ -600,46 +690,15 @@ impl Foundry {
             return ExecutionRange::span("fetch", end_step);
         }
 
-        let Ok(default_isolation) = self.default_isolation() else {
+        let extra_env = HashMap::from([("WRIGHT_BUILD_PHASE".into(), "full".into())]);
+        let Ok((active_stages, expected)) =
+            self.checkpoint_inputs(manifest, &build_root, &digest, &extra_env)
+        else {
             return ExecutionRange::span("fetch", end_step);
         };
-        let target_dir = build_root.join("target");
-        let staging_dir = build_root.join("staging");
-        let mut vars = variables::standard_variables(variables::VariableContext {
-            name: &manifest.metadata.name,
-            version,
-            release: manifest.metadata.release,
-            arch: &manifest.metadata.arch,
-            workdir: &target_dir.to_string_lossy(),
-            part_dir: &staging_dir.to_string_lossy(),
-            main_part_name: &manifest.metadata.name,
-            main_part_dir: &staging_dir.to_string_lossy(),
-        });
-        for (k, v) in &manifest.options.env {
-            vars.insert(k.clone(), v.clone());
-        }
-        vars.insert("WRIGHT_BUILD_PHASE".to_string(), "full".to_string());
-
-        let stage_order = crate::foundry::forge::stage_order_for_manifest(manifest, Some("full"));
-        let active_stages: Vec<String> = stage_order
-            .into_iter()
-            .filter(|s| manifest.pipeline.contains_key(s))
-            .collect();
         if active_stages.is_empty() {
             return ExecutionRange::span("fetch", end_step);
         }
-
-        let Ok(expected) = crate::foundry::forge::compute_expected_hashes(
-            manifest,
-            &active_stages,
-            &vars,
-            Some("full"),
-            &self.executors,
-            default_isolation,
-            digest.as_str(),
-        ) else {
-            return ExecutionRange::span("fetch", end_step);
-        };
 
         match cp.find_rewind_point(&active_stages, &expected) {
             None => {
@@ -751,17 +810,21 @@ script = "true"
         let foundry = Foundry::new(config);
         let manifest = local_manifest("demo.service");
 
-        let before = foundry.compute_build_key(
-            &manifest,
-            &foundry.resolve_sources(&manifest, &plan_dir).unwrap(),
-        );
+        let before = foundry
+            .compute_build_key(
+                &manifest,
+                &foundry.resolve_sources(&manifest, &plan_dir).unwrap(),
+            )
+            .unwrap();
 
         // Same length, different bytes, and a bumped mtime: content is what counts.
         std::fs::write(&unit, "ExecStart=/bin/new\n").unwrap();
-        let after = foundry.compute_build_key(
-            &manifest,
-            &foundry.resolve_sources(&manifest, &plan_dir).unwrap(),
-        );
+        let after = foundry
+            .compute_build_key(
+                &manifest,
+                &foundry.resolve_sources(&manifest, &plan_dir).unwrap(),
+            )
+            .unwrap();
 
         assert_ne!(
             before, after,
@@ -770,11 +833,41 @@ script = "true"
 
         // Re-resolving identical content (even after a re-stat) must be stable,
         // or every build would miss the CAS.
-        let stable = foundry.compute_build_key(
-            &manifest,
-            &foundry.resolve_sources(&manifest, &plan_dir).unwrap(),
-        );
+        let stable = foundry
+            .compute_build_key(
+                &manifest,
+                &foundry.resolve_sources(&manifest, &plan_dir).unwrap(),
+            )
+            .unwrap();
         assert_eq!(after, stable);
+    }
+
+    #[test]
+    fn build_key_tracks_environment_and_keeps_cross_roots_portable() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("input"), "data").unwrap();
+        let mut foundry = Foundry::new(GlobalConfig::default().rooted_for_target(root.path()));
+        let mut manifest = local_manifest("input");
+        let sources = foundry.resolve_sources(&manifest, root.path()).unwrap();
+        let key = |foundry: &Foundry, plan: &PlanManifest| {
+            foundry.compute_build_key(plan, &sources).unwrap()
+        };
+        let native = key(&foundry, &manifest);
+        foundry.config.build.target_sysroot = Some("/a".into());
+        let cross = key(&foundry, &manifest);
+        assert_ne!(native, cross);
+        foundry.config.build.target_sysroot = Some("/b".into());
+        assert_eq!(cross, key(&foundry, &manifest));
+        manifest.options.env.insert("CC".into(), "clang".into());
+        let plan_key = key(&foundry, &manifest);
+        assert_ne!(cross, plan_key);
+        manifest
+            .pipeline
+            .get_mut("compile")
+            .unwrap()
+            .env
+            .insert("CFLAGS".into(), "-O2".into());
+        assert_ne!(plan_key, key(&foundry, &manifest));
     }
 
     /// ADR-0054 `[INV-SRC-04]`: a plan with a non-content-addressable source is

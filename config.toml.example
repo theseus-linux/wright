@@ -53,6 +53,9 @@ inhibit_abi_rebuild = true
 
 # Optional isolated build sysroot (OverlayFS lower layer instead of host `/`).
 # sysroot = "/srv/theseus-sysroot"
+# Alternatively, run host tools with a target tree mounted read-only at
+# /sysroot under strict or relaxed isolation. Select only one sysroot mode.
+# target_sysroot = "/srv/theseus-target"
 
 # Optional declarative build environment injected into every pipeline stage.
 # [build.env]

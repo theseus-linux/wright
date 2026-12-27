@@ -47,7 +47,7 @@ Each part gets its own working directory under `forge_dir`
 │   ├── 03-compile/        # .o files and binaries
 │   ├── 04-check/          # (test-only)
 │   └── 05-staging/        # Files installed into the build tree
-├── staging/   # Convenience alias for final staging output
+├── staging/   # Files produced by the staging stage
 ├── outputs/   # Sliced output directories (hard-linked from staging/)
 │   └── default/  # Catch-all output
 ├── logs/      # Per-stage log files
@@ -150,17 +150,10 @@ path.
 
 ### Directory pipeline rules
 
-| Operation | `layers/` | `staging/` | `outputs/` | `logs/` | Checkpoints |
-|-----------|:------:|:------:|:------:|:------:|:------:|
-| Full build (key match) | **preserved** | recreated | recreated | recreated | **honored** (smart resume) |
-| Full build (key mismatch) | recreated | recreated | recreated | recreated | cleared |
-| `--stage=<s>` | preserved | recreated | recreated | recreated | ignored |
-| `--force` build | reuse if key matches | recreated | recreated | recreated | **ignored** |
-| `--fresh` then build | deleted first | recreated | recreated | recreated | cleared |
-| `--no-cache` build | **purged first** | recreated | recreated | recreated | cleared |
-
-On a build-cache hit, Wright skips `Fetch` and `Forge` and restores the cached
-archive directly into `parts_dir`.
+A verified staging hit preserves the workspace. When Forge runs, it recreates
+`staging/` and `logs/` and can restore the last staging snapshot. Sealing
+rebuilds `outputs/`. An installation cache hit restores the archive directly
+into `parts_dir` and skips fetch and forge.
 
 ## Source Cache
 
@@ -227,7 +220,7 @@ skip_fhs_check = true
 
 ## Output parts (Components)
 
-After a successful build the part is packed into a part file and placed in
+Sealing writes each part archive to
 `parts_dir` (default `/var/lib/wright/parts`):
 
 ```
@@ -243,8 +236,8 @@ part filename format:
 
 ### Skip condition
 
-There is no skip condition keyed on a part archive already existing in
-`parts_dir`: each build re-runs charge/forge and seal writes a fresh archive.
+An existing archive in `parts_dir` does not skip sealing. Use `wright build --seal`
+to write a fresh archive even when Wright can reuse the staging tree.
 Reuse is decided earlier and from content, by the charge marker, the forge
 checkpoints, and the CAS fingerprint. Use `--force` or `--no-cache` to deny all
 of them; neither deletes the previous archive, which remains the rollback copy
@@ -278,44 +271,30 @@ directory is left intact for inspection after the build completes.
 
 ## Flag Quick Reference
 
-| Flag | Source cache | Output part | `layers/` | `staging/` / `outputs/` / `logs/` | Stage checkpoints |
-|------|:---:|:---:|:---:|:---:|:---:|
-| (default) | reuse | rewrite | reuse if key matches | recreated | **honored** |
-| `--force` | reuse | rewrite | reuse if key matches | recreated | **ignored** |
-| `--fresh` | reuse | rewrite | **deleted** | recreated | cleared |
-| `--no-cache` | **purged (verified pinned kept)** | rewrite | **deleted** | recreated | cleared |
-| `--fresh --force` | reuse | rewrite | **deleted** | recreated | cleared |
-| `--stage=<s>` | reuse | rewrite | preserved | recreated | ignored |
+A plain `wright build` stops at staging. Add `--seal` to write an archive.
 
 `--fresh` and `--force` address orthogonal concerns and compose naturally:
 - `--fresh` — force a clean `layers/` re-extraction; clears all stage checkpoints
 - `--force` — re-run all forge stages even when their checkpoints exist (and bypass CAS during `install`/`upgrade`). Note that `seal` always slices `outputs/` freshly from `staging/` and rewrites the archive (ADR-0072).
-- `--fresh --force` — "start completely from scratch": re-extract sources, re-run all stages, and always write a new part
+- `--fresh --force` — "start completely from scratch": re-extract sources and re-run all stages
 - `--no-cache` — a strictly stronger, explicit mode (ADR-0057): transactionally purge the unverifiable source cache and the CAS store (verified pinned inputs are kept), refetch every unproven source, and deny every reuse decision. `--force` and `--fresh` keep their meanings; `--no-cache` does not redefine them.
 
 ### Incremental builds
 
-By default, `layers/` is preserved across builds when the **build key** has not
-changed. The extracted source tree and completed stage layers are reused, and only
-stages whose hash-chain fingerprint differs from the stored record are
-re-executed. This means a repeated `wright build` with no changes completes
-almost instantly — the smart resume algorithm in `.wright-checkpoint.json` skips
-all up-to-date stages automatically.
+Wright checks the resolved sources, stage fingerprints and staging output
+before skipping work. Changing a script rewinds that stage and its successors.
+An edited local source invalidates the entire chain and causes Wright to
+materialize the source tree again. Volatile inputs bypass checkpoint reuse.
+See [Checkpoint recovery](../explanation/checkpoint-recovery.md).
 
-The build key is derived from the plan's metadata, its pipeline scripts, and the
-**content address of its resolved sources** (ADR-0054). Editing a `local` source
-file changes that address, so the source tree is re-materialized and every stage
-is re-run — there is no path by which an edited file can be reported as up to
-date. A plan whose sources cannot be content-addressed (`git_metadata = true`, or
-an `http` `SKIP` source not yet cached) is *volatile*: it gets no reuse at all,
-and every build re-materializes and re-runs from scratch.
-
-When the build key changes — because the version, sources, or pipeline scripts
-were modified — `layers/` is automatically cleaned and sources are
-re-extracted. All checkpoint records in `.wright-checkpoint.json` are cleared.
+The installation cache also accounts for the target architecture, declared
+environment, ordered stages and hooks, executor settings, isolation and build
+dependencies. Cross builds share cache entries across target directories.
+Wright does not scan an entire sysroot for edits. Use `--force` after changing
+toolchain files in place.
 
 To force a clean re-extraction without changing the plan, use `--fresh`.
-To re-run all pipeline stages while keeping `layers/` intact, use `--force`.
+To re-run all pipeline stages without requesting a fresh extraction, use `--force`.
 To also discard the unverifiable source cache and the CAS — the only way to see
 a named git ref move — use `--no-cache` (ADR-0057). It stages and journals the
 purge, keeps verified pinned inputs, and rebuilds from freshly fetched sources;

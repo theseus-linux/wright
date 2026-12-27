@@ -1,5 +1,20 @@
 # Changelog
 
+## [5.10.6] - 2026-12-27
+
+### Added
+- Support isolated build roots, declarative `[build.env]`, offline launch with `--no-build` and wave-ordered cross builds with `--cross-sysroot` and `--target-sysroot` (ADR-0076, ADR-0077).
+
+### Changed
+- Batch durable creation intents during deployment and report deployment and verification progress.
+- Reuse the stage input checks for incremental builds and installation cache keys. Existing checkpoints and build cache entries will miss on the first rebuild. Prepare prebuilt archives before launching offline.
+- Verify the release binary version, changelog and tag target before publishing. Existing releases are no longer overwritten.
+
+### Fixed
+- Rebuild stale staging output after script, environment or sysroot changes.
+- Preserve locked mount flags on read-only bind remounts and recognize dangling symlinks during part verification.
+- Generate one manual page per command and keep unrelated pages such as `wrighttool.1` during installation and removal.
+
 ## [5.10.5] - 2026-12-25
 
 ### Changed

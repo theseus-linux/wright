@@ -22,6 +22,27 @@ pub(crate) use self::pipeline::{compute_expected_hashes, effective_manifest_isol
 
 pub use wright_model::pipeline::DEFAULT_PIPELINE_STAGES as STAGES;
 
+// Local checkpoints can contain literal host paths (isolation = none).
+// Unlike portable CAS entries, they must follow the actual target directory.
+pub(super) fn checkpoint_seed(
+    sources: &SourceDigest,
+    base: &Path,
+    target: Option<&Path>,
+) -> String {
+    use sha2::{Digest, Sha256};
+    if base == Path::new("/") && target.is_none() {
+        return sources.as_str().to_owned();
+    }
+    let mut hash = Sha256::new();
+    hash.update(sources.as_str());
+    hash.update(base.as_os_str().as_encoded_bytes());
+    hash.update([0]);
+    if let Some(target) = target {
+        hash.update(target.as_os_str().as_encoded_bytes());
+    }
+    format!("{:x}", hash.finalize())
+}
+
 pub struct ForgeContext<'a> {
     pub manifest: &'a PlanManifest,
     pub source_dir: PathBuf,
@@ -184,7 +205,11 @@ impl<'a> Forge<'a> {
                 self.build_phase.as_deref(),
                 self.executors,
                 self.default_isolation,
-                self.source_digest.as_str(),
+                &checkpoint_seed(
+                    &self.source_digest,
+                    &self.base_root,
+                    self.target_sysroot.as_deref(),
+                ),
             )?
         } else {
             HashMap::new()

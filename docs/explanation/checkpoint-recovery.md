@@ -13,24 +13,17 @@ flag — breaks as soon as the user edits any script or environment variable.
 The next `wright build` would trust stale checkpoints, silently skipping
 stages whose behaviour should have changed.
 
-Wright solves this with **input hashing**:
+Wright computes a fingerprint for each active stage in pipeline order.
+The inputs include the stage and hook scripts, executor configuration,
+effective isolation, declared environment, build variables and the previous
+fingerprint. Environment keys are sorted and fields are length-prefixed so a
+multiline value stays distinct from several separate variables.
 
-```
-hash(stage_N) = sha256(script_N + env_N + hash(stage_{N-1}))
-```
-
-Each stage's fingerprint incorporates:
-
-1. The literal text of the stage's forge script.
-2. All environment variables visible to that stage (sorted for determinism).
-3. The previous stage's fingerprint, creating a blockchain-style chain.
-
-The chain has a **root**: the first stage's `prev_hash` is the plan's
-`SourceDigest` — the content address of its resolved sources (ADR-0054). A
-chain seeded from the empty string could not express "the sources changed",
-which is how a rebuilt tree could still be reported as up-to-date. Rooting the
-chain in the source digest means editing a local source invalidates the whole
-pipeline, not just the stages whose scripts happen to be textual.
+The first stage starts with the resolved source digest (ADR-0054). For a
+custom build or target sysroot, the local checkpoint also records the root
+selection in that initial fingerprint. This matters when unisolated scripts
+use the host path directly. The portable installation cache instead keys
+cross builds by mode and dependency closure (ADR-0077).
 
 Because every downstream hash depends on all upstream hashes, a single change
 to `configure`'s flags automatically invalidates `compile`, `check`, and
@@ -75,14 +68,9 @@ Each `stages` entry records:
 | `completed_at` | RFC-3339 timestamp | When the stage finished (only for COMPLETED) |
 | `error` | string | Human-readable failure message (only for FAILED) |
 
-`source_digest` records the content address of the sources these stages were
-built from. It lets a cheap pre-build check (`wright build`) decide whether the
-recorded staging output still belongs to the current inputs, without
-re-deriving the whole chain.
-
-The file is the **single source of truth** for the pipeline state.
-Individual file-system sentinels (like the old `.wright-stage-<name>` markers)
-are no longer used.
+Before skipping a full build, Wright checks the resolved `source_digest`,
+recomputes the stage chain and verifies the on-disk `staging/` tree against
+its recorded `output_manifest_hash`. A requested seal still runs after a hit.
 
 ## Layered stage deltas and the merged base
 
@@ -102,7 +90,7 @@ delta is harvested into a per-stage layer:
 │   ├── 03-compile/          # Compiled objects and binaries
 │   ├── 04-check/            # (empty — test-only stage)
 │   └── 05-staging/          # make install output (files written under /output)
-├── staging/                 # Convenience alias for the final staging directory
+├── staging/                 # Files produced by the staging stage
 ├── outputs/                 # Sliced output directories (hard-linked from staging/)
 └── logs/                    # Per-stage log files
 ```
@@ -153,24 +141,9 @@ The `Fetch` (`Charge`) step does not copy source tarballs into the sandbox
 working tree. Instead it caches downloaded tarballs and git snapshots in
 `source_dir` and extracts or hard-links them into `build_root/source/`.
 
-The global cache lives at `/var/lib/wright/sources/` by default (configurable
-via `general.source_dir`) and uses CAS filenames: `[sha256_hash]-[filename]`.
-
-```
-/var/lib/wright/sources/
-├── a51897bf1d2e-nginx-1.25.3.tar.gz
-├── b3f4a6219c8d-zlib-1.3.1.tar.xz
-└── linux-master-1a2b3c4d.tar.zst   # git source snapshot
-```
-
-This design decouples network downloads from sandbox execution:
-
-- Deleting a build sandbox (or running `wright clean`) removes only
-  `build_root/source/` and the stage directories.
-- The global cache files remain safe until explicitly reclaimed with
-  `wright clean --sources` or a cold `--no-cache` build.
-- Multiple concurrent builds of the same source share the same cached
-  archive, saving disk space and bandwidth.
+See [Source cache](../reference/build-mechanics.md#source-cache) for naming,
+verification and cleanup. Removing a plan workspace leaves the global source
+cache available to subsequent builds.
 
 ## Smart resume algorithm
 
@@ -179,13 +152,8 @@ When `wright build` runs (resuming automatically from valid checkpoints unless
 
 ### 1. Compute expected hashes
 
-For each stage in the pipeline, compute what its `input_hash`
-**should be** based on the current plan manifest and environment:
-
-```
-for each stage in pipeline order:
-    expected_hash[stage] = sha256(script + env + expected_hash[previous_stage])
-```
+Compute the chain above in the selected pipeline order, including hooks.
+A change to a declared input affects that stage and every stage after it.
 
 ### 2. Find the rewind point
 
@@ -233,7 +201,7 @@ through the last stage.
 | Changed `./configure` flags | Everything from `configure` forward is rewound and rebuilt; `fetch` and `extract` are preserved |
 | Changed source URL | The source digest changes, so charge re-materializes and the whole pipeline is rewound |
 | Edited a `local` source file | The source digest changes, so charge re-copies the file and every stage is rewound (ADR-0054) |
-| Source tarball updated (SHA256 changed) | The global cache stores both old and new versions under different CAS paths |
+| Source tarball updated (SHA256 changed) | Wright verifies the cached archive against the new checksum and replaces mismatched bytes |
 | `git_metadata = true` source | Volatile: no checkpoint is honoured, every stage re-runs |
 
 ## Comparison with file-sentinel checkpoints

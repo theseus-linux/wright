@@ -16,7 +16,7 @@ System libraries are needed for the non-vendored link steps:
 
 ```bash
 sudo apt-get install -y libsqlite3-dev liblzma-dev libbz2-dev libzstd-dev \
-  pkg-config cmake
+  pkg-config cmake mold
 ```
 
 The remaining vendored C dependencies (`zstd`, `lzma`, `sqlite` when the
@@ -72,15 +72,13 @@ Deeper checks run nightly rather than on every PR:
 
 ```bash
 cargo llvm-cov --workspace --all-targets          # coverage floor in CI
-cargo mutants                                     # scope in .cargo/mutants.toml
-cargo +nightly fuzz run identifier_parse -- -seed_inputs=seeds/identifier_parse
-cargo +nightly fuzz run plan_toml -- -seed_inputs=seeds/plan_toml
+cargo mutants --workspace --jobs 4 --no-times    # scope in .cargo/mutants.toml
 WRIGHT_REQUIRE_ISOLATION=1 cargo test --test integration isolation_test
 ```
 
 ## Code style
 
-Two gates must pass before pushing:
+Run these checks before pushing.
 
 ```bash
 cargo fmt --all                      # apply

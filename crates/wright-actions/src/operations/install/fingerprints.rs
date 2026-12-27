@@ -50,7 +50,7 @@ impl PlanFingerprints {
                 // [INV-SRC-01] the build key is derived from the resolved
                 // source digest, never from the manifest's source declarations.
                 let sources = foundry.resolve_sources(&manifest, plan_dir)?;
-                let build_key = foundry.compute_build_key(&manifest, &sources);
+                let build_key = foundry.compute_build_key(&manifest, &sources)?;
 
                 // Collect fingerprints of build dependencies.
                 let dep_names = plan.deps_for_task(task);

@@ -19,7 +19,7 @@ Every pull request into `main` clears five gates:
 │    cargo fmt --all -- --check                               │
 ├─────────────────────────────────────────────────────────────┤
 │ 3. Lint gate                                                │
-│    cargo clippy --all-targets -- -D warnings                │
+│    cargo clippy --workspace --all-targets -- -D warnings    │
 ├─────────────────────────────────────────────────────────────┤
 │ 4. Supply-chain gate                                        │
 │    cargo deny check                                         │
@@ -85,8 +85,14 @@ Before tagging a release:
    no `??` entries under `crates/`, `src/`, `tests/`, or `docs/`. A release is cut from a
    commit: an untracked module compiles locally and is absent from the tag.
 7. **Changelog integrity.** Released sections are not rewritten.
-8. **Release build.** `cargo build --release` succeeds locally, since the binary is the
-   artifact.
+8. **Release build.** Run `cargo build --release --locked`. Stage the installer in a
+   temporary directory with `scripts/install.sh --no-build --destdir "$stage" --with-config`.
+   Check the binary version, manual pages, completions and configuration before tagging.
+
+The [release workflow](../../../.github/workflows/release.yml) checks the tag, binary
+version and changelog entry. A manual run pins a new tag to the checked-out commit.
+An existing tag must point to that commit. Publish corrections under a new version
+to preserve previously released archives and checksums.
 
 ---
 
@@ -99,12 +105,8 @@ Nightly runs the checks that are too slow or too environment-sensitive for every
 | :--- | :--- | :--- |
 | Coverage | `cargo llvm-cov --workspace --all-targets --fail-under-lines 70` | 70% lines (currently ~74%) |
 | Mutation | `cargo mutants` scoped by [`.cargo/mutants.toml`](../../../.cargo/mutants.toml) | advisory until the existing missed set is cleared, then blocking |
-| Fuzz | `identifier_parse` and `plan_toml` for 120 s each with the checked-in seeds | no crash |
 | System e2e | `system_e2e_test` plus isolation tests under a user namespace | `unshare` must work; `WRIGHT_REQUIRE_ISOLATION=1` turns skips into failures |
 
 `.cargo/mutants.toml` starts with `wright-model` and `wright-plan`, whose unit suites are
 package-local and fast. `wright-resolve` joins once its integration coverage can run per mutant
-within the nightly budget; running it with only `--lib` reports mostly false misses. `fuzz/` is a
-separate Cargo workspace (excluded from `cargo test --workspace`) and runs on nightly because
-libFuzzer requires it. Raise the coverage floor as the number improves; do not lower it to make a
-nightly green.
+within the nightly budget. Running it with only `--lib` reports mostly false misses.
