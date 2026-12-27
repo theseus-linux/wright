@@ -1,6 +1,6 @@
 # Changelog
 
-## [5.10.6] - 2026-12-27
+## [5.10.7] - 2026-12-27
 
 ### Added
 - Support isolated build roots, declarative `[build.env]`, offline launch with `--no-build` and wave-ordered cross builds with `--cross-sysroot` and `--target-sysroot` (ADR-0076, ADR-0077).
