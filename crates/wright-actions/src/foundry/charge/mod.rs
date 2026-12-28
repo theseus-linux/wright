@@ -43,6 +43,7 @@ pub struct ChargeResult {
 #[derive(Clone)]
 pub struct Charge {
     cache_dir: PathBuf,
+    source_date_epoch: Option<String>,
     network_pool: Arc<Semaphore>,
     download_timeout: u64,
     downloader: Downloader,
@@ -64,6 +65,11 @@ impl Charge {
     ) -> Self {
         Self {
             cache_dir: config.general.source_dir.clone(),
+            source_date_epoch: config
+                .build
+                .env
+                .get(wright_config::SOURCE_DATE_EPOCH)
+                .cloned(),
             network_pool,
             download_timeout: config.network.download_timeout,
             downloader: Downloader::with_retries(
@@ -136,6 +142,15 @@ impl Charge {
             return Err(WrightError::Cancelled);
         }
 
+        // The merged base is a copy of this tree. Invalidate it before
+        // replacing any inputs, even if no user stages completed.
+        super::layers::LayerManager::invalidate_base(build_root)?;
+        if let Err(e) = tokio::fs::remove_file(&marker).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(WrightError::context("invalidate charge marker", e));
+        }
+
         // Ensure source directory exists and is clean.
         if tokio::fs::metadata(&source_dir).await.is_ok() {
             force_clean_source_dir(&source_dir).await?;
@@ -150,6 +165,9 @@ impl Charge {
         self.fetch(manifest, plan_dir).await?;
         self.verify(manifest).await?;
         self.extract(manifest, &source_dir).await?;
+        if let Some(raw) = &self.source_date_epoch {
+            normalize_source_times(&source_dir, wright_config::parse_source_date_epoch(raw)?)?;
+        }
 
         // Re-resolve now that every source has bytes: an unpinned source is no
         // longer `unresolved`, so this build records an address that the next
@@ -273,6 +291,33 @@ pub(crate) fn pinned_cache_entries(
 // Helpers
 // ------------------------------------------------------------------
 
+/// Only touch the newly extracted tree. A source symlink may refer to
+/// an external path, so neither traversal nor timestamp updates follow it.
+fn normalize_source_times(root: &Path, epoch: u32) -> Result<()> {
+    use nix::sys::{
+        stat::{UtimensatFlags, utimensat},
+        time::TimeSpec,
+    };
+    let t = TimeSpec::new(i64::from(epoch), 0);
+    for entry in walkdir::WalkDir::new(root).follow_root_links(false) {
+        let entry = entry.map_err(|e| WrightError::context("walk extracted sources", e))?;
+        utimensat(
+            None,
+            entry.path(),
+            &TimeSpec::UTIME_OMIT,
+            &t,
+            UtimensatFlags::NoFollowSymlink,
+        )
+        .map_err(|e| {
+            WrightError::context(
+                format!("set source mtime for {}", entry.path().display()),
+                e,
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// Whether a `.charge_prepared` marker records the same source digest.
 async fn marker_matches(marker: &Path, digest: &SourceDigest) -> bool {
     match tokio::fs::read_to_string(marker).await {
@@ -331,6 +376,57 @@ path = "{path}"
 
     fn cold_charge_in(root: &Path) -> Charge {
         Charge::with_no_cache(&config_in(root), Arc::new(Semaphore::new(1)), true)
+    }
+
+    #[tokio::test]
+    async fn release_epoch_replaces_cached_source_tree_and_invalidates_keys() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let build_root = root.path().join("forge");
+        let unit = root.path().join("demo.service");
+        std::fs::write(&unit, "demo").unwrap();
+        let original_mtime = unit.metadata().unwrap().mtime();
+        let manifest = local_manifest("demo.service");
+        let mut previous = None;
+        for epoch in [10, 20] {
+            let mut config = config_in(root.path());
+            config
+                .build
+                .env
+                .insert("SOURCE_DATE_EPOCH".into(), epoch.to_string());
+            let charge = Charge::new(&config, Arc::new(Semaphore::new(1)));
+            let result = charge
+                .prepare(&manifest, root.path(), &build_root)
+                .await
+                .unwrap();
+            assert_eq!(
+                result.dir.join("demo.service").metadata().unwrap().mtime(),
+                epoch
+            );
+            assert_eq!(unit.metadata().unwrap().mtime(), original_mtime);
+            let foundry = crate::foundry::Foundry::new(config);
+            let key = foundry
+                .compute_build_key(&manifest, &result.digest)
+                .unwrap();
+            if let Some((digest, old_key)) = previous {
+                assert_ne!(digest, result.digest, "stage checkpoint seed");
+                assert_ne!(old_key, key, "part cache identity");
+            }
+            previous = Some((result.digest, key));
+        }
+    }
+
+    #[test]
+    fn release_epoch_never_follows_source_symlinks() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        let before = outside.path().metadata().unwrap().mtime();
+        let link = root.path().join("alias");
+        symlink(outside.path(), &link).unwrap();
+        normalize_source_times(root.path(), 123).unwrap();
+        assert_eq!(link.symlink_metadata().unwrap().mtime(), 123);
+        assert_eq!(outside.path().metadata().unwrap().mtime(), before);
     }
 
     /// The incident ADR-0054 was written for, end to end: edit a local source,

@@ -183,6 +183,17 @@ pub fn clean_staging_metadata(part_dir: &Path) {
 
 /// Write a `.wright.tar.zst` binary part archive from archive-owned metadata.
 pub fn write_part(part_dir: &Path, spec: &PartSpec, output_path: &Path) -> Result<PathBuf> {
+    write_part_at(part_dir, spec, output_path, None)
+}
+
+/// Seal a part against an explicit release clock. Local build-host evidence
+/// stays in the builder's ledger when producing a reproducible archive.
+pub fn write_part_at(
+    part_dir: &Path,
+    spec: &PartSpec,
+    output_path: &Path,
+    epoch: Option<u32>,
+) -> Result<PathBuf> {
     let mut components = Path::new(&spec.archive_name).components();
     let valid_archive_name = matches!(components.next(), Some(std::path::Component::Normal(_)))
         && components.next().is_none();
@@ -207,7 +218,7 @@ pub fn write_part(part_dir: &Path, spec: &PartSpec, output_path: &Path) -> Resul
     let abiinfo_path = part_dir.join(".ABIINFO");
 
     // Generate .PARTINFO
-    let partinfo = generate_partinfo(spec);
+    let partinfo = generate_partinfo(spec, epoch);
 
     // Generate .FILELIST
     let filelist = generate_filelist(part_dir)?;
@@ -242,7 +253,9 @@ pub fn write_part(part_dir: &Path, spec: &PartSpec, output_path: &Path) -> Resul
                 .map_err(|e| WrightError::context("failed to write .PLANSRC", e))?;
         }
 
-        if let Some(ref build_info) = spec.build_info {
+        if epoch.is_none()
+            && let Some(ref build_info) = spec.build_info
+        {
             let content = toml::to_string(build_info)
                 .map_err(|e| WrightError::context("failed to serialize .BUILDINFO", e))?;
             std::fs::write(&buildinfo_path, content)
@@ -255,7 +268,7 @@ pub fn write_part(part_dir: &Path, spec: &PartSpec, output_path: &Path) -> Resul
         }
 
         let part_path = output_path.join(&spec.archive_name);
-        crate::compression::create_tar_zst(part_dir, &part_path)?;
+        crate::compression::create_tar_zst_at(part_dir, &part_path, epoch)?;
         Ok(part_path)
     })();
 
@@ -439,8 +452,20 @@ pub fn read_archive_plansrc(part_path: &Path) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn generate_partinfo(spec: &PartSpec) -> String {
-    let build_date = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+/// All u32 Unix timestamps are representable by chrono.
+pub fn artifact_time(epoch: Option<u32>) -> chrono::DateTime<Utc> {
+    epoch
+        .map(|seconds| {
+            chrono::DateTime::from_timestamp_secs(i64::from(seconds))
+                .expect("u32 seconds are within chrono range")
+        })
+        .unwrap_or_else(Utc::now)
+}
+
+fn generate_partinfo(spec: &PartSpec, epoch: Option<u32>) -> String {
+    let build_date = artifact_time(epoch)
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
 
     let mut runtime_deps_toml = String::new();
     if !spec.runtime_deps.is_empty() {
@@ -814,6 +839,48 @@ mod tests {
     }
 
     #[test]
+    fn release_epoch_seals_byte_identical_archives_without_host_telemetry() {
+        use std::os::unix::fs::symlink;
+        use std::time::{Duration, SystemTime};
+
+        let mut spec = part_spec("strict");
+        spec.build_info = Some(super::BuildInfo {
+            wright_version: "builder".into(),
+            host: crate::platform::HostInfo::probe(true),
+        });
+        let seal = |mtime| {
+            let staging = tempfile::tempdir().unwrap();
+            let bin = staging.path().join("usr/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            symlink("demo", bin.join("alias")).unwrap();
+            let file = std::fs::File::create(bin.join("demo")).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(mtime))
+                .unwrap();
+            let out = tempfile::tempdir().unwrap();
+            let part =
+                super::write_part_at(staging.path(), &spec, out.path(), Some(946684800)).unwrap();
+            let extract = tempfile::tempdir().unwrap();
+            let (info, _) = super::extract_part(&part, extract.path()).unwrap();
+            assert_eq!(info.build_date, "2000-01-01T00:00:00Z");
+            assert_eq!(
+                info.provenance.unwrap().plan_checksum.as_deref(),
+                Some("deadbeef")
+            );
+            assert!(super::read_build_info(extract.path()).is_none());
+            let bytes = std::fs::read(&part).unwrap();
+            let mut tar = tar::Archive::new(zstd::Decoder::new(bytes.as_slice()).unwrap());
+            for entry in tar.entries().unwrap() {
+                let entry = entry.unwrap();
+                assert_eq!(entry.header().mtime().unwrap(), 946684800);
+                assert_eq!(entry.header().uid().unwrap(), 0);
+                assert_eq!(entry.header().gid().unwrap(), 0);
+            }
+            bytes
+        };
+        assert_eq!(seal(1234), seal(2_000_000_000));
+    }
+
+    #[test]
     fn build_info_seals_as_buildinfo_member() {
         let mut spec = part_spec("strict");
         spec.build_info = Some(super::BuildInfo {
@@ -960,7 +1027,7 @@ arch = "x86_64"
 
     #[test]
     fn provenance_roundtrips_through_generated_partinfo() {
-        let partinfo = generate_partinfo(&part_spec("none"));
+        let partinfo = generate_partinfo(&part_spec("none"), None);
         let info = parse_partinfo_str(&partinfo, "test").unwrap();
 
         let provenance = info.provenance.expect("generated .PARTINFO has provenance");
@@ -978,7 +1045,7 @@ arch = "x86_64"
 
     #[test]
     fn provenance_uses_engine_resolved_isolation() {
-        let partinfo = generate_partinfo(&part_spec("relaxed"));
+        let partinfo = generate_partinfo(&part_spec("relaxed"), None);
         let info = parse_partinfo_str(&partinfo, "test").unwrap();
         assert_eq!(info.provenance.unwrap().isolation, "relaxed");
     }

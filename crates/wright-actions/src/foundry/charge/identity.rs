@@ -104,6 +104,28 @@ impl Charge {
             manifest.sources.entries.len().to_string(),
         ];
 
+        // A normalized source tree has distinct observable metadata.
+        // Version this operation to avoid accepting pre-normalization
+        // charge markers, stage checkpoints, or sealed CAS entries.
+        if let Some(epoch) = &self.source_date_epoch {
+            let key = wright_config::SOURCE_DATE_EPOCH;
+            if manifest
+                .options
+                .env
+                .get(key)
+                .is_some_and(|value| value != epoch)
+                || manifest
+                    .pipeline
+                    .values()
+                    .any(|stage| stage.env.get(key).is_some_and(|value| value != epoch))
+            {
+                return Err(WrightError::ValidationError(format!(
+                    "{} overrides the release {key}",
+                    manifest.metadata.name
+                )));
+            }
+            fields.push(format!("source-mtime-v1={epoch}"));
+        }
         let mut volatile = false;
         for source in &manifest.sources.entries {
             let address = self.source_address(manifest, plan_dir, source)?;

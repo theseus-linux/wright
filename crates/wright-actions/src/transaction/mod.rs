@@ -12,6 +12,7 @@ use wright_part::archive::PartInfo;
 use wright_registry::database::{InstalledDb, Origin};
 
 pub use context::TransactionContext;
+pub(crate) use deploy::constraint_satisfied;
 pub use deploy::{
     Deployment, deploy_part, deploy_part_with_origin, deploy_parts,
     deploy_parts_with_explicit_targets,

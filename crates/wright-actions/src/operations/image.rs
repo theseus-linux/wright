@@ -48,6 +48,7 @@ impl Default for ImageTools {
 #[derive(Debug, Clone)]
 pub struct ImageRequest {
     pub root: PathBuf,
+    pub source_date_epoch: Option<u32>,
     pub output: PathBuf,
     pub format: ImageFormat,
     /// Keep parts/store/source/ledger/workshop directories in the image.
@@ -69,6 +70,7 @@ pub struct ImageOutcome {
 }
 
 const IMAGE_MANIFEST_FORMAT: u32 = 1;
+const IMAGE_REGISTRY: &str = "var/lib/wright/wright.db";
 
 #[derive(Debug, Serialize)]
 struct ImageManifest {
@@ -198,11 +200,25 @@ pub async fn execute_image(request: ImageRequest) -> Result<ImageOutcome> {
         )));
     }
 
+    let epoch = request.source_date_epoch;
+    let registry = root.join(IMAGE_REGISTRY);
+    let include_registry = epoch.is_some() && registry.try_exists()?;
+    if include_registry && (registry.canonicalize()? != registry || !registry.is_file()) {
+        return Err(WrightError::ValidationError(
+            "image registry must be a regular file under the launched root".into(),
+        ));
+    }
     if request.dry_run {
         let work =
             tempfile::tempdir().map_err(|e| WrightError::context("create preview workspace", e))?;
         let rootfs = work.path().join("rootfs.squashfs");
-        let squash_args = squashfs_args(&root, &rootfs, request.keep_build_state);
+        let squash_args = squashfs_args(
+            &root,
+            &rootfs,
+            request.keep_build_state,
+            epoch,
+            include_registry,
+        )?;
         print_command(&request.tools.mksquashfs, &squash_args);
         crate::cli_action!(
             "dry-run",
@@ -239,9 +255,26 @@ pub async fn execute_image(request: ImageRequest) -> Result<ImageOutcome> {
 
     match request.format {
         ImageFormat::Squashfs => {
-            let squash_args = squashfs_args(&root, &rootfs, request.keep_build_state);
-            if let Err(error) =
-                run_tool(&request.tools.mksquashfs, &squash_args, "mksquashfs").await
+            let squash_args = squashfs_args(
+                &root,
+                &rootfs,
+                request.keep_build_state,
+                epoch,
+                include_registry,
+            )?;
+            let snapshot = work.path().join("wright.db");
+            if let Some(epoch) = epoch.filter(|_| include_registry) {
+                wright_registry::database::export_image_registry(&registry, &snapshot, epoch)
+                    .map_err(|e| WrightError::context("export image registry", e))?;
+            }
+            if let Err(error) = run_tool(
+                &request.tools.mksquashfs,
+                &squash_args,
+                "mksquashfs",
+                epoch,
+                include_registry.then_some(snapshot.as_path()),
+            )
+            .await
             {
                 let _ = fs::remove_file(&rootfs);
                 return Err(error);
@@ -263,8 +296,11 @@ pub async fn execute_image(request: ImageRequest) -> Result<ImageOutcome> {
     let image_manifest = ImageManifest {
         format: IMAGE_MANIFEST_FORMAT,
         image_format: request.format.as_str().to_string(),
-        built_at: chrono::Utc::now().to_rfc3339(),
-        output: output.display().to_string(),
+        built_at: wright_part::artifact_time(epoch).to_rfc3339(),
+        output: match (epoch, output.file_name()) {
+            (Some(_), Some(name)) => name.to_string_lossy().into_owned(),
+            _ => output.display().to_string(),
+        },
         output_sha256: sha256.clone(),
         output_size: bytes,
         system,
@@ -296,7 +332,13 @@ pub async fn execute_image(request: ImageRequest) -> Result<ImageOutcome> {
     })
 }
 
-fn squashfs_args(root: &Path, dest: &Path, keep_build_state: bool) -> Vec<OsString> {
+fn squashfs_args(
+    root: &Path,
+    dest: &Path,
+    keep_build_state: bool,
+    epoch: Option<u32>,
+    include_registry: bool,
+) -> Result<Vec<OsString>> {
     let mut args = vec![
         root.as_os_str().to_os_string(),
         dest.as_os_str().to_os_string(),
@@ -304,11 +346,57 @@ fn squashfs_args(root: &Path, dest: &Path, keep_build_state: bool) -> Vec<OsStri
         OsString::from("-comp"),
         OsString::from("zstd"),
     ];
+    if let Some(epoch) = epoch {
+        args.extend([
+            // A failed pseudo-file producer must never turn into a
+            // successful export with an empty registry.
+            "-exit-on-error".into(),
+            "-mkfs-time".into(),
+            epoch.to_string().into(),
+            "-all-time".into(),
+            epoch.to_string().into(),
+        ]);
+    }
+    if include_registry {
+        // Use mksquashfs's pseudo-file support to overlay the private
+        // snapshot without editing or copying the entire launch root.
+        // Never interpolate an operator-supplied path into shell syntax.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(root.join(IMAGE_REGISTRY))?
+            .permissions()
+            .mode()
+            & 0o777;
+        args.push("-p".into());
+        args.push(
+            format!(r#"{IMAGE_REGISTRY} f {mode:04o} 0 0 cat "$WRIGHT_IMAGE_REGISTRY""#).into(),
+        );
+    }
+    if !keep_build_state || include_registry {
+        args.push("-e".into());
+    }
     if !keep_build_state {
-        args.push(OsString::from("-e"));
         args.extend(BUILD_STATE_DIRS.iter().map(OsString::from));
     }
-    args
+    if include_registry {
+        args.push(IMAGE_REGISTRY.into());
+        let parent = Path::new(IMAGE_REGISTRY).parent().expect("registry parent");
+        // The exported snapshot is self-contained. Existing SQLite
+        // sidecars belong only to the launch registry.
+        let mut sidecars: Vec<OsString> = ["-wal", "-shm", "-journal"]
+            .into_iter()
+            .map(|suffix| format!("{IMAGE_REGISTRY}{suffix}").into())
+            .collect();
+        for entry in fs::read_dir(root.join(parent))? {
+            let name = entry?.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("wright.db.pre-migrate-") && s.ends_with(".bak") {
+                sidecars.push(parent.join(name).into_os_string());
+            }
+        }
+        sidecars.sort();
+        args.extend(sidecars);
+    }
+    Ok(args)
 }
 
 fn manifest_path(request: &ImageRequest, output: &Path) -> PathBuf {
@@ -331,8 +419,22 @@ fn print_command(tool: &Path, args: &[OsString]) {
     crate::cli_action!("dry-run", "{} {}", tool.display(), rendered);
 }
 
-async fn run_tool(tool: &Path, args: &[OsString], label: &str) -> Result<()> {
-    let output = tokio::process::Command::new(tool)
+async fn run_tool(
+    tool: &Path,
+    args: &[OsString],
+    label: &str,
+    epoch: Option<u32>,
+    registry: Option<&Path>,
+) -> Result<()> {
+    let mut command = tokio::process::Command::new(tool);
+    if epoch.is_some() {
+        // SquashFS rejects SOURCE_DATE_EPOCH combined with -all-time.
+        command.env_remove("SOURCE_DATE_EPOCH");
+    }
+    if let Some(registry) = registry {
+        command.env("WRIGHT_IMAGE_REGISTRY", registry);
+    }
+    let output = command
         .args(args)
         .kill_on_drop(true)
         .output()
@@ -410,6 +512,35 @@ mod tests {
         root
     }
 
+    #[test]
+    fn release_epoch_exports_the_registry_snapshot_and_excludes_transient_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = staged_root(temp.path());
+        let db = root.join(IMAGE_REGISTRY);
+        fs::write(&db, b"registry").unwrap();
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+        let backup = "var/lib/wright/wright.db.pre-migrate-v0-to-v20.bak";
+        fs::write(root.join(backup), b"backup").unwrap();
+        let output = temp.path().join("image.squashfs");
+        let args = squashfs_args(&root, &output, false, Some(0), true).unwrap();
+        for arg in [
+            "-exit-on-error",
+            "-all-time",
+            "-mkfs-time",
+            "0",
+            IMAGE_REGISTRY,
+            backup,
+            "var/lib/wright/wright.db-shm",
+            "var/lib/wright/wright.db-wal",
+            r#"var/lib/wright/wright.db f 0600 0 0 cat "$WRIGHT_IMAGE_REGISTRY""#,
+        ] {
+            assert!(args.contains(&OsString::from(arg)), "{arg}");
+        }
+        let ordinary = squashfs_args(&root, &output, false, None, false).unwrap();
+        assert!(!ordinary.contains(&OsString::from("-all-time")));
+        assert!(!ordinary.contains(&OsString::from(IMAGE_REGISTRY)));
+    }
+
     #[tokio::test]
     async fn squashfs_excludes_build_state_and_writes_manifest() {
         let temp = tempfile::tempdir().unwrap();
@@ -423,6 +554,7 @@ mod tests {
             ),
         };
         let outcome = execute_image(ImageRequest {
+            source_date_epoch: None,
             root: root.clone(),
             output: output.clone(),
             format: ImageFormat::Squashfs,
@@ -451,6 +583,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = staged_root(temp.path());
         let error = execute_image(ImageRequest {
+            source_date_epoch: None,
             root: root.clone(),
             output: root.join("rootfs.squashfs"),
             format: ImageFormat::Squashfs,
@@ -475,6 +608,7 @@ mod tests {
         let output = temp.path().join("rootfs.squashfs");
         let mksquashfs = fake_tool(temp.path(), "mksquashfs", r#"echo tool > "$0.ran""#);
         execute_image(ImageRequest {
+            source_date_epoch: None,
             root,
             output: output.clone(),
             format: ImageFormat::Squashfs,
@@ -500,6 +634,7 @@ mod tests {
         let output = temp.path().join("rescue.squashfs");
         std::fs::write(&output, b"old").unwrap();
         let request = ImageRequest {
+            source_date_epoch: None,
             root: root.clone(),
             output: output.clone(),
             format: ImageFormat::Squashfs,
@@ -545,6 +680,7 @@ mod tests {
         .unwrap();
 
         let error = execute_image(ImageRequest {
+            source_date_epoch: None,
             root,
             output: temp.path().join("rootfs.squashfs"),
             format: ImageFormat::Squashfs,

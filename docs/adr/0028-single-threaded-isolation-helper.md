@@ -32,6 +32,12 @@ internal, versioned helper invocation before creating a Tokio runtime. This
 fresh process is single-threaded when it validates the request and performs
 the fork, namespace, mount, and root-pivot sequence.
 
+On Linux, execute `/proc/self/exe` directly. This keeps the helper tied
+to the running image even if an upgrade replaces its directory entry
+between stages. Resolving the link first can produce a pathname with
+the kernel's deleted-file suffix or reach a newer protocol. Embedders
+can still supply an explicit compatible helper.
+
 The application sends a versioned request over standard input. Paths retain
 their original operating-system byte representation. A separate private
 status file distinguishes helper setup failures from stage exit codes, while

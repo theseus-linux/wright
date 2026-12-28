@@ -4,213 +4,225 @@
 //! - Diagnostic logs and public workspaces are ensured to be world-readable/traversable (0755 / 0644).
 //! - Special bits (like sticky bit on `/var/tmp`) and owner rights are preserved via bitwise OR.
 
-use std::path::Path;
+use rustix::fs::{CWD, Mode, OFlags, mkdirat, openat};
+use rustix::io::Errno;
+use std::fs::{File, Permissions};
+use std::io;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path};
 
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-
-/// Default permission for public directories (world traversable and readable: `rwxr-xr-x`).
+/// Minimum permissions for Wright's public directories and diagnostics.
 pub const DIR_PUBLIC_MODE: u32 = 0o755;
-
-/// Default permission for diagnostic log files (world readable: `rw-r--r--`).
 pub const FILE_PUBLIC_MODE: u32 = 0o644;
 
-/// Ensure a directory exists and has at least `target_mode` permissions (typically `0o755`).
-///
-/// Uses bitwise OR (`current_mode | target_mode`) to safely add read and traversal bits
-/// without stripping special bits (such as sticky bit `0o1777` on parent tmp directories).
-/// Non-fatal when permission changes are not permitted (e.g. unprivileged user traversing
-/// host-managed parents).
-pub fn ensure_dir_mode<P: AsRef<Path>>(path: P, target_mode: u32) -> std::io::Result<()> {
-    let path = path.as_ref();
-    std::fs::create_dir_all(path)?;
-    relax_path_permissions(path, target_mode);
+/// Only change the opened inode. Never resolve the pathname again for chmod.
+fn relax_permissions(file: &File, target_mode: u32) -> io::Result<()> {
+    let mode = file.metadata()?.permissions().mode();
+    if mode | target_mode != mode {
+        file.set_permissions(Permissions::from_mode(mode | target_mode))?;
+    }
     Ok(())
 }
 
-/// Asynchronous version of `ensure_dir_mode`.
-pub async fn ensure_dir_mode_async<P: AsRef<Path>>(
-    path: P,
-    target_mode: u32,
-) -> std::io::Result<()> {
-    let path = path.as_ref();
-    tokio::fs::create_dir_all(path).await?;
-    relax_path_permissions(path, target_mode);
-    Ok(())
-}
-
-/// Ensure a public directory exists with at least `0o755` permissions.
-pub fn ensure_public_dir<P: AsRef<Path>>(path: P) -> std::io::Result<()> {
-    ensure_dir_mode(path, DIR_PUBLIC_MODE)
-}
-
-/// Asynchronous version of `ensure_public_dir`.
-pub async fn ensure_public_dir_async<P: AsRef<Path>>(path: P) -> std::io::Result<()> {
-    ensure_dir_mode_async(path, DIR_PUBLIC_MODE).await
-}
-
-/// Ensure `path` and all intermediate parent directories up to `root_limit` (or root)
-/// have at least `target_mode` permissions (INV-PERM-01, INV-PERM-03).
-///
-/// This prevents inner directories from being rendered inaccessible due to restricted
-/// parent directories created under a strict umask (e.g. `0077`).
-pub fn ensure_public_tree<P: AsRef<Path>>(
-    path: P,
-    root_limit: Option<&Path>,
-) -> std::io::Result<()> {
-    let path = path.as_ref();
-    std::fs::create_dir_all(path)?;
-
-    #[cfg(unix)]
+/// Create the path, granting traversal only from the explicit managed root
+/// down. An absolute build path may have a relative configured forge root.
+/// Refuse links at every step, including intermediate directory components.
+fn open_public_tree(path: &Path, root: &Path) -> io::Result<File> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid public directory boundary",
+        )
+    };
+    if root.file_name().is_none() {
+        return Err(invalid());
+    }
+    let path = std::path::absolute(path)?;
+    let root = std::path::absolute(root)?;
+    let suffix = path.strip_prefix(&root).map_err(|_| invalid())?;
+    if suffix
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_)))
     {
-        let mut curr = Some(path);
-        while let Some(p) = curr {
-            relax_path_permissions(p, DIR_PUBLIC_MODE);
-            if let Some(limit) = root_limit
-                && p == limit
-            {
-                break;
+        return Err(invalid());
+    }
+
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut dir = File::from(openat(CWD, "/", flags | OFlags::PATH, Mode::empty())?);
+    let first_managed = root.components().count() - 1;
+    for (index, part) in path.components().enumerate().skip(1) {
+        let name = part.as_os_str();
+        // A private ancestor may be searchable but unreadable. O_PATH lets
+        // us descend without opening it for read or changing its mode.
+        let managed = index >= first_managed;
+        let access = if managed {
+            OFlags::RDONLY
+        } else {
+            OFlags::PATH
+        };
+        let open = || openat(&dir, name, flags | access, Mode::empty());
+        let child = match open() {
+            Err(Errno::NOENT) => {
+                match mkdirat(&dir, name, Mode::from_raw_mode(DIR_PUBLIC_MODE)) {
+                    Ok(()) | Err(Errno::EXIST) => (),
+                    Err(error) => return Err(error.into()),
+                }
+                open()?
             }
-            curr = p.parent();
+            result => result?,
+        };
+        dir = child.into();
+        if managed {
+            relax_permissions(&dir, DIR_PUBLIC_MODE)?;
         }
     }
-    Ok(())
+    Ok(dir)
 }
 
-/// Asynchronous version of `ensure_public_tree`.
-pub async fn ensure_public_tree_async<P: AsRef<Path>>(
-    path: P,
-    root_limit: Option<&Path>,
-) -> std::io::Result<()> {
+/// Publish only the leaf, even when its parents also had to be created.
+pub fn ensure_public_dir(path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
-    tokio::fs::create_dir_all(path).await?;
-
-    #[cfg(unix)]
-    {
-        let mut curr = Some(path);
-        while let Some(p) = curr {
-            relax_path_permissions(p, DIR_PUBLIC_MODE);
-            if let Some(limit) = root_limit
-                && p == limit
-            {
-                break;
-            }
-            curr = p.parent();
-        }
-    }
-    Ok(())
+    ensure_public_tree(path, path)
 }
 
-/// Relax permissions on an existing file or directory by bitwise-ORing `target_mode`.
-///
-/// For example, mode `0o600 | 0o644` becomes `0o644` (`rw-r--r--`).
-/// Mode `0o700 | 0o755` becomes `0o755` (`rwxr-xr-x`).
-/// Sticky directory `0o1777 | 0o755` remains `0o1777`.
-pub fn relax_path_permissions<P: AsRef<Path>>(path: P, target_mode: u32) {
-    #[cfg(unix)]
-    {
-        let p = path.as_ref();
-        if let Ok(meta) = std::fs::symlink_metadata(p) {
-            let current = meta.permissions().mode();
-            let desired = current | target_mode;
-            if current != desired {
-                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(desired));
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, target_mode);
-    }
+pub async fn ensure_public_dir_async(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref();
+    ensure_public_tree_async(path, path).await
 }
 
-/// Explicitly ensure a log file has world-readable permissions (`0644`).
-pub fn relax_file_permissions<P: AsRef<Path>>(path: P, target_mode: u32) {
-    relax_path_permissions(path, target_mode);
+/// Both ends of the managed range are inclusive (ADR-0050).
+pub fn ensure_public_tree(path: impl AsRef<Path>, root: &Path) -> io::Result<()> {
+    open_public_tree(path.as_ref(), root).map(drop)
+}
+
+pub async fn ensure_public_tree_async(path: impl AsRef<Path>, root: &Path) -> io::Result<()> {
+    let path = path.as_ref().to_owned();
+    let root = root.to_owned();
+    tokio::task::spawn_blocking(move || ensure_public_tree(path, &root)).await?
+}
+
+/// Keep log writes and mode changes on a single regular file. In particular,
+/// check the link count before truncating an existing stage log.
+pub fn open_log(path: &Path, append: bool) -> io::Result<File> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "expected a private log inode");
+    let parent = path.parent().ok_or_else(invalid)?;
+    let dir = open_public_tree(parent, parent)?;
+    let flags = OFlags::CREATE
+        | OFlags::WRONLY
+        | OFlags::APPEND
+        | OFlags::CLOEXEC
+        | OFlags::NOFOLLOW
+        | OFlags::NONBLOCK;
+    let file = File::from(openat(
+        dir,
+        path.file_name().ok_or_else(invalid)?,
+        flags,
+        Mode::from_raw_mode(FILE_PUBLIC_MODE),
+    )?);
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(invalid());
+    }
+    if !append {
+        file.set_len(0)?;
+    }
+    relax_permissions(&file, FILE_PUBLIC_MODE)?;
+    Ok(file)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
     use tempfile::tempdir;
 
-    #[test]
-    #[cfg(unix)]
-    fn test_ensure_public_dir_relaxes_strict_umask() {
-        let tmp = tempdir().unwrap();
-        let sub = tmp.path().join("a/b/c");
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
 
-        // Manually simulate strict directory creation (0700)
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(
-            std::fs::metadata(&sub).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+    fn private(path: &Path) {
+        fs::create_dir_all(path).unwrap();
+        fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
+    }
 
-        // Relax with ensure_public_dir
-        ensure_public_dir(&sub).unwrap();
-        assert_eq!(
-            std::fs::metadata(&sub).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
+    #[tokio::test]
+    async fn only_explicitly_managed_directories_gain_access() {
+        let home = tempdir().unwrap();
+        let private_workspace = home.path().join("private");
+        let forge = private_workspace.join("workshop");
+        let package = forge.join("pkg-1");
+        let logs = package.join("logs");
+        for path in [home.path(), &private_workspace, &forge, &package, &logs] {
+            private(path);
+        }
+
+        ensure_public_dir_async(&logs).await.unwrap();
+        assert_eq!(mode(&logs), 0o755);
+        assert_eq!(mode(&package), 0o700);
+        assert_eq!(mode(&forge), 0o700);
+
+        fs::set_permissions(&forge, Permissions::from_mode(0o1700)).unwrap();
+        ensure_public_tree_async(&package, &forge).await.unwrap();
+        assert_eq!(mode(&package), 0o755);
+        assert_eq!(mode(&forge), 0o1755);
+        assert_eq!(mode(&private_workspace), 0o700);
+        assert_eq!(mode(home.path()), 0o700);
     }
 
     #[test]
-    #[cfg(unix)]
-    fn test_ensure_public_tree_relaxes_all_ancestors() {
+    fn invalid_boundary_never_falls_back_to_the_filesystem_root() {
         let tmp = tempdir().unwrap();
-        let pkg_dir = tmp.path().join("workshop/emacs-31.1");
-        let logs_dir = pkg_dir.join("logs");
-
-        std::fs::create_dir_all(&logs_dir).unwrap();
-        std::fs::set_permissions(&pkg_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::set_permissions(&logs_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        // Relax tree up to tmp
-        ensure_public_tree(&logs_dir, Some(tmp.path())).unwrap();
-
-        assert_eq!(
-            std::fs::metadata(&pkg_dir).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert_eq!(
-            std::fs::metadata(&logs_dir).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
+        let forge = tmp.path().join("forge");
+        let outside = tmp.path().join("outside");
+        private(&forge);
+        private(&outside);
+        assert!(ensure_public_tree(&outside, &forge).is_err());
+        assert!(ensure_public_tree(forge.join("../outside"), &forge).is_err());
+        assert!(ensure_public_tree(&outside, Path::new("/")).is_err());
+        assert!(ensure_public_dir(forge.join("..")).is_err());
+        assert_eq!(mode(&outside), 0o700);
+        assert_eq!(mode(&forge), 0o700);
     }
 
     #[test]
-    #[cfg(unix)]
-    fn test_relax_file_permissions() {
+    fn reject_directory_links_before_creating_or_relaxing_their_targets() {
         let tmp = tempdir().unwrap();
-        let log_file = tmp.path().join("compile.log");
-
-        std::fs::write(&log_file, "compiling...").unwrap();
-        std::fs::set_permissions(&log_file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(
-            std::fs::metadata(&log_file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-
-        relax_file_permissions(&log_file, FILE_PUBLIC_MODE);
-        assert_eq!(
-            std::fs::metadata(&log_file).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
+        let private_dir = tmp.path().join("private");
+        let link = tmp.path().join("link");
+        private(&private_dir);
+        symlink(&private_dir, &link).unwrap();
+        assert!(ensure_public_dir(&link).is_err());
+        assert!(ensure_public_dir(link.join("logs")).is_err());
+        assert!(!private_dir.join("logs").exists());
+        assert_eq!(mode(&private_dir), 0o700);
     }
 
     #[test]
-    #[cfg(unix)]
-    fn test_preserves_special_bits() {
+    fn log_permissions_are_limited_to_regular_unshared_files() {
         let tmp = tempdir().unwrap();
-        let dir = tmp.path().join("sticky_dir");
-        std::fs::create_dir(&dir).unwrap();
-        // Set sticky bit + 0700
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o1700)).unwrap();
+        let logs = tmp.path().join("logs");
+        private(&logs);
+        let secret = tmp.path().join("private");
+        fs::write(&secret, "secret").unwrap();
+        fs::set_permissions(&secret, Permissions::from_mode(0o600)).unwrap();
+        let log = logs.join("compile.log");
+        symlink(&secret, &log).unwrap();
+        assert!(open_log(&log, false).is_err());
+        fs::remove_file(&log).unwrap();
+        fs::hard_link(&secret, &log).unwrap();
+        assert!(open_log(&log, false).is_err());
+        assert_eq!(mode(&secret), 0o600);
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "secret");
 
-        relax_path_permissions(&dir, DIR_PUBLIC_MODE);
-        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(mode, 0o1755);
+        fs::remove_file(&log).unwrap();
+        fs::write(&log, "prior").unwrap();
+        fs::set_permissions(&log, Permissions::from_mode(0o600)).unwrap();
+        open_log(&log, true).unwrap();
+        assert_eq!(fs::read_to_string(&log).unwrap(), "prior");
+        assert_eq!(mode(&log), 0o644);
+        assert_eq!(mode(&logs), 0o755);
+        open_log(&log, false).unwrap();
+        assert_eq!(fs::read_to_string(&log).unwrap(), "");
     }
 }

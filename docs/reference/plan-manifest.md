@@ -79,7 +79,11 @@ link_deps = ["pcre2 >= 10.42"]
 reference to a plan missing from the index is a warning (acceptable only
 when the target is externally provided at deploy time); a `plan:output`
 reference naming an output the plan does not declare is an error and fails
-the lint.
+the lint. In `wright lint --strict`, missing references are errors unless
+satisfied by a selected folio's explicit provides. The selected plans must
+pin HTTP inputs to lowercase SHA-256 digests and Git refs to full commit
+IDs. Each local input must resolve to a regular file within its plan
+directory. See [lint scope and reports](cli-reference.md#wright-lint-target).
 
 Several plans may declare the same output name, and an output may share a
 name with another plan (ADR-0034). Both are tolerated — deployed part names
@@ -208,10 +212,14 @@ Allowed top-level fields in `mvp.toml`:
 
 - `build_deps`
 - `link_deps`
+- `runtime_deps`
 - `pipeline`
 - `pipeline_order`
 
-MVP `build_deps` and `link_deps` override the top-level plan fields. Any field omitted falls back to `plan.toml`.
+Nonempty MVP dependency lists replace the corresponding dependencies for
+the bootstrap pass. Omitted or empty lists inherit the normal plan
+dependencies. Keep the reduced lists consistent with the features
+enabled by the bootstrap configuration.
 
 Resolution order for the MVP pass:
 

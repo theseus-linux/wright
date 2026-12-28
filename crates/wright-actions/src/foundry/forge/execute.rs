@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tracing::{debug, info, warn};
 
 use crate::error::{Diagnostic, Result, WrightError};
@@ -141,10 +141,7 @@ impl<'a> Forge<'a> {
 
         let expanded_script = crate::foundry::variables::substitute(&stage.script, &self.vars);
         let log_path = self.logs_dir.join(format!("{stage_name}.log"));
-        crate::util::fs::ensure_public_tree(self.logs_dir, None).ok();
-
-        let mut stdout_log_file = std::fs::File::create(&log_path).ok().and_then(|mut f| {
-            crate::util::fs::relax_file_permissions(&log_path, crate::util::fs::FILE_PUBLIC_MODE);
+        let mut stdout_log_file = crate::util::fs::open_log(&log_path, false).ok().and_then(|mut f| {
             use std::io::Write;
             let ok = write!(
                 f,
@@ -154,8 +151,6 @@ impl<'a> Forge<'a> {
             ).is_ok();
             if ok { Some(f) } else { None }
         });
-
-        let stdout_log_path_owned = PathBuf::from(&log_path);
 
         let _stage_span = crate::cli_span!(
             logging::stage_verb(stage_name),
@@ -174,10 +169,7 @@ impl<'a> Forge<'a> {
         let mut attempt: u32 = 0;
         let (result, final_attempt) = loop {
             let log_stdout = if attempt > 0 {
-                std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&stdout_log_path_owned)
-                    .ok()
+                crate::util::fs::open_log(&log_path, true).ok()
             } else {
                 stdout_log_file.take()
             };
@@ -251,13 +243,12 @@ impl<'a> Forge<'a> {
 
         let exit_code = result.status.code().unwrap_or(-1);
 
-        if let Ok(mut log_file) = std::fs::OpenOptions::new().append(true).open(&log_path) {
+        if let Ok(mut log_file) = crate::util::fs::open_log(&log_path, true) {
             use std::io::Write;
             let _ = log_file.write_all(b"\n--- stderr ---\n");
             let _ = std::io::copy(&mut result.stderr.file, &mut log_file);
             let _ = write!(log_file, "\n=== Exit code: {exit_code} ===\n",);
         }
-        crate::util::fs::relax_file_permissions(&log_path, crate::util::fs::FILE_PUBLIC_MODE);
 
         if exit_code != 0 {
             return Err(stage_failure(
@@ -293,10 +284,7 @@ impl<'a> Forge<'a> {
 
         let expanded_script = crate::foundry::variables::substitute(&stage.script, &self.vars);
         let log_path = self.logs_dir.join(format!("{stage_name}.log"));
-        crate::util::fs::ensure_public_tree(self.logs_dir, None).ok();
-
-        let mut stdout_log_file = std::fs::File::create(&log_path).ok().and_then(|mut f| {
-            crate::util::fs::relax_file_permissions(&log_path, crate::util::fs::FILE_PUBLIC_MODE);
+        let mut stdout_log_file = crate::util::fs::open_log(&log_path, false).ok().and_then(|mut f| {
             use std::io::Write;
             let ok = write!(
                 f,
@@ -306,8 +294,6 @@ impl<'a> Forge<'a> {
             ).is_ok();
             if ok { Some(f) } else { None }
         });
-
-        let stdout_log_path_owned = PathBuf::from(&log_path);
 
         let _stage_span = crate::cli_span!(
             logging::stage_verb(stage_name),
@@ -326,10 +312,7 @@ impl<'a> Forge<'a> {
         let mut attempt: u32 = 0;
         let (result, final_attempt) = loop {
             let log_stdout = if attempt > 0 {
-                std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&stdout_log_path_owned)
-                    .ok()
+                crate::util::fs::open_log(&log_path, true).ok()
             } else {
                 stdout_log_file.take()
             };
@@ -399,13 +382,12 @@ impl<'a> Forge<'a> {
 
         let exit_code = result.status.code().unwrap_or(-1);
 
-        if let Ok(mut log_file) = std::fs::OpenOptions::new().append(true).open(&log_path) {
+        if let Ok(mut log_file) = crate::util::fs::open_log(&log_path, true) {
             use std::io::Write;
             let _ = log_file.write_all(b"\n--- stderr ---\n");
             let _ = std::io::copy(&mut result.stderr.file, &mut log_file);
             let _ = write!(log_file, "\n=== Exit code: {exit_code} ===\n",);
         }
-        crate::util::fs::relax_file_permissions(&log_path, crate::util::fs::FILE_PUBLIC_MODE);
 
         if exit_code != 0 {
             return Err(stage_failure(

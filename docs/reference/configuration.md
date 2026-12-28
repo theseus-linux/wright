@@ -11,7 +11,7 @@ default paths:
 
 ```text
 /etc/wright/
-├── config.toml      # Main configuration ([general], [build], [network], optional [[repos]])
+├── config.toml      # Main configuration ([general], [build], [network], optional [binary] and [[repos]])
 ├── conf.d/          # Drop-in overrides (*.toml, lexicographical order; no [[repos]])
 ├── repos.d/         # Declarative plan repositories (*.toml, lexicographical order)
 ├── executors/       # Custom build executors
@@ -40,7 +40,7 @@ Every section rejects unknown keys, so a typo or a removed setting (such as
   (e.g. `10-local.toml` before `50-official.toml`). Only regular files (or
   symlinks to regular files) ending in `.toml` are loaded; rename a file to
   `*.toml.disabled` to disable it without deleting it.
-- **`conf.d/*.toml`** may contain `[general]`, `[build]`, and `[network]`.
+- **`conf.d/*.toml`** may contain `[general]`, `[build]`, `[binary]` and `[network]`.
   Declaring `[[repos]]` in `conf.d/` is rejected — use `repos.d/` instead.
 - **`repos.d/*.toml`** declares one repository per file (top-level `name`,
   `path`, and optional `[sync]` table):
@@ -58,6 +58,11 @@ depth = 1
 ```
 
 Inline `[[repos]]` in `config.toml` precede `repos.d/*.toml` entries.
+No URL is built in. The example follows a development branch. Distribution
+profiles select their own compatible release ref. Use a full commit ID to
+pin a revision. Only an explicit [sync](../how-to/sync-repositories.md)
+updates a managed checkout. The parent of each managed directory must be
+writable and support atomic directory exchange for updates.
 
 ### Environment overrides
 
@@ -71,6 +76,20 @@ WRIGHT_BUILD__FORGE_DIR=/fast/forge wright build zlib
 
 Variables without `__` (`WRIGHT_LOG`, `WRIGHT_ROOT`, `WRIGHT_BUILD_PHASE`) are
 not configuration and are never read as overrides.
+
+### Release epoch
+
+| Setting or scope | Behavior |
+|---|---|
+| Process `SOURCE_DATE_EPOCH` or `[build.env].SOURCE_DATE_EPOCH` | Optional decimal string of Unix seconds from `0` through `4294967295`. Configured and inherited values must agree. |
+| Default | Ordinary wall clock and build-host diagnostics. |
+| Pipeline | Canonical decimal value in every stage. Conflicting plan and stage values fail validation when a release epoch is set. |
+| Source preparation | Apply the epoch to the extracted tree. Changes invalidate the charge marker, stage checkpoints and sealed part cache. |
+| Sealed parts | Use the release time in `.PARTINFO` and member timestamps, UID/GID zero, no host `.BUILDINFO`. Preserve plan and source provenance. |
+| Launch | Use the epoch in `system.toml`. Omit this setting from the guest Wright configuration. |
+| Image | Fixed SquashFS creation and member timestamps. Image manifest records the epoch and output basename. The private registry snapshot uses stable IDs, session groups and timestamps. |
+| Image requirements | Matching schema, completed transactions, `mksquashfs` with `-mkfs-time`, `-all-time`, `-exit-on-error`, `-p`, `/bin/sh` and `cat`. Keep build state excluded for reproducible releases. |
+| Verification | [How to reproduce a release image](../how-to/reproduce-release.md) |
 
 ## Main Config
 
@@ -192,3 +211,24 @@ check runs at config load and again before a cold purge (ADR-0057).
 - `forge_dir` has a default and normally does not need to be declared.
   Override it only when build workspaces must live on another filesystem or
   volume.
+
+## Binary repository
+
+The optional `[binary]` table selects one pinned release for
+[explicit binary commands](../how-to/use-binary-packages.md). It is
+independent of Git synchronization and local plan directories.
+
+| Key | Contract |
+| --- | --- |
+| `repo` | Expected repository name in the version 1 index |
+| `base` | HTTPS base URL without redirects or an absolute local mirror directory |
+| `release` | SHA-256 of the trusted release checksum list, 64 lowercase hex characters |
+| `require_plan` | Optional installed base plan required on the target system |
+
+Wright resolves `releases/<release>/SHA256SUMS` and its single
+`binary-index.json` entry. The index records format 1, repository,
+architecture and one record per same-name output. Each record includes
+the version triple, plan checksum, runtime and link dependencies,
+archive size and SHA-256. Parts reside under
+`releases/<release>/parts/<sha256>.wright.tar.zst`. The checksum list,
+index and individual part limits are 1 MiB, 16 MiB and 4 GiB respectively.

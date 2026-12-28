@@ -575,7 +575,7 @@ fn full_version(version: &str, release: u32) -> String {
 /// full `version-release`; one that names only the upstream version
 /// (`foo = 1.2`) is compared against the bare upstream version, so any
 /// release of the requested upstream satisfies it.
-fn constraint_satisfied(
+pub(crate) fn constraint_satisfied(
     constraint: &wright_model::version::VersionConstraint,
     upstream_version: &str,
     full_version: &str,

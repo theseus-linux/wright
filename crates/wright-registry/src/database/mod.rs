@@ -4,6 +4,7 @@ mod core;
 mod delivery_db;
 mod dependencies;
 mod files;
+mod image;
 mod meta;
 mod migrations;
 mod parts;
@@ -15,6 +16,7 @@ mod types;
 
 use core::PART_COLUMNS;
 pub use core::{InstalledDb, ReadOnlyDb};
+pub use image::export_image_registry;
 pub use plans::PlanRecord;
 pub use registry_query::RegistryQuery;
 pub use reindex::{RebuildSummary, RebuiltFile, RebuiltPart, RebuiltPlan};

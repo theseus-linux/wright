@@ -53,6 +53,11 @@ rename directories near lower content is not a viable build environment.
   into `layers/NN-stage/` by diffing `target/` against `base/`, recording
   deletions as tombstones — the same mechanism pre-ADR-0036 fallback builds
   already used.
+- Only regular files use reflinks, hard links or copies. Populate, harvest
+  and replay compare and recreate symbolic links by their exact link text.
+  Absolute and dangling targets have meaning inside the package tree and
+  must never be resolved on the builder. A failed link operation stops
+  the stage before it records a successful checkpoint.
 
 What does *not* change: the merged-base design of ADR-0036 (`base/`,
 `.base_manifest`, `reconcile_base`, per-stage layers, tombstones, resume and
@@ -101,12 +106,15 @@ modification private to the working tree and visible to the diff.
 - `merge_layer_tree` retains whiteout/opaque handling solely for reading
   layer directories written by overlay-based builds (≤ 5.5.1) during
   resume; new layers only contain plain trees and tombstones.
+- Older layers that stored the contents of a symlink target have already
+  lost the link text. Rebuild from the stage that created the link before
+  reusing such artifacts.
 - The isolation helper wire protocol moves to version 4; stale helper
   binaries fail closed.
 
 ## References
 
-- `crates/wright-engine/src/foundry/layers.rs` — merged base, populate,
+- `crates/wright-actions/src/foundry/layers.rs` — merged base, populate,
   harvest, reflink sharing
 - `crates/wright-engine/src/isolation/native/run.rs` — `/build` bind mount
 - [ADR-0036](0036-merged-base-stage-overlays.md) — the superseded stage

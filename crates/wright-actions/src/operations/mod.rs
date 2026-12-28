@@ -1,3 +1,4 @@
+pub mod binary;
 pub mod build;
 pub mod clean;
 pub mod db;

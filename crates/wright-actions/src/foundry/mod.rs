@@ -272,9 +272,8 @@ impl Foundry {
         }
 
         let build_root = self.build_root(manifest)?;
-        crate::util::fs::ensure_public_tree_async(&build_root, Some(&self.config.build.forge_dir))
-            .await
-            .ok();
+        crate::util::fs::ensure_public_tree_async(&build_root, &self.config.build.forge_dir)
+            .await?;
 
         // Reap any stale overlay mounts left behind by a prior crash or
         // forced termination. This prevents EBUSY when cleaning or rewriting
@@ -398,9 +397,8 @@ impl Foundry {
         )?;
 
         let build_root = self.build_root(manifest)?;
-        crate::util::fs::ensure_public_tree_async(&build_root, Some(&self.config.build.forge_dir))
-            .await
-            .ok();
+        crate::util::fs::ensure_public_tree_async(&build_root, &self.config.build.forge_dir)
+            .await?;
 
         if tokio::fs::metadata(&build_root).await.is_ok()
             && let Err(e) = crate::foundry::layers::detach_stale_mounts(&build_root).await
@@ -467,6 +465,17 @@ impl Foundry {
             .or(self.config.build.nproc_per_isolation)
             .unwrap_or(total_cpus);
 
+        if let Some(epoch) = self.config.build.env.get(wright_config::SOURCE_DATE_EPOCH)
+            && opts
+                .extra_env
+                .get(wright_config::SOURCE_DATE_EPOCH)
+                .is_some_and(|value| value != epoch)
+        {
+            return Err(WrightError::ValidationError(format!(
+                "{} overrides the release SOURCE_DATE_EPOCH",
+                manifest.metadata.name
+            )));
+        }
         let vars = self.stage_variables(manifest, &build_root, &opts.extra_env);
 
         let mut forge = crate::foundry::forge::Forge::new(ForgeContext {

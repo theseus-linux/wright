@@ -320,7 +320,7 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
             let target_root = root.ok_or_else(|| {
                 WrightError::ValidationError("`--root <DIR>` is required for `wright image`".into())
             })?;
-            image::run(args, target_root).await
+            image::run(args, target_root, config.build.source_date_epoch()?).await
         }
         Commands::Local(LocalCommands::Clean(args)) => {
             let ctx = ctx_default(top_db, config, verbose, quiet).await;

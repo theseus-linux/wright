@@ -54,6 +54,14 @@ Cargo rejects cycles, but it permits an edge that inverts a layer. Adding such a
 architectural change: it requires an ADR and an update to this table. Within Layer 2,
 `wright-registry` depends on `wright-lock`.
 
+Repository checks follow these layers. `wright-plan` checks individual
+manifest inputs. `wright-resolve` owns the static graph report, including
+strict policy and scheduling. `wright-actions` uses the same resolver for
+candidate checks before activation and renders lint reports for the CLI.
+Distribution policy, channel choice and upgrade rehearsal belong to the
+publisher. See [ADR-0079](../../adr/0079-transactional-repository-sync.md)
+and [ADR-0080](../../adr/0080-strict-repository-lint.md).
+
 ---
 
 ## 2. Architectural Red-Lines

@@ -45,6 +45,70 @@ pub fn lint_manifest(manifest: &PlanManifest) -> Vec<LintDiagnostic> {
     diagnostics
 }
 
+/// Additional release checks on declared inputs. No network requests, file
+/// hashing or execution of plan scripts are needed to establish these facts.
+pub fn lint_source_inputs(manifest: &PlanManifest) -> Vec<LintDiagnostic> {
+    use crate::variables::expand_metadata;
+    let mut diagnostics = Vec::new();
+    for (idx, source) in manifest.sources.entries.iter().enumerate() {
+        let (code, message, help) = match source {
+            Source::Http(http) => {
+                // Charge compares the digest as a literal lowercase string.
+                if http.sha256.len() == 64
+                    && http
+                        .sha256
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    continue;
+                }
+                (
+                    "L014",
+                    "missing or invalid HTTP SHA-256".to_owned(),
+                    "pin sha256 to the verified 64-digit lowercase hexadecimal digest",
+                )
+            }
+            Source::Git(git) => {
+                let revision = expand_metadata(git.r#ref.as_deref().unwrap_or("HEAD"), manifest);
+                if revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    continue;
+                }
+                (
+                    "L015",
+                    format!("unpinned Git ref '{revision}'"),
+                    "pin ref to the full 40-digit Git commit ID",
+                )
+            }
+            Source::Local(local) => {
+                let relative = expand_metadata(&local.path, manifest);
+                // Canonicalize both paths so a symlink cannot grant access
+                // to a file outside the plan directory.
+                if !std::path::Path::new(&relative).is_absolute()
+                    && let Some(dir) = manifest.plan_dir.as_ref()
+                    && let Ok(root) = dir.canonicalize()
+                    && let Ok(file) = root.join(&relative).canonicalize()
+                    && file.starts_with(root)
+                    && file.is_file()
+                {
+                    continue;
+                }
+                (
+                    "L016",
+                    format!("missing or invalid local input '{relative}'"),
+                    "use a relative path to a regular file inside the plan directory",
+                )
+            }
+        };
+        diagnostics.push(LintDiagnostic {
+            code,
+            level: LintLevel::Error,
+            message: format!("source #{}: {message}", idx + 1),
+            help: Some(help.to_owned()),
+        });
+    }
+    diagnostics
+}
+
 /// Analyze an indexed plan: [`lint_manifest`] plus its placement in its root
 /// and its tier boundaries.
 pub fn lint_plan(

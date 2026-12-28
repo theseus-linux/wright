@@ -6,6 +6,14 @@
 |----------|--------------|-------|------|
 | System DB | `/var/lib/wright/wright.db` | target root | Installed state, file ownership, dependencies, transactions |
 
+## Release image registry
+
+| Operation | Behavior with `SOURCE_DATE_EPOCH` |
+|-----------|-------------------------------|
+| Source access | Take a shared lock on the existing database lock file. Reject active writers, registry sidecar symlinks and concurrent changes. |
+| Snapshot | Copy the registry and any WAL or rollback journal into the private export workspace. Open SQLite only on that copy so the launch root stays unchanged. |
+| Output | Preserve committed data, normalize timestamps and identifiers, check foreign keys and include only the standalone registry. |
+
 ## Archive Metadata
 
 | Artifact | Default path | Lookup method | Role |

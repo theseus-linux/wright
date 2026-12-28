@@ -1764,7 +1764,7 @@ script = "printf '%s|%s\n' \"$CC\" \"$LDFLAGS\" > \"$WORKDIR/env.txt\" && instal
         path: core_repo,
         sync: Some(wright::config::RepoSyncConfig {
             kind: wright::config::RepoSyncKind::Git,
-            url: "https://example.invalid/theseus-core.git".to_string(),
+            url: temp.path().join("upstream.git").display().to_string(),
             git_ref: "main".to_string(),
             depth: 1,
         }),
@@ -1823,11 +1823,55 @@ script = "printf '%s|%s\n' \"$CC\" \"$LDFLAGS\" > \"$WORKDIR/env.txt\" && instal
         fs::read_to_string(root_b.join("etc/wright/repos.d/10-theseus-core.toml")).unwrap();
     assert!(repo_dropin.contains("name = \"theseus-core\""));
     assert!(repo_dropin.contains("path = \"/var/lib/wright/repos/theseus-core\""));
-    assert!(repo_dropin.contains("https://example.invalid/theseus-core.git"));
+    assert!(repo_dropin.contains("upstream.git"));
 
     let target_cfg = fs::read_to_string(root_b.join("etc/wright/config.toml")).unwrap();
     assert!(target_cfg.contains("[build.env]"));
     assert!(target_cfg.contains("CC = \"clang\""));
+    // The launch above had no network and no Git host checkout. Populate
+    // the bare remote only now and resolve the installed declaration relative
+    // to the fixture root, as if sync were run inside the launched system.
+    use wright::operations::sync::{SyncOptions, SyncStatus, execute_sync};
+    let (bare, _) = super::sync_test::create_upstream_repo(temp.path());
+    let relocated = temp.path().join("guest.toml");
+    fs::write(
+        &relocated,
+        format!(
+            "[[repos]]\n{}",
+            repo_dropin.replace("[sync]", "[repos.sync]")
+        ),
+    )
+    .unwrap();
+    let mut guest = GlobalConfig::load(Some(&relocated)).unwrap();
+    guest.general.db_path = db_b;
+    guest.repos[0].path = root_b.join(guest.repos[0].path.strip_prefix("/").unwrap());
+    let active = &guest.repos[0].path;
+    let original_plan = active.join("plans/en/env-check/plan.toml");
+    let baseline = fs::read(&original_plan).unwrap();
+    fs::write(&original_plan, "edited").unwrap();
+    assert!(
+        execute_sync(Default::default(), &guest)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("local uncommitted modifications")
+    );
+    fs::write(&original_plan, &baseline).unwrap();
+    let report = execute_sync(Default::default(), &guest).await.unwrap();
+    assert_eq!(report.repos[0].status, SyncStatus::Updated);
+    assert!(active.join("plans/hello/plan.toml").is_file());
+    fs::rename(bare, temp.path().join("offline.git")).unwrap();
+    execute_sync(
+        SyncOptions {
+            repos: vec!["theseus-core".into()],
+            rollback: true,
+            ..Default::default()
+        },
+        &guest,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read(original_plan).unwrap(), baseline);
 }
 
 #[tokio::test]
@@ -1914,4 +1958,55 @@ script = "test -n \"$WRIGHT_SYSROOT\" && grep -q '^MAGIC=42$' \"$WRIGHT_SYSROOT/
         fs::read_to_string(root.join("usr/share/wave2.txt")).unwrap(),
         "MAGIC=42\n"
     );
+}
+
+#[tokio::test]
+async fn release_epoch_applies_to_fresh_builds_and_offline_launch() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = test_config(temp.path());
+    config
+        .build
+        .env
+        .insert("SOURCE_DATE_EPOCH".into(), "946684800".into());
+    let plans = &config.general.plans_dir;
+    write_plan(plans, "demo");
+    let source = simple_plan_toml("demo")
+        .replace("executor = \"shell\"", "executor = \"sh\"")
+        .replace(
+            "script = \"install",
+            "script = \"test $SOURCE_DATE_EPOCH = 946684800 && install",
+        );
+    fs::write(plans.join("demo/plan.toml"), source).unwrap();
+    let mut parts = Vec::new();
+    let mut systems = Vec::new();
+    for name in ["first", "second", "offline"] {
+        let root = temp.path().join(name);
+        let state = root.join("var/lib/wright");
+        let mut request = targets_req(None, vec!["demo".into()], false, false);
+        if name == "offline" {
+            request.no_build = true;
+            request
+                .prebuilt_dirs
+                .push(temp.path().join("first/var/lib/wright/parts"));
+        }
+        launch::execute_launch(request, &config, &state.join("wright.db"), &root, 0, true)
+            .await
+            .unwrap();
+        let settings = fs::read_to_string(root.join("etc/wright/config.toml")).unwrap();
+        assert!(!settings.contains("SOURCE_DATE_EPOCH"));
+        let system = fs::read_to_string(state.join("system.toml")).unwrap();
+        assert!(system.contains("2000-01-01T00:00:00+00:00"));
+        systems.push(system);
+        if name != "offline" {
+            let archive = fs::read_dir(state.join("parts/demo"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap();
+            parts.push(fs::read(archive.path()).unwrap());
+        }
+    }
+    assert_eq!(parts[0], parts[1]);
+    assert_eq!(systems[0], systems[1]);
+    assert_eq!(systems[1], systems[2]);
 }

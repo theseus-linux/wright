@@ -192,11 +192,12 @@ pub(super) fn run_parent(
 ) -> Result<IsolationOutput> {
     config.validate()?;
 
-    let helper_executable = match &config.helper_executable {
-        Some(path) => path.clone(),
-        None => std::env::current_exe()
-            .map_err(|error| IsolationError::io("locate isolation helper executable", error))?,
-    };
+    // Re-exec the running image. Reading the link first can yield a deleted
+    // pathname or select a different protocol after a Wright self-upgrade.
+    let helper_executable = config
+        .helper_executable
+        .as_deref()
+        .unwrap_or_else(|| Path::new("/proc/self/exe"));
     let status_file = tempfile::NamedTempFile::new()
         .map_err(|error| IsolationError::io("create isolation helper status file", error))?;
     let request = HelperRequest::new(config, status_file.path(), command, args);
@@ -213,7 +214,7 @@ pub(super) fn run_parent(
         .seek(SeekFrom::Start(0))
         .map_err(|error| IsolationError::io("rewind isolation helper request", error))?;
 
-    let child = std::process::Command::new(&helper_executable)
+    let child = std::process::Command::new(helper_executable)
         .arg(INTERNAL_ARGUMENT)
         .stdin(Stdio::from(request_file))
         .stdout(Stdio::piped())

@@ -34,6 +34,24 @@ pub fn create_part_with_isolation(
     source_plan: Option<&PlanManifest>,
     isolation: IsolationLevel,
 ) -> Result<std::path::PathBuf> {
+    seal_part(
+        part_dir,
+        manifest,
+        output_path,
+        source_plan,
+        isolation,
+        None,
+    )
+}
+
+fn seal_part(
+    part_dir: &std::path::Path,
+    manifest: &PlanManifest,
+    output_path: &std::path::Path,
+    source_plan: Option<&PlanManifest>,
+    isolation: IsolationLevel,
+    epoch: Option<u32>,
+) -> Result<std::path::PathBuf> {
     let plan = source_plan.unwrap_or(manifest);
     let hooks = manifest
         .deploy_scripts
@@ -83,7 +101,7 @@ pub fn create_part_with_isolation(
         // Probe the sealing host so the archive carries the platform facts
         // needed to diagnose "installed but doesn't run" reports (CPU
         // microarchitecture mismatch, kernel too old, wrong machine).
-        build_info: Some(archive::BuildInfo {
+        build_info: epoch.is_none().then(|| archive::BuildInfo {
             wright_version: env!("CARGO_PKG_VERSION").to_string(),
             host: wright_part::platform::HostInfo::probe(true),
         }),
@@ -95,7 +113,7 @@ pub fn create_part_with_isolation(
     // scans recursively, so identity still comes from .PARTINFO alone.
     let output_dir = output_path.join(manifest.plan_name());
     std::fs::create_dir_all(&output_dir).map_err(WrightError::IoError)?;
-    Ok(archive::write_part(part_dir, &spec, &output_dir)?)
+    Ok(archive::write_part_at(part_dir, &spec, &output_dir, epoch)?)
 }
 
 fn weakest_declared_isolation(plan: &PlanManifest) -> IsolationLevel {
@@ -119,6 +137,7 @@ pub async fn package_outputs(
         .await
         .map_err(WrightError::IoError)?;
     let output_dir = config.general.parts_dir.clone();
+    let epoch = config.build.source_date_epoch()?;
 
     match manifest.outputs {
         Some(OutputConfig::Multi(ref parts)) => {
@@ -134,12 +153,13 @@ pub async fn package_outputs(
                     fhs::validate(part_dir, sub_name)?;
                 }
                 let sub_manifest = sub_part.to_manifest(sub_name, manifest);
-                let sub_part_path = create_part_with_isolation(
+                let sub_part_path = seal_part(
                     part_dir,
                     &sub_manifest,
                     &output_dir,
                     Some(manifest),
                     isolation,
+                    epoch,
                 )?;
                 let file_name = sub_part_path
                     .file_name()
@@ -163,8 +183,7 @@ pub async fn package_outputs(
             if !manifest.options.skip_fhs_check {
                 fhs::validate(staging_dir, &manifest.metadata.name)?;
             }
-            let part_path =
-                create_part_with_isolation(staging_dir, manifest, &output_dir, None, isolation)?;
+            let part_path = seal_part(staging_dir, manifest, &output_dir, None, isolation, epoch)?;
             let file_name = part_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             info!(
                 event = "seal.packed",

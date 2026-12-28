@@ -134,6 +134,13 @@ wright launch --root /mnt/new @core # uses configured [[repos]] or plans_dir
     `var/lib/wright/system.toml` describing the resolved plans, provenance,
     provides, boot contract, and wright version.
 
+When launch preserves a declarative remote, Wright creates a local Git
+baseline from its generated mirror without contacting the network. This
+commit represents the generated files and can differ from the publisher's
+commit. Host Git history, hooks and credentials stay on the host. The target
+can use `wright sync` and later return to the baseline with
+[repository rollback](../how-to/sync-repositories.md#recover-a-checkout).
+
 ## Convergence
 
 `wright launch` is **convergent**.  Re-running against the same target root does

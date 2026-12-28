@@ -196,31 +196,8 @@ pub async fn upgrade_part(
     let existing_files = db.get_files(installed_part.id).await?;
     let new_paths: HashSet<&str> = new_entries.iter().map(|e| e.path.as_str()).collect();
 
-    // Back up every existing path the upgrade overwrites, through the unified
-    // transaction (same-inode moves into the under-root backup store).
-    // Declared config files are left in place so `copy_entries_to_root` can
-    // perform a three-way hash check against the live file on disk.
-    let overlapping: Vec<_> = existing_files
-        .iter()
-        .filter(|f| new_paths.contains(f.path.as_str()) && !config_paths.contains(&f.path))
-        .collect();
-
-    for file in overlapping {
-        let full_path = root_dir.join(file.path.trim_start_matches('/'));
-        if !full_path.exists() && full_path.symlink_metadata().is_err() {
-            continue;
-        }
-
-        if file.file_type == FileType::File {
-            tx.fs().back_up(&full_path).await?;
-        } else if file.file_type == FileType::Symlink
-            && let Ok(target) = tokio::fs::read_link(&full_path).await
-        {
-            tx.fs()
-                .record_symlink_replaced(full_path, target.to_string_lossy().to_string())?;
-        }
-    }
-
+    // Hooks and other processes still need the old executables and loader.
+    // Journal each replacement at publication time in copy_entries_to_root.
     if run_hooks && let Some(ref script) = hooks.pre_install {
         log_running_hook(&partinfo.name, "pre_install");
         if let Err(e) = run_deploy_script(script, root_dir, &partinfo.name, "pre_install").await {

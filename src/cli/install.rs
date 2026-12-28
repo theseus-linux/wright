@@ -16,6 +16,7 @@ use crate::util::stdin::collect_stdin_args;
 
 const WRIGHT_INSTALL_AFTER_HELP_FULL: &str = "\
 Examples:
+  wright install --binary zlib
   wright install zlib
   wright install zlib openssl
   wright install zlib --fresh
@@ -43,6 +44,10 @@ pub struct InstallArgs {
     /// Plan names, plan directories, '@folio' names, or `.wright.tar.zst` archive paths
     #[arg(value_name = "TARGET")]
     pub targets: Vec<String>,
+
+    /// Use only packages from the pinned [binary] repository, without building
+    #[arg(long, conflicts_with_all = ["fresh", "force", "no_cache", "deps_depth", "nodeps", "deps", "no_build"])]
+    pub binary: bool,
 
     /// Expand forward dependencies: `link`, `runtime`, `build`, or `all`.
     /// Bare `--deps` means `all`; when omitted, all domains are followed.
@@ -126,6 +131,21 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
             "no targets specified (pass plan names, '@folio', paths, or `.wright.tar.zst` archives)"
                 .into(),
         ));
+    }
+
+    if args.binary {
+        use crate::operations::binary::{Action, execute};
+        return execute(
+            Action::Install,
+            targets,
+            ctx.config(),
+            &ctx.db_path,
+            &ctx.root_dir,
+            &part_store,
+            args.dry_run,
+            args.yes,
+        )
+        .await;
     }
 
     let archive_count = targets.iter().filter(|t| is_archive_path(t)).count();

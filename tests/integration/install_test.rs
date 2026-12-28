@@ -314,6 +314,7 @@ async fn test_install_command_resolves_plan_name_to_all_outputs() {
     config.build.forge_dir = temp.path().join("build");
 
     let cmd = InstallArgs {
+        binary: false,
         targets: vec!["split-plan".to_string()],
         deps: None,
         deps_depth: None,
@@ -361,6 +362,7 @@ async fn test_install_rejects_outdated_target_and_points_at_upgrade() {
     config.build.forge_dir = temp.path().join("build");
 
     let install_args = || InstallArgs {
+        binary: false,
         targets: vec!["split-plan".to_string()],
         deps: None,
         deps_depth: None,

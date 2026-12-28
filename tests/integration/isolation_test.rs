@@ -82,6 +82,29 @@ fn run_shebang_script_from_src(src: &Path) -> Result<(String, String), WrightErr
 }
 
 #[tokio::test]
+async fn isolation_provides_private_devices_and_process_substitution() {
+    let src = tempfile::tempdir().unwrap();
+    let script = r#"
+set -eu
+for device in null zero urandom random full; do test -c "/dev/$device"; done
+test "$(readlink /dev/fd)" = /proc/self/fd
+exec /bin/bash -ec '
+    read -r value < <(printf "process-substitution\n")
+    printf "%s\n" "$value" | cat /dev/stdin > /dev/stdout
+    printf "stderr-ok\n" > /dev/stderr
+'
+"#;
+    let (status, stdout, stderr) = match run_script_from_src(src.path(), script, None) {
+        Ok(output) => output,
+        Err(err) if should_skip_isolation_test(&err) => return,
+        Err(err) => panic!("isolation run failed unexpectedly: {err}"),
+    };
+    assert_eq!(status, Some(0), "{stderr}");
+    assert_eq!(stdout, "process-substitution");
+    assert_eq!(stderr, "stderr-ok");
+}
+
+#[tokio::test]
 async fn isolation_executes_shebang_script_from_build_mount() {
     let src = tempfile::tempdir().unwrap();
     let (stdout, stderr) = match run_shebang_script_from_src(src.path()) {
@@ -170,5 +193,77 @@ async fn direct_timeout_terminates_the_process_group() {
     assert!(
         started.elapsed() < std::time::Duration::from_secs(10),
         "timeout did not terminate the direct process group promptly"
+    );
+}
+
+#[test]
+fn isolated_stage_uses_running_image_after_cli_replacement() {
+    use std::fs;
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let cli = dir.join("wright");
+    fs::copy(env!("CARGO_BIN_EXE_wright"), &cli).unwrap();
+    fs::write(dir.join("replacement"), "different executable").unwrap();
+    let config = dir.join("config.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"[general]
+plans_dir = "{dir}/plans"
+parts_dir = "{dir}/parts"
+source_dir = "{dir}/sources"
+store_dir = "{dir}/store"
+db_path = "{dir}/state/wright.db"
+logs_dir = "{dir}/logs"
+ledger_dir = "{dir}/ledger"
+[build]
+forge_dir = "{dir}/forge"
+[build.env]
+TEST_DIR = "{dir}"
+"#,
+            dir = dir.display()
+        ),
+    )
+    .unwrap();
+    let plan = dir.join("plans/demo");
+    fs::create_dir_all(&plan).unwrap();
+    fs::write(
+        plan.join("plan.toml"),
+        r#"name = "demo"
+version = "1"
+release = 1
+description = "Replace the running CLI between stages"
+license = "MIT"
+arch = "x86_64"
+
+[pipeline.prepare]
+isolation = "none"
+script = 'mv -- "$TEST_DIR/replacement" "$TEST_DIR/wright"'
+
+[pipeline.staging]
+isolation = "strict"
+script = 'echo ok > "$STAGING_DIR/result"'
+"#,
+    )
+    .unwrap();
+    let output = Command::new(&cli)
+        .arg("--config")
+        .arg(config)
+        .args(["build", "demo"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if std::env::var_os("WRIGHT_REQUIRE_ISOLATION").is_none()
+        && stderr.contains("Namespace isolation unavailable")
+    {
+        return;
+    }
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(fs::read(&cli).unwrap(), b"different executable");
+    assert_eq!(
+        fs::read(dir.join("forge/demo-1/staging/result")).unwrap(),
+        b"ok\n"
     );
 }

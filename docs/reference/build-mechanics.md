@@ -133,7 +133,12 @@ In accordance with ADR-0050 and ADR-0053, Wright enforces deterministic, umask-i
   2. *Archive Sealing*: Package archives (`.wright.tar.zst`) canonicalize directories to `0755` (preserving sticky/setgid bits), executable binaries to `0755`, and regular data files to `0644` (`[INV-PERM-05]`).
   3. *Deployment Materialization*: Directory hierarchies created during rootfs deployment explicitly enforce `0755`, self-healing any pre-existing restricted directories and preventing ambient caller umasks (e.g. `sudo`'s `0077`) from contaminating host paths (`[INV-PERM-06]`).
 
-Even when builds and installations are triggered under privileged execution (`sudo wright install` or `sudo wright build`) where the host environment enforces a restrictive umask (`0077`), logs, staging trees, sealed archives, and target rootfs directories remain readable and traversable by unprivileged users (`[INV-PERM-07]`).
+The managed tree remains traversable under a restrictive umask such as
+`0077` (`[INV-PERM-07]`). Wright leaves the parents of `general.logs_dir`
+and `build.forge_dir` unchanged. A private home or workspace can still
+restrict access to the logs. Use direct directory paths without symlinks
+for diagnostic logs and the forge. See
+[ADR-0082](../adr/0082-managed-diagnostic-permissions.md).
 
 ### On failure
 

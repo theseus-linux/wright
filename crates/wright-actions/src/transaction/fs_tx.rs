@@ -2,7 +2,7 @@
 //! remove.
 //!
 //! Every operation that mutates the target root does so through one
-//! [`FsTransaction`]: it write-ahead journals each intent, moves overwritten
+//! [`FsTransaction`]: it write-ahead journals each intent, preserves overwritten
 //! content into a per-transaction backup store under the root, and can undo
 //! the whole thing. There is exactly one such engine — no operation rolls its
 //! own.
@@ -14,9 +14,9 @@
 //!   another's entries.
 //! - **Backups live under the root**, not in `/tmp`, so a crashed
 //!   transaction's data survives a reboot for recovery.
-//! - **Backups are same-inode moves** (`rename(2)`), so a backup or restore is
-//!   a single atomic step with no window in which the data exists in neither
-//!   place. Cross-filesystem targets fall back to copy + fsync + unlink.
+//! - Replacements keep the live inode reachable until rename publishes its
+//!   successor. Removals move the old name aside. A cross-mount copy is
+//!   completed privately before either the backup or the payload is published.
 //! - **Write-ahead**: adjacent creations of absent paths can share a sync.
 //!   Their individual journal lines are durable before the first creation.
 //! - **Directories are never relocated.** Ownership is per exact path, so a
@@ -306,6 +306,65 @@ impl FsTransaction {
         Ok(())
     }
 
+    /// Save a name without vacating it. Moved is also the undo record for
+    /// an overwrite: rename the saved inode back over the replacement.
+    /// Never follow a symlink, including a dangling one.
+    pub(super) async fn preserve_for_replace(
+        &mut self,
+        path: &Path,
+        diversion: Option<&Path>,
+    ) -> Result<()> {
+        let saved = match diversion {
+            Some(target) => {
+                match tokio::fs::symlink_metadata(target).await {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Ok(_) => {
+                        return Err(WrightError::DeployError(format!(
+                            "diversion already exists: {}",
+                            target.display()
+                        )));
+                    }
+                    Err(e) => return Err(WrightError::context("inspect diversion", e)),
+                }
+                target.to_path_buf()
+            }
+            None => self.dir.join(format!("replace-{}", self.entries.len())),
+        };
+        self.append(&JournalLine::Moved {
+            from: path.to_path_buf(),
+            to: saved.clone(),
+        })?;
+        match tokio::fs::hard_link(path, &saved).await {
+            Ok(()) => {}
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::EXDEV | libc::EMLINK | libc::EPERM | libc::EOPNOTSUPP)
+                ) =>
+            {
+                staged_copy(path, &saved).await.map_err(|e| {
+                    WrightError::context(format!("failed to preserve {}", path.display()), e)
+                })?;
+            }
+            Err(e) => {
+                return Err(WrightError::context(
+                    format!("failed to preserve {}", path.display()),
+                    e,
+                ));
+            }
+        }
+        self.entries.push(Entry::Moved {
+            from: path.to_path_buf(),
+            to: saved.clone(),
+        });
+        if let Some(parent) = saved.parent() {
+            std::fs::File::open(parent)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|e| WrightError::context("sync replacement backup directory", e))?;
+        }
+        Ok(())
+    }
+
     /// Move `from` aside to `to` (a sibling path such as a divert target),
     /// journaling the intent first. Used when the destination is where the new
     /// content will land.
@@ -369,32 +428,11 @@ impl FsTransaction {
                     let _ = std::fs::create_dir_all(path);
                 }
                 Entry::Moved { from, to } => {
-                    if let Some(parent) = from.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let _ = std::fs::remove_file(from);
-                    let _ = std::fs::remove_dir(from);
-                    if let Err(e) = std::fs::rename(to, from) {
-                        let restored = if e.raw_os_error() == Some(18) {
-                            // Cross-device link: fall back to copy + remove
-                            if std::fs::copy(to, from).is_ok() {
-                                let _ = std::fs::remove_file(to);
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                        if !restored {
-                            warn!(
-                                event = "fs_tx.rollback_restore_failed",
-                                from = ?from,
-                                to = ?to,
-                                error = %e,
-                                "Failed to restore moved path during rollback"
-                            );
-                        }
+                    if let Err(e) = restore_path_blocking(to, from) {
+                        warn!(event = "fs_tx.rollback_restore_failed", from = ?from, to = ?to,
+                              error = %e, "Retaining transaction for recovery");
+                        self.active = false;
+                        return;
                     }
                 }
                 Entry::SymlinkReplaced { path, target } => {
@@ -431,45 +469,68 @@ impl Drop for FsTransaction {
     }
 }
 
-/// Move `src` to `dst`, preferring a same-filesystem rename and falling back
-/// to copy + fsync + unlink across filesystem boundaries.
-async fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+/// Copy across mounts without exposing a partially written payload or
+/// following a destination symlink. The final rename stays on one mount.
+fn staged_copy_blocking(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = dst.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let stage = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .prefix(".wright-")
+        .tempdir_in(parent)?;
+    let file = stage.path().join("payload");
+    let meta = std::fs::symlink_metadata(src)?;
+    if meta.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(src)?, &file)?;
+    } else if meta.is_file() {
+        std::fs::copy(src, &file)?;
+        std::fs::File::open(&file)?.sync_all()?;
+    } else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    std::fs::rename(file, dst)
+}
+
+async fn staged_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let (src, dst) = (src.to_owned(), dst.to_owned());
+    tokio::task::spawn_blocking(move || staged_copy_blocking(&src, &dst)).await?
+}
+
+pub(super) async fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
     match tokio::fs::rename(src, dst).await {
-        Ok(()) => Ok(()),
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
-            let meta = tokio::fs::symlink_metadata(src).await?;
-            if meta.is_symlink() {
-                let target = tokio::fs::read_link(src).await?;
-                tokio::fs::symlink(&target, dst).await?;
-                let _ = tokio::fs::remove_file(src).await;
-                return Ok(());
-            }
-            tokio::fs::copy(src, dst).await?;
-            if let Ok(f) = tokio::fs::File::open(dst).await {
-                let _ = f.sync_all().await;
-            }
-            let _ = tokio::fs::remove_file(src).await;
-            Ok(())
+            staged_copy(src, dst).await?;
+            tokio::fs::remove_file(src).await
         }
-        Err(e) => Err(e),
+        result => result,
     }
 }
 
-/// Restore `to` back to `from`, recreating parents and preferring rename.
+/// An interrupted write-ahead record can precede its backup. A previous
+/// recovery attempt can also have consumed the backup already.
 fn restore_path_blocking(to: &Path, from: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let saved = match std::fs::symlink_metadata(to) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
     if let Some(parent) = from.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    match std::fs::symlink_metadata(from) {
-        Ok(meta) if meta.is_dir() => {
-            let _ = std::fs::remove_dir(from);
-        }
-        Ok(_) => {
-            let _ = std::fs::remove_file(from);
-        }
-        Err(_) => {}
+    if let Ok(live) = std::fs::symlink_metadata(from)
+        && (saved.dev(), saved.ino()) == (live.dev(), live.ino())
+    {
+        // rename of two names for the same inode is a no-op. Drop the
+        // redundant link, including an unpublished diversion.
+        return std::fs::remove_file(to);
     }
-    std::fs::rename(to, from)
+    match std::fs::rename(to, from) {
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+            staged_copy_blocking(to, from)?;
+            std::fs::remove_file(to)
+        }
+        result => result,
+    }
 }
 
 /// Scan `<root>/var/lib/wright/rollback` and resolve every leftover
@@ -567,15 +628,12 @@ async fn recover_one(dir: &Path, db: &InstalledDb) -> Result<bool> {
                     let _ = std::fs::create_dir_all(path);
                 }
                 JournalLine::Moved { from, to } => {
-                    if let Err(e) = restore_path_blocking(to, from) {
-                        warn!(
-                            event = "fs_tx.recover_restore_failed",
-                            from = ?from,
-                            to = ?to,
-                            error = %e,
-                            "Failed to restore path during recovery"
-                        );
-                    }
+                    restore_path_blocking(to, from).map_err(|e| {
+                        WrightError::context(
+                            format!("failed to recover {} from {}", from.display(), to.display()),
+                            e,
+                        )
+                    })?;
                 }
                 JournalLine::SymlinkReplaced { path, target } => {
                     let _ = std::fs::remove_file(path);
@@ -593,6 +651,91 @@ async fn recover_one(dir: &Path, db: &InstalledDb) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn interrupted_replacement_never_unlinks_the_original() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("loader");
+        std::fs::write(&path, b"live").unwrap();
+        let db = InstalledDb::open_in_memory().await.unwrap();
+        for linked in [false, true] {
+            let mut tx = FsTransaction::begin(
+                root.path(),
+                "replace",
+                &[FsIntent::install("missing", Some("hash"))],
+            )
+            .unwrap();
+            if linked {
+                tx.preserve_for_replace(&path, None).await.unwrap();
+            } else {
+                tx.append(&JournalLine::Moved {
+                    from: path.clone(),
+                    to: tx.dir.join("not-created-yet"),
+                })
+                .unwrap();
+            }
+            std::mem::forget(tx);
+            assert_eq!(recover_all(root.path(), &db).await.unwrap(), 1);
+            assert_eq!(std::fs::read(&path).unwrap(), b"live");
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_failure_retains_backup_for_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("loader");
+        std::fs::write(&path, b"live").unwrap();
+        let mut tx = FsTransaction::begin(
+            root.path(),
+            "retry",
+            &[FsIntent::install("missing", Some("hash"))],
+        )
+        .unwrap();
+        tx.preserve_for_replace(&path, None).await.unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("unrelated"), b"keep").unwrap();
+        tx.rollback_blocking();
+        let db = InstalledDb::open_in_memory().await.unwrap();
+        assert!(recover_all(root.path(), &db).await.is_err());
+        assert_eq!(std::fs::read(path.join("unrelated")).unwrap(), b"keep");
+        std::fs::remove_file(path.join("unrelated")).unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        assert_eq!(recover_all(root.path(), &db).await.unwrap(), 1);
+        assert_eq!(std::fs::read(path).unwrap(), b"live");
+    }
+
+    #[tokio::test]
+    async fn cross_mount_overwrite_and_rollback_preserve_link_and_file() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let Ok(other) = tempfile::tempdir_in("/dev/shm") else {
+            return;
+        };
+        if root.path().metadata().unwrap().dev() == other.path().metadata().unwrap().dev() {
+            return;
+        }
+        let first = other.path().join("file");
+        let second = other.path().join("link");
+        std::fs::write(&first, b"before").unwrap();
+        symlink("dangling", &second).unwrap();
+        let mut tx = FsTransaction::begin(root.path(), "exdev", &[]).unwrap();
+        tx.preserve_for_replace(&first, None).await.unwrap();
+        tx.preserve_for_replace(&second, None).await.unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), b"before");
+        assert_eq!(std::fs::read_link(&second).unwrap(), Path::new("dangling"));
+        let source = root.path().join("new");
+        symlink("after", &source).unwrap();
+        move_path(&source, &first).await.unwrap();
+        std::fs::write(&source, b"replacement").unwrap();
+        move_path(&source, &second).await.unwrap();
+        assert_eq!(std::fs::read_link(&first).unwrap(), Path::new("after"));
+        assert_eq!(std::fs::read(&second).unwrap(), b"replacement");
+        assert!(!other.path().join("dangling").exists());
+        tx.rollback_blocking();
+        assert_eq!(std::fs::read(first).unwrap(), b"before");
+        assert_eq!(std::fs::read_link(second).unwrap(), Path::new("dangling"));
+    }
 
     #[tokio::test]
     async fn back_up_then_rollback_restores_bytes() {

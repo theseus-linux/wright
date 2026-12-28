@@ -44,12 +44,13 @@ pub struct ImageArgs {
 }
 
 #[cfg(with_handlers)]
-pub async fn run(args: ImageArgs, root: PathBuf) -> Result<()> {
+pub async fn run(args: ImageArgs, root: PathBuf, source_date_epoch: Option<u32>) -> Result<()> {
     let format = match args.format {
         ImageFormatArg::Squashfs => ImageFormat::Squashfs,
     };
     let outcome = execute_image(ImageRequest {
         root,
+        source_date_epoch,
         output: args.output,
         format,
         keep_build_state: args.keep_build_state,

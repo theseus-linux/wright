@@ -2,7 +2,7 @@
 #
 # Configuration loading order (later overrides earlier):
 #   1. /etc/wright/config.toml      (system-wide main configuration)
-#   2. /etc/wright/conf.d/*.toml    ([general], [build], [network] overrides, lexicographical)
+#   2. /etc/wright/conf.d/*.toml    ([general], [build], [binary], [network] overrides, lexicographical)
 #   3. /etc/wright/repos.d/*.toml   (one declarative repository per file, lexicographical)
 #   4. WRIGHT_<SECTION>__<KEY>      (environment variable overrides, e.g. WRIGHT_GENERAL__PLANS_DIR)
 #
@@ -59,6 +59,8 @@ inhibit_abi_rebuild = true
 
 # Optional declarative build environment injected into every pipeline stage.
 # [build.env]
+# Optional release clock, in Unix seconds. Must match the process environment.
+# SOURCE_DATE_EPOCH = "946684800"
 # CC      = "clang"
 # CXX     = "clang++"
 # LD      = "ld.lld"
@@ -93,3 +95,10 @@ max_concurrent_downloads = 8
 # url   = "https://github.com/theseus-linux/theseus-repo.git"
 # ref   = "main"
 # depth = 1
+
+# Optional prebuilt release. Obtain the pin independently of the mirror.
+# [binary]
+# repo = "theseus-core"
+# base = "https://mirror.example.org/theseus"
+# release = "<approved lowercase SHA-256 of signed SHA256SUMS>"
+# require_plan = "theseus-target-base"

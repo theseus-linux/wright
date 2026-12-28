@@ -11,7 +11,8 @@ Wright is deliberately single-machine for binary state: built parts are local
 inventory, rollback, and audit artifacts — not binary distribution products.
 To put software on another machine, share the plan repository (via `[[repos]]`
 and `wright sync`), not the built part.
-See [Distribution Model](docs/explanation/distribution-model.md).
+See [Distribution Model](docs/explanation/distribution-model.md) and
+[Synchronize a plan repository](docs/how-to/sync-repositories.md).
 
 ## Features
 

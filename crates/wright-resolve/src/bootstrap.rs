@@ -142,10 +142,18 @@ pub(crate) fn collect_phase_deps(
 }
 
 pub(crate) fn cycle_candidates_for(cycle: &[String], graph: &PlanGraph) -> Vec<CycleCandidate> {
-    let cycle_set: HashSet<&str> = cycle.iter().map(|s| s.as_str()).collect();
+    // The manifest names plans, even when a previous pass redirected
+    // an edge in this component to the plan's bootstrap task.
+    let cycle_set: HashSet<&str> = cycle
+        .iter()
+        .map(|s| super::BuildExecutionPlan::task_base_name(s))
+        .collect();
     let mut candidates = Vec::new();
 
     for part in cycle {
+        if part.ends_with(":bootstrap") || graph.build_set.contains(&format!("{part}:bootstrap")) {
+            continue;
+        }
         let path = match graph.name_to_path.get(part) {
             Some(p) => p,
             None => continue,
@@ -174,17 +182,12 @@ pub(crate) fn cycle_candidates_for(cycle: &[String], graph: &PlanGraph) -> Vec<C
             super::DepDomain::ALL,
         );
 
-        let cycle_edges: Vec<String> = full_deps
-            .iter()
-            .filter(|d| cycle_set.contains(d.as_str()))
-            .cloned()
+        let mut excluded: Vec<String> = full_deps
+            .into_iter()
+            .filter(|d| cycle_set.contains(d.as_str()) && !mvp_deps.contains(d))
             .collect();
-
-        let excluded: Vec<String> = cycle_edges
-            .iter()
-            .filter(|d| !mvp_deps.contains(d))
-            .cloned()
-            .collect();
+        excluded.sort();
+        excluded.dedup();
 
         if !excluded.is_empty() {
             candidates.push(CycleCandidate {
@@ -236,6 +239,10 @@ pub(crate) fn find_cycles(graph: &HashMap<String, Vec<String>>) -> Vec<Vec<Strin
             tarjan_visit(node, graph, &mut state);
         }
     }
+    for component in &mut state.sccs {
+        component.sort();
+    }
+    state.sccs.sort();
     state.sccs
 }
 
@@ -325,79 +332,161 @@ pub(crate) fn format_cycle_path(scc: &[String], graph: &HashMap<String, Vec<Stri
 /// build plan: `{part}:bootstrap` runs first (no cyclic dep), then
 /// the rest of the cycle, then `{part}` rebuilds fully with all deps.
 pub(crate) fn inject_bootstrap_passes(graph: &mut PlanGraph) -> Result<()> {
-    let cycles = find_cycles(&graph.deps_map);
-    if cycles.is_empty() {
-        debug!(event = "mvp.acyclic", "Dependency graph is acyclic");
-        return Ok(());
+    // A single SCC can contain several cycles. Recompute the remaining
+    // components after each round. Every pass splits a previously unsplit
+    // plan, so at most one bootstrap task per original plan can be added.
+    loop {
+        let cycles = find_cycles(&graph.deps_map);
+        if cycles.is_empty() {
+            debug!(event = "mvp.acyclic", "Dependency graph is acyclic");
+            return Ok(());
+        }
+        for cycle in &cycles {
+            schedule_bootstrap(graph, cycle)?;
+        }
+    }
+}
+
+fn schedule_bootstrap(graph: &mut PlanGraph, cycle: &[String]) -> Result<()> {
+    let cycle_display = format_cycle_path(cycle, &graph.deps_map);
+    info!(
+        event = "mvp.cycle_detected",
+        cycle = %cycle_display,
+        "Detected dependency cycle"
+    );
+
+    let candidates = cycle_candidates_for(cycle, graph);
+    let Some(CycleCandidate { part, excluded }) = pick_candidate(candidates) else {
+        return Err(ResolveError::Cycle(format!(
+            "Cannot resolve {cycle_display}. Add a sibling 'mvp.toml' that breaks this cycle."
+        )));
+    };
+
+    let bootstrap_key = format!("{}:bootstrap", part);
+
+    let mvp_manifest = PlanManifest::from_file(&graph.name_to_path[&part])?;
+    let mut bootstrap_deps = collect_phase_deps(
+        &mvp_manifest,
+        &graph.part_to_plan,
+        true,
+        None,
+        super::DepDomain::ALL,
+    );
+
+    // Keep redirects already made for this consumer. Unrelated
+    // components and external dependents still need the full plan.
+    for dep in &mut bootstrap_deps {
+        let prior = format!("{dep}:bootstrap");
+        if graph.deps_map[&part].contains(&prior) {
+            *dep = prior;
+        }
+    }
+    graph.deps_map.insert(bootstrap_key.clone(), bootstrap_deps);
+    graph.build_set.insert(bootstrap_key.clone());
+    graph
+        .name_to_path
+        .insert(bootstrap_key.clone(), graph.name_to_path[&part].clone());
+    graph
+        .bootstrap_excluded
+        .insert(bootstrap_key.clone(), excluded.clone());
+
+    if let Some(deps) = graph.deps_map.get_mut(&part) {
+        deps.push(bootstrap_key.clone());
     }
 
-    for cycle in &cycles {
-        let cycle_display = format_cycle_path(cycle, &graph.deps_map);
-        info!(
-            event = "mvp.cycle_detected",
-            cycle = %cycle_display,
-            "Detected dependency cycle"
-        );
-
-        let candidates = cycle_candidates_for(cycle, graph);
-        let chosen = pick_candidate(candidates.clone());
-
-        let (part, excl) = match chosen {
-            Some(c) => (c.part, c.excluded),
-            None => {
-                return Err(ResolveError::Cycle(
-                    "Dependency cycle cannot be automatically resolved. \
-                     Add a sibling 'mvp.toml' in one of these plans to declare \
-                     an acyclic MVP dependency set."
-                        .to_string(),
-                ));
-            }
-        };
-
-        let bootstrap_key = format!("{}:bootstrap", part);
-
-        let mvp_manifest = PlanManifest::from_file(&graph.name_to_path[&part])?;
-        let bootstrap_deps = collect_phase_deps(
-            &mvp_manifest,
-            &graph.part_to_plan,
-            true,
-            None,
-            super::DepDomain::ALL,
-        );
-
-        graph.deps_map.insert(bootstrap_key.clone(), bootstrap_deps);
-        graph.build_set.insert(bootstrap_key.clone());
-        graph
-            .name_to_path
-            .insert(bootstrap_key.clone(), graph.name_to_path[&part].clone());
-        graph
-            .bootstrap_excluded
-            .insert(bootstrap_key.clone(), excl.clone());
-
-        if let Some(deps) = graph.deps_map.get_mut(&part) {
-            deps.push(bootstrap_key.clone());
+    for other in cycle {
+        if other == &part {
+            continue;
         }
-
-        for other in cycle {
-            if other == &part {
-                continue;
-            }
-            if let Some(deps) = graph.deps_map.get_mut(other) {
-                for dep in deps.iter_mut() {
-                    if dep == &part {
-                        *dep = bootstrap_key.clone();
-                    }
+        if let Some(deps) = graph.deps_map.get_mut(other) {
+            for dep in deps.iter_mut() {
+                if dep == &part {
+                    *dep = bootstrap_key.clone();
                 }
             }
         }
-
-        info!(
-            event = "mvp.cycle_resolution_scheduled",
-            part = %part,
-            excluded = %excl.join(", "),
-            "Scheduling cycle resolution"
-        );
     }
 
+    info!(
+        event = "mvp.cycle_resolution_scheduled",
+        part = %part,
+        excluded = %excluded.join(", "),
+        "Scheduling cycle resolution"
+    );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{BuildPlanOptions, DepDomain, GlobalConfig, create_execution_plan};
+    use std::fs;
+
+    #[test]
+    fn multiple_passes_retain_prior_redirects_and_external_full_dependencies() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = GlobalConfig::default();
+        config.general.plans_dir = temp.path().to_owned();
+        for (name, deps) in [
+            ("seed", "[]"),
+            ("a", "['b']"),
+            ("b", "['a', 'c']"),
+            ("c", "['b']"),
+            ("consumer", "['a', 'b']"),
+        ] {
+            let dir = temp.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("plan.toml"), format!(
+                "name = '{name}'\nversion = '1'\nrelease = 1\ndescription = 'test'\nlicense = 'MIT'\narch = 'x86_64'\nbuild_deps = {deps}\n"
+            )).unwrap();
+        }
+
+        let schedule = |opts| {
+            create_execution_plan(
+                &config,
+                ["consumer", "c", "b", "a", "seed"]
+                    .map(String::from)
+                    .to_vec(),
+                &opts,
+                DepDomain::ALL,
+            )
+        };
+        for opts in [
+            BuildPlanOptions {
+                fetch_only: true,
+                ..Default::default()
+            },
+            BuildPlanOptions {
+                checksum: true,
+                ..Default::default()
+            },
+        ] {
+            let plan = schedule(opts).unwrap();
+            assert_eq!(plan.batches().len(), 1);
+            assert_eq!(plan.build_set().len(), 5);
+        }
+        assert!(schedule(BuildPlanOptions::default()).is_err());
+        fs::write(temp.path().join("a/mvp.toml"), "build_deps = ['seed']\n").unwrap();
+        assert!(schedule(BuildPlanOptions::default()).is_err());
+        fs::write(temp.path().join("b/mvp.toml"), "build_deps = ['a']\n").unwrap();
+        let plan = schedule(BuildPlanOptions::default()).unwrap();
+        assert_eq!(plan.deps_for_task("b:bootstrap"), ["a:bootstrap"]);
+        assert_eq!(plan.deps_for_task("consumer"), ["a", "b"]);
+        assert_eq!(plan.bootstrap_excluded_for("b:bootstrap"), ["c"]);
+        assert_eq!(
+            plan.batches()
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "seed",
+                "a:bootstrap",
+                "b:bootstrap",
+                "c",
+                "b",
+                "a",
+                "consumer"
+            ]
+        );
+    }
 }

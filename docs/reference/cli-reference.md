@@ -86,6 +86,7 @@ wright install zlib --no-cache
 wright install @core
 wright install ./zlib-1.3.1-1-x86_64.wright.tar.zst
 wright install --no-build zlib
+wright install --binary zlib --dry-run
 wright install zlib --force
 ```
 
@@ -93,6 +94,7 @@ wright install zlib --force
 |------|-------------|
 | `-d`, `--deps [link\|runtime\|build\|all]` | Forward dependency domain to expand; omitting the flag follows all domains |
 | `--deps-depth [N]` | Maximum depth for forward dependency expansion (`0` means unlimited; bare `--deps-depth` defaults to `0`) |
+| `--binary` | Resolve package names and dependencies from the [pinned binary repository](../how-to/use-binary-packages.md) |
 | `--no-build` | Deploy pre-built archives from `parts_dir` without forging or expanding dependencies |
 | `--nodeps` | Skip runtime dependency warnings when deploying archives or using `--no-build` |
 | `-c`, `--fresh` | Wipe the forge workspace before building plans that need an install |
@@ -118,6 +120,7 @@ wright upgrade zlib --deps-depth
 wright upgrade zlib --rdeps-depth=1
 wright upgrade all
 wright upgrade all --no-cache
+wright upgrade --binary all --dry-run
 ```
 
 | Flag | Description |
@@ -129,6 +132,7 @@ wright upgrade all --no-cache
 | `-y`, `--yes` | Skip interactive confirmation |
 | `--deps-depth [N]` | Maximum forward dependency depth (`0` = unlimited; bare defaults to `0`) |
 | `-r`, `--rdeps [link\|runtime\|build\|all]` | Reverse dependency domain to expand (defaults to `link`) |
+| `--binary` | Upgrade named packages or `all` from a single pinned binary release |
 | `--no-rdeps` | Disable reverse dependency expansion and rebuilds |
 | `--rdeps-depth [N]` | Maximum reverse dependency depth (`0` = unlimited; bare defaults to `1`) |
 | `--no-inhibit-rebuild` | Disable physical ABI probe rebuild inhibition |
@@ -322,22 +326,36 @@ wright clean --all -n
 Synchronize remote-backed repositories declared in `config.toml` or `repos.d/` using
 Wright's built-in `gix` transport ([ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md)).
 Purely local repositories (without `[repos.sync]`) are skipped and never
-mutated.
+mutated. Changed repositories are checked out privately. Wright runs normal
+lint against the combined candidate and configured roots before activating
+any update. A validation failure leaves all current checkouts in place.
+Activation is atomic per directory on filesystems supporting rename exchange.
+A later filesystem failure can leave some repositories already updated.
+See [ADR-0079](../adr/0079-transactional-repository-sync.md) and the
+[sync guide](../how-to/sync-repositories.md).
 
 ```bash
 wright sync
 wright sync official
 wright sync --dry-run
-wright sync official --force
+wright sync --rollback official
 wright sync --json
 ```
 
 | Flag | Description |
 |------|-------------|
 | `REPO` | Specific repository name(s) from `[[repos]]` to synchronize (all if omitted) |
-| `-n`, `--dry-run` | Preview planned clone/update/skip actions without modifying disk |
+| `-n`, `--dry-run` | Resolve and validate in temporary storage without activating changes |
+| `--rollback` | Restore the previous commit offline for exactly one named remote repository. Supports preview. Conflicts with `--force`. |
 | `-f`, `--force` | Allow resetting managed repositories with uncommitted edits or diverged `HEAD` |
 | `--json` | Emit a structured JSON synchronization report |
+
+A successful sync report contains `dry_run` and `repos`. Each entry carries
+a name, path, status and, where applicable, the source URL, Git ref,
+previous commit and selected commit. Preview statuses include
+`would-clone`, `would-update` and `would-roll-back`. A synchronization
+failure emits `dry_run` and `error` and exits nonzero. Local edits in
+unmanaged directories remain protected even with `--force`.
 
 ---
 
@@ -425,7 +443,7 @@ wright doctor --drift --json
 | Flag | Description |
 |------|-------------|
 | `TARGET` | Restrict checks to `plan`, `plan:*`, `output`, or `plan:output` |
-| `--deep` | Walk ELF binaries and verify `DT_NEEDED` entries against owned files |
+| `--deep` | Verify user-space ELF `DT_NEEDED` entries against owned files. Excludes device firmware in `/usr/lib/firmware` and `/lib/firmware`. Absolute dependency paths must resolve inside the inspected root to registered files. |
 | `--files` | Verify every recorded deployed file exists on disk |
 | `--integrity-only` | Run only database integrity, conflict, and shadow checks |
 | `--verify` | Verify SHA-256 checksums of deployed files against the target root |
@@ -446,7 +464,35 @@ installed-state database; for deployed-file checksum verification use
 ```bash
 wright lint
 wright lint zlib openssl
+wright lint --strict @base
+wright lint --strict --json -- zlib openssl
 ```
+
+| Flag | Description |
+|------|-------------|
+| `--strict` | Require pinned sources and valid local files on selected plans. Check dependency closure, version constraints, incoming references and MVP scheduling. |
+| `--json` | Emit one JSON report on stdout for both successful and failed checks. Errors still produce a failing exit status. |
+
+The report contains `strict`, `linted`, `error_count`, `warning_count`,
+`diagnostics` and `cycles`. Each finding includes a code, level, optional
+plan name, message and optional help. Cycles are lists of members of cyclic
+components. A cycle with a viable MVP schedule can pass strict lint.
+Source pinning applies to the explicitly selected plans, including plans
+listed by selected folios. Omit targets to check every plan. See
+[ADR-0080](../adr/0080-strict-repository-lint.md).
+
+| Code | Meaning |
+|------|---------|
+| `L000` | Discovery or target selection failed |
+| `L011` | Invalid folio, plan list or boot path |
+| `L012` | Missing dependency, a warning by default and an error in strict mode |
+| `L013` | Invalid reference, unknown output or unsatisfied version |
+| `L014` | Missing or invalid HTTP SHA-256 |
+| `L015` | Git source without a full commit ID |
+| `L016` | Missing or unsafe local source |
+| `L017` | Unresolvable bootstrap cycle |
+| `L018` | Output name collision warning |
+| `L019` | Empty strict selection |
 
 ---
 

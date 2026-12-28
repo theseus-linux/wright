@@ -56,7 +56,38 @@ impl Downloader {
 
     fn with_proxy_env(timeout_secs: u64, retry_count: u32, proxy_env: ProxyEnv) -> Self {
         let timeout = Duration::from_secs(timeout_secs.max(1));
-        let direct_client = build_client(timeout, None);
+        let direct_client = build_client(timeout, None, MAX_REDIRECTS, u64::MAX);
+        Self::with_clients(timeout, retry_count, proxy_env, direct_client)
+    }
+
+    /// One HTTPS repository object. Resolve its proxy here so every route
+    /// uses the same byte ceiling and never follows a redirect.
+    pub(crate) fn for_repository(
+        network: &crate::config::NetworkConfig,
+        url: &str,
+        limit: u64,
+    ) -> Result<Self> {
+        let timeout = Duration::from_secs(network.download_timeout.max(1));
+        let proxy = ProxyEnv::from_env()
+            .proxy_for_url(url)
+            .map(Proxy::parse)
+            .transpose()
+            .map_err(|e| WrightError::context("invalid repository proxy", e))?;
+        let client = build_client(timeout, proxy, 0, limit);
+        Ok(Self::with_clients(
+            timeout,
+            network.retry_count,
+            ProxyEnv::default(),
+            client,
+        ))
+    }
+
+    fn with_clients(
+        timeout: Duration,
+        retry_count: u32,
+        proxy_env: ProxyEnv,
+        direct_client: Client,
+    ) -> Self {
         Self {
             inner: Arc::new(DownloaderInner {
                 timeout,
@@ -67,6 +98,12 @@ impl Downloader {
                 proxy_env,
             }),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_mock_transport(&self, mock: netune::mock::Mock) -> Self {
+        let config = self.inner.direct_client.config().clone();
+        Self::with_client(5, 1, Client::with_transport(mock, config))
     }
 
     #[cfg(test)]
@@ -188,20 +225,20 @@ impl Downloader {
                 error,
             )
         })?;
-        let client = build_client(self.inner.timeout, Some(proxy));
+        let client = build_client(self.inner.timeout, Some(proxy), MAX_REDIRECTS, u64::MAX);
         cache.insert(proxy_url.to_string(), client.clone());
         Ok(client)
     }
 }
 
-fn build_client(timeout: Duration, proxy: Option<Proxy>) -> Client {
+fn build_client(timeout: Duration, proxy: Option<Proxy>, redirects: u8, max_bytes: u64) -> Client {
     let connect_timeout = timeout.min(MAX_CONNECT_TIMEOUT);
     // Source archives (Linux kernel, GCC, LLVM, etc.) routinely exceed netune's
     // 256 MiB default body limit. Data is streamed straight to disk so removing
     // the decoded-body cap does not bound-break memory.
     // `accept_encoding_gzip` stays disabled (netune default) so compressed
     // tarballs are never transparently decoded before sha256 verification.
-    let limits = Limits::default().with_max_body_bytes(u64::MAX);
+    let limits = Limits::default().with_max_body_bytes(max_bytes);
     let mut builder = Client::builder()
         .user_agent(format!(
             "wright/{} (Linux; {})",
@@ -209,7 +246,7 @@ fn build_client(timeout: Duration, proxy: Option<Proxy>) -> Client {
             std::env::consts::ARCH
         ))
         .http2(true)
-        .max_redirects(MAX_REDIRECTS)
+        .max_redirects(redirects)
         .limits(limits)
         .connect_timeout(Some(connect_timeout))
         .response_head_timeout(Some(timeout))

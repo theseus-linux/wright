@@ -599,7 +599,7 @@ pub(super) async fn expand_rebuild_deps(
 
 pub(super) fn build_dep_map(
     plans_to_build: &HashSet<PathBuf>,
-    checksum: bool,
+    skip_dependencies: bool,
     is_mvp: bool,
     rebuild_reasons: HashMap<String, RebuildReason>,
     index: &PlanIndex,
@@ -699,7 +699,7 @@ pub(super) fn build_dep_map(
         }
 
         let mut deps = Vec::new();
-        if !checksum {
+        if !skip_dependencies {
             deps = collect_phase_deps(manifest, &part_to_plan, is_mvp, Some(index), dep_domain);
 
             if is_mvp {

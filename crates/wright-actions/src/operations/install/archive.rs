@@ -238,15 +238,41 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
         return Ok(());
     }
 
-    // ── Deploy phase ────────────────────────────────────────────────
-    let db = InstalledDb::open(db_path)
-        .await
-        .map_err(|e| WrightError::context("open database", e))?;
     let command_str = if path {
         format!("install {}", targets.join(" "))
     } else {
         format!("install --no-build {}", targets.join(" "))
     };
+    deploy_archives(
+        _config,
+        db_path,
+        root_dir,
+        part_store,
+        &paths,
+        if path { None } else { Some(&explicit) },
+        command_str,
+        force,
+        nodeps,
+    )
+    .await
+}
+
+/// Keep the same delivery history and per-part transactions for local and
+/// repository archives. Only an explicit path list marks every part manual.
+pub(crate) async fn deploy_archives(
+    config: &GlobalConfig,
+    db_path: &Path,
+    root_dir: &Path,
+    part_store: &LocalPartStore,
+    paths: &[PathBuf],
+    explicit: Option<&HashSet<String>>,
+    command_str: String,
+    force: bool,
+    nodeps: bool,
+) -> Result<()> {
+    let db = InstalledDb::open(db_path)
+        .await
+        .map_err(|e| WrightError::context("open database", e))?;
     let tx_id = wright_registry::delivery::begin_delivery(&db, &command_str).await?;
     let session = SessionContext {
         id: format!(
@@ -255,35 +281,35 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
         ),
         command: command_str,
     };
-    let ledger_dir = crate::ledger::dir(_config, Some(db_path));
+    let ledger_dir = crate::ledger::dir(config, Some(db_path));
 
     let started = std::time::Instant::now();
     let warnings = crate::util::logging::cli_warn_count();
-    let result = if path {
-        crate::transaction::deploy_parts(
-            &db,
-            &paths,
-            root_dir,
-            part_store,
-            force,
-            nodeps,
-            true,
-            session.clone(),
-            &ledger_dir,
-        )
-        .await
-    } else {
+    let result = if let Some(explicit) = explicit {
         crate::transaction::deploy_parts_with_explicit_targets(
             &db,
-            &paths,
-            &explicit,
+            paths,
+            explicit,
             root_dir,
             part_store,
             force,
             nodeps,
             None,
             true,
-            session.clone(),
+            session,
+            &ledger_dir,
+        )
+        .await
+    } else {
+        crate::transaction::deploy_parts(
+            &db,
+            paths,
+            root_dir,
+            part_store,
+            force,
+            nodeps,
+            true,
+            session,
             &ledger_dir,
         )
         .await

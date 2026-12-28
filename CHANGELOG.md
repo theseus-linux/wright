@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+## [5.11.0] - 2026-12-28
+
+### Added
+- Install and upgrade prebuilt parts from a pinned binary release with `--binary` (ADR-0084).
+- Stage and validate plan repositories before atomic activation. Preview resolves commits and `wright sync --rollback NAME` restores the previous local checkout offline (ADR-0079).
+- Add targeted `wright lint --strict`, folio selection and JSON diagnostics for repository validation (ADR-0080).
+- Support `SOURCE_DATE_EPOCH` for normalized source timestamps, sealed parts, system manifests and SquashFS exports with a reproducible registry snapshot (ADR-0078).
+
+### Fixed
+- Follow the logger’s UTC rotation when choosing the daily log file for CLI hints and file permissions.
+- Keep existing files and symlinks available during upgrade and rollback by replacing each path atomically. This closes a gap that could prevent new SSH sessions from starting during a glibc upgrade (ADR-0081).
+- Seed remote repositories during launch so the first sync recognizes the generated offline mirror.
+- Keep release image export read-only on the launch root, including SQLite WAL and shared-memory files.
+
 ## [5.10.7] - 2026-12-27
 
 ### Added

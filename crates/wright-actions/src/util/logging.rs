@@ -296,9 +296,9 @@ fn fit_terminal_line(line: String) -> String {
     }
 }
 
-/// Today's rolling-daily file path for the wright log.
+/// Match tracing-appender's UTC rotation for both permissions and CLI hints.
 pub fn today_log_path(logs_dir: &std::path::Path) -> std::path::PathBuf {
-    let today = chrono::Local::now().format("%Y-%m-%d");
+    let today = chrono::Utc::now().format("%Y-%m-%d");
     logs_dir.join(format!("wright.log.{}", today))
 }
 
@@ -536,30 +536,22 @@ impl Visit for SpanFieldExtractor {
 
 fn build_file_appender(
     log_dir: &std::path::Path,
-) -> std::result::Result<
-    tracing_appender::rolling::RollingFileAppender,
-    tracing_appender::rolling::InitError,
-> {
-    let _ = std::fs::create_dir_all(log_dir);
-    crate::util::fs::ensure_public_tree(log_dir, None).ok();
-
-    let today_path = today_log_path(log_dir);
-    if let Ok(f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&today_path)
-    {
-        drop(f);
-        crate::util::fs::relax_file_permissions(&today_path, crate::util::fs::FILE_PUBLIC_MODE);
-    }
+) -> std::io::Result<tracing_appender::rolling::RollingFileAppender> {
+    let today = today_log_path(log_dir);
+    crate::util::fs::open_log(&today, true)?;
 
     if let Ok(entries) = std::fs::read_dir(log_dir) {
         for entry in entries.flatten() {
-            let p = entry.path();
-            if let Some(name) = p.file_name().and_then(|n| n.to_str())
-                && name.starts_with("wright.log")
+            let path = entry.path();
+            if path != today
+                && let Some(date) = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_prefix("wright.log."))
+                && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
             {
-                crate::util::fs::relax_file_permissions(&p, crate::util::fs::FILE_PUBLIC_MODE);
+                let _ = crate::util::fs::open_log(&path, true);
             }
         }
     }
@@ -568,6 +560,7 @@ fn build_file_appender(
         .rotation(tracing_appender::rolling::Rotation::DAILY)
         .filename_prefix("wright.log")
         .build(log_dir)
+        .map_err(std::io::Error::other)
 }
 
 /// Initialize the global tracing subscriber (file + CLI + progress layers).
@@ -885,6 +878,33 @@ mod tests {
         assert!(joined.contains("  [ 45%] Building CXX object"), "{joined}");
         assert!(joined.contains("fatal error: zlib.h"), "{joined}");
         assert!(joined.contains("  log       "), "{joined}");
+    }
+
+    #[test]
+    fn opening_daily_logs_preserves_private_ancestors_and_unrelated_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let workspace = home.path().join("private");
+        let logs = workspace.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        for path in [home.path(), &workspace, &logs] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let previous = logs.join("wright.log.2025-01-01");
+        let unrelated = logs.join("wright.log.private");
+        for path in [&previous, &unrelated] {
+            std::fs::write(path, "previous").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        build_file_appender(&logs).unwrap();
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(home.path()), 0o700);
+        assert_eq!(mode(&workspace), 0o700);
+        assert_eq!(mode(&logs), 0o755);
+        assert_eq!(mode(&today_log_path(&logs)), 0o644);
+        assert_eq!(mode(&previous), 0o644);
+        assert_eq!(mode(&unrelated), 0o600);
     }
 
     #[test]

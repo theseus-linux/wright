@@ -1,5 +1,5 @@
 use crate::error::{Result, WrightError};
-use crate::transaction::fs_tx::FsTransaction;
+use crate::transaction::fs_tx::{FsTransaction, move_path};
 use crate::util::checksum;
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
@@ -117,23 +117,52 @@ async fn remove_obsolete_wnew(dest_path: &Path, tx: &mut FsTransaction) -> Resul
     Ok(())
 }
 
-/// Move `src` to `dst`, using rename(2) when possible (same filesystem) and
-/// falling back to copy+delete when crossing filesystem boundaries (EXDEV).
-async fn move_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
-    match tokio::fs::rename(src, dst).await {
-        Ok(()) => Ok(()),
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
-            if tokio::fs::metadata(dst).await.is_ok()
-                || tokio::fs::symlink_metadata(dst).await.is_ok()
-            {
-                let _ = tokio::fs::remove_file(dst).await;
-            }
-            tokio::fs::copy(src, dst).await?;
-            let _ = tokio::fs::remove_file(src).await;
-            Ok(())
+/// Replacements have one undo record. A FileCreated record here would
+/// unlink the live name during rollback before the old inode is restored.
+async fn publish(
+    tx: &mut FsTransaction,
+    src: &Path,
+    dst: &Path,
+    existing: Option<&std::fs::Metadata>,
+    prepared: bool,
+    diversion: Option<&Path>,
+) -> Result<()> {
+    let replacing = match existing {
+        Some(meta) if meta.is_file() || meta.is_symlink() => {
+            tx.preserve_for_replace(dst, diversion).await?;
+            true
         }
-        Err(e) => Err(e),
+        Some(meta) if meta.is_dir() => {
+            tx.remove_empty_dir(dst).await?;
+            if destination_metadata(dst).await?.is_some() {
+                return Err(WrightError::DeployError(format!(
+                    "cannot replace nonempty directory {}",
+                    dst.display()
+                )));
+            }
+            false
+        }
+        Some(_) => {
+            return Err(WrightError::DeployError(format!(
+                "cannot replace special file {}",
+                dst.display()
+            )));
+        }
+        None => false,
+    };
+    if !replacing && !prepared {
+        tx.prepare_creations(vec![(dst.to_owned(), false)])?;
     }
+    move_path(src, dst).await.map_err(|e| {
+        WrightError::context(
+            format!("failed to install {} to {}", src.display(), dst.display()),
+            e,
+        )
+    })?;
+    if !replacing {
+        tx.finish_creation(dst.to_owned(), false, true)?;
+    }
+    Ok(())
 }
 
 // Bound both journal buffering and how far we look ahead. Never prewrite
@@ -181,9 +210,8 @@ async fn prepare_absent_prefix<'a>(
 /// Install `entries` into `root_dir`, journaling every mutation through the
 /// unified [`FsTransaction`] so the whole operation can be undone.
 ///
-/// Overwritten content is backed up via `fs.back_up` (a same-inode move into
-/// the transaction's backup store under the root) rather than copied into a
-/// temporary directory, so a crashed install's data survives a reboot.
+/// Retain the old inode in the transaction store up to commit. The
+/// extracted payload is private until its final mode has been applied.
 pub(super) async fn copy_entries_to_root(
     entries: &[FileEntry],
     extract_dir: &Path,
@@ -222,6 +250,15 @@ pub(super) async fn copy_entries_to_root(
             )));
         }
         if entry.file_type == FileType::Directory {
+            if existing.as_ref().is_some_and(|m| m.is_file()) {
+                if !original_hashes.contains_key(&entry.path) {
+                    return Err(WrightError::DeployError(format!(
+                        "cannot replace unowned file {} with a directory",
+                        dest_path.display()
+                    )));
+                }
+                tx.back_up(&dest_path).await?;
+            }
             if prepared || tokio::fs::metadata(&dest_path).await.is_err() {
                 tokio::fs::create_dir_all(&dest_path).await.map_err(|e| {
                     WrightError::context(
@@ -247,213 +284,67 @@ pub(super) async fn copy_entries_to_root(
 
         let src_path = extract_dir.join(relative);
 
-        if entry.file_type == FileType::Symlink {
-            let link_target: PathBuf = match entry.file_hash {
-                Some(ref target) => PathBuf::from(target),
-                None => match tokio::fs::read_link(&src_path).await {
-                    Ok(t) => t,
-                    Err(e) => {
-                        return Err(WrightError::context(
-                            format!("failed to read symlink {}", src_path.display()),
-                            e,
-                        ));
-                    }
-                },
-            };
-
-            if let Some(existing_meta) = existing {
-                if existing_meta.file_type().is_symlink() {
-                    if let Ok(target) = tokio::fs::read_link(&dest_path).await {
-                        tx.record_symlink_replaced(
-                            dest_path.clone(),
-                            target.to_string_lossy().into_owned(),
-                        )?;
-                    }
-                    if let Err(e) = tokio::fs::remove_file(&dest_path).await {
-                        return Err(WrightError::context(
-                            format!("failed to remove existing symlink {}", dest_path.display()),
-                            e,
-                        ));
-                    }
-                } else if existing_meta.is_file() {
-                    tx.back_up(&dest_path).await?;
-                } else if existing_meta.file_type().is_dir()
-                    && let Err(e) = tokio::fs::remove_dir_all(&dest_path).await
-                {
-                    return Err(WrightError::context(
-                        format!(
-                            "failed to remove existing directory {}",
-                            dest_path.display()
-                        ),
-                        e,
-                    ));
-                }
-            }
-
-            if let Err(e) = tokio::fs::symlink(&link_target, &dest_path).await {
-                return Err(WrightError::context(
-                    format!(
-                        "failed to create symlink {} -> {}",
-                        dest_path.display(),
-                        link_target.display()
-                    ),
-                    e,
-                ));
-            }
-            tx.finish_creation(dest_path, false, prepared)?;
-        } else {
-            // Regular file
-            if config_paths.contains(&entry.path)
-                && let Some(ref existing_meta) = existing
-            {
-                // Three-way config merge (original / current / incoming):
-                // - current == incoming: already identical on disk -> silent no-op.
-                // - current == original: untouched by user -> silently update in place.
-                // - incoming == original: default unchanged -> silently keep user's file.
-                // - otherwise (3-way conflict, fresh install over differing file, or
-                //   non-regular file such as a user symlink): preserve live file and
-                //   write the incoming default alongside as `<name>.wnew`.
-                let new_hash = entry.file_hash.as_deref();
-                let orig_hash = original_hashes.get(&entry.path).map(String::as_str);
-                let curr_hash = if existing_meta.is_file() {
-                    checksum::sha256_file(&dest_path).ok()
-                } else {
-                    None
-                };
-
-                if existing_meta.is_file()
-                    && curr_hash.is_some()
-                    && curr_hash.as_deref() == new_hash
-                {
-                    // On-disk file already matches incoming default; clean up any obsolete `.wnew`.
-                    remove_obsolete_wnew(&dest_path, tx).await?;
-                } else if existing_meta.is_file()
-                    && orig_hash.is_some()
-                    && curr_hash.as_deref() == orig_hash
-                {
-                    // User never modified this config file; silently update to new default.
-                    tx.back_up(&dest_path).await?;
-                    move_or_copy(&src_path, &dest_path).await.map_err(|e| {
-                        WrightError::context(
-                            format!(
-                                "failed to install {} to {}",
-                                src_path.display(),
-                                dest_path.display()
-                            ),
-                            e,
-                        )
-                    })?;
-                    if let Some(mode) = entry.file_mode {
-                        let sanitized =
-                            wright_part::compression::canonicalize_file_mode(mode as u32);
-                        let _ = tokio::fs::set_permissions(
-                            &dest_path,
-                            std::fs::Permissions::from_mode(sanitized),
-                        )
-                        .await;
-                    }
-                    tx.record_created(dest_path.clone(), false)?;
-                    remove_obsolete_wnew(&dest_path, tx).await?;
-                } else if existing_meta.is_file() && orig_hash.is_some() && new_hash == orig_hash {
-                    // Package default did not change; silently preserve user's edits
-                    // (and leave any existing `.wnew` intact for the user to finish merging).
-                } else {
-                    // Genuine conflict: preserve live file and write `<name>.wnew`.
-                    let side_path = wnew_side_path(&dest_path);
-                    if let Ok(side_meta) = tokio::fs::symlink_metadata(&side_path).await {
-                        if side_meta.is_file() {
-                            tx.back_up(&side_path).await?;
-                        } else if side_meta.file_type().is_symlink() {
-                            if let Ok(target) = tokio::fs::read_link(&side_path).await {
-                                tx.record_symlink_replaced(
-                                    side_path.clone(),
-                                    target.to_string_lossy().into_owned(),
-                                )?;
-                            }
-                            let _ = tokio::fs::remove_file(&side_path).await;
-                        }
-                    }
-                    move_or_copy(&src_path, &side_path).await.map_err(|e| {
-                        WrightError::context(format!("failed to write {}", side_path.display()), e)
-                    })?;
-                    if let Some(mode) = entry.file_mode {
-                        let sanitized =
-                            wright_part::compression::canonicalize_file_mode(mode as u32);
-                        let _ = tokio::fs::set_permissions(
-                            &side_path,
-                            std::fs::Permissions::from_mode(sanitized),
-                        )
-                        .await;
-                    }
-                    tx.record_created(side_path, false)?;
-                    preserved_configs.push(entry.path.clone());
-                }
-            } else if divert_paths.contains(&entry.path) {
-                let mut divert_name = dest_path.as_os_str().to_owned();
-                divert_name.push(".wright-diverted");
-                let divert_path = PathBuf::from(divert_name);
-
-                if existing.is_some() {
-                    tx.move_aside(&dest_path, &divert_path).await?;
-                }
-
-                move_or_copy(&src_path, &dest_path).await.map_err(|e| {
+        if entry.file_type == FileType::File
+            && let Some(mode) = entry.file_mode
+        {
+            let sanitized = wright_part::compression::canonicalize_file_mode(mode as u32);
+            tokio::fs::set_permissions(&src_path, std::fs::Permissions::from_mode(sanitized))
+                .await
+                .map_err(|e| {
                     WrightError::context(
-                        format!(
-                            "failed to install {} to {}",
-                            src_path.display(),
-                            dest_path.display()
-                        ),
+                        format!("failed to set permissions on {}", src_path.display()),
                         e,
                     )
                 })?;
-                if let Some(mode) = entry.file_mode {
-                    let sanitized = wright_part::compression::canonicalize_file_mode(mode as u32);
-                    let _ = tokio::fs::set_permissions(
-                        &dest_path,
-                        std::fs::Permissions::from_mode(sanitized),
-                    )
-                    .await;
-                }
-                tx.finish_creation(dest_path, false, prepared)?;
-            } else {
-                if let Some(existing_meta) = existing {
-                    if existing_meta.is_file() {
-                        tx.back_up(&dest_path).await?;
-                    } else if existing_meta.file_type().is_symlink() {
-                        if let Ok(target) = tokio::fs::read_link(&dest_path).await {
-                            tx.record_symlink_replaced(
-                                dest_path.clone(),
-                                target.to_string_lossy().into_owned(),
-                            )?;
-                        }
-                        let _ = tokio::fs::remove_file(&dest_path).await;
-                    } else if existing_meta.is_dir() {
-                        let _ = tokio::fs::remove_dir_all(&dest_path).await;
-                    }
-                }
-
-                move_or_copy(&src_path, &dest_path).await.map_err(|e| {
-                    WrightError::context(
-                        format!(
-                            "failed to install {} to {}",
-                            src_path.display(),
-                            dest_path.display()
-                        ),
-                        e,
-                    )
-                })?;
-                if let Some(mode) = entry.file_mode {
-                    let sanitized = wright_part::compression::canonicalize_file_mode(mode as u32);
-                    let _ = tokio::fs::set_permissions(
-                        &dest_path,
-                        std::fs::Permissions::from_mode(sanitized),
-                    )
-                    .await;
-                }
-                tx.finish_creation(dest_path, false, prepared)?;
-            }
         }
+
+        if entry.file_type == FileType::File
+            && config_paths.contains(&entry.path)
+            && let Some(meta) = existing.as_ref()
+        {
+            let incoming = entry.file_hash.as_deref();
+            let original = original_hashes.get(&entry.path).map(String::as_str);
+            let current = if meta.is_file() {
+                checksum::sha256_file(&dest_path).ok()
+            } else {
+                None
+            };
+            if current.is_some() && current.as_deref() == incoming {
+                remove_obsolete_wnew(&dest_path, tx).await?;
+            } else if original.is_some() && current.as_deref() == original {
+                publish(tx, &src_path, &dest_path, existing.as_ref(), prepared, None).await?;
+                remove_obsolete_wnew(&dest_path, tx).await?;
+            } else if !meta.is_file() || original.is_none() || incoming != original {
+                // Both sides changed, or an unmanaged file already exists.
+                let side = wnew_side_path(&dest_path);
+                let old = destination_metadata(&side).await?;
+                if old.as_ref().is_some_and(|meta| meta.is_dir()) {
+                    return Err(WrightError::DeployError(format!(
+                        "refusing to replace directory {} with a configuration default",
+                        side.display()
+                    )));
+                }
+                publish(tx, &src_path, &side, old.as_ref(), false, None).await?;
+                preserved_configs.push(entry.path.clone());
+            }
+            // An unchanged default leaves the user's edits and .wnew alone.
+            continue;
+        }
+
+        let diversion = divert_paths.contains(&entry.path).then(|| {
+            let mut name = dest_path.as_os_str().to_owned();
+            name.push(".wright-diverted");
+            PathBuf::from(name)
+        });
+        publish(
+            tx,
+            &src_path,
+            &dest_path,
+            existing.as_ref(),
+            prepared,
+            diversion.as_deref(),
+        )
+        .await?;
     }
 
     Ok(preserved_configs)
@@ -549,6 +440,49 @@ mod tests {
             entries.iter().any(|e| e.path == "/usr/share/doc/.ABIINFO"),
             "nested file /usr/share/doc/.ABIINFO must be preserved as payload"
         );
+    }
+
+    #[tokio::test]
+    async fn overwrites_restore_without_journaling_an_unlink() {
+        let root = tempdir().unwrap();
+        let extract = tempdir().unwrap();
+        let path = root.path().join("loader");
+        std::fs::write(&path, b"original").unwrap();
+        let source = extract.path().join("loader");
+        symlink("new-runtime", &source).unwrap();
+        let mut tx = FsTransaction::begin(root.path(), "overwrite", &[]).unwrap();
+        let meta = path.symlink_metadata().unwrap();
+        publish(&mut tx, &source, &path, Some(&meta), false, None)
+            .await
+            .unwrap();
+        let journal = root
+            .path()
+            .join("var/lib/wright/rollback/tx-overwrite/journal.jsonl");
+        let log = std::fs::read_to_string(journal).unwrap();
+        assert_eq!(log.lines().count(), 2);
+        assert!(log.contains(r#""moved""#));
+        assert_eq!(std::fs::read_link(&path).unwrap(), Path::new("new-runtime"));
+        tx.rollback_blocking();
+        assert_eq!(std::fs::read(path).unwrap(), b"original");
+    }
+
+    #[tokio::test]
+    async fn overwrite_cannot_remove_untracked_directory_contents() {
+        let root = tempdir().unwrap();
+        let path = root.path().join("existing");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("unrelated"), b"keep").unwrap();
+        let source = root.path().join("incoming");
+        std::fs::write(&source, b"new").unwrap();
+        let mut tx = FsTransaction::begin(root.path(), "foreign", &[]).unwrap();
+        let meta = path.symlink_metadata().unwrap();
+        assert!(
+            publish(&mut tx, &source, &path, Some(&meta), false, None)
+                .await
+                .is_err()
+        );
+        tx.rollback_blocking();
+        assert_eq!(std::fs::read(path.join("unrelated")).unwrap(), b"keep");
     }
 
     #[tokio::test]

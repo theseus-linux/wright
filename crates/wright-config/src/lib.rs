@@ -9,6 +9,21 @@ use std::path::{Path, PathBuf};
 pub mod error;
 pub use error::{ConfigError, Result};
 
+/// The release clock is part of the build environment and cache identity.
+pub const SOURCE_DATE_EPOCH: &str = "SOURCE_DATE_EPOCH";
+
+/// SquashFS stores unsigned 32-bit Unix seconds. Reject values that would
+/// otherwise change the clock between the build and the final image.
+pub fn parse_source_date_epoch(value: &str) -> Result<u32> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|_| value.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| {
+            ConfigError::Message("SOURCE_DATE_EPOCH must be an integer from 0 to 4294967295".into())
+        })
+}
+
 /// Prefix of configuration environment variables.
 const ENV_PREFIX: &str = "WRIGHT_";
 
@@ -27,10 +42,26 @@ pub struct GlobalConfig {
     pub build: ForgeConfig,
     #[serde(default)]
     pub network: NetworkConfig,
+    /// Opt-in prebuilt package source, pinned independently of plan sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<BinaryRepository>,
     /// Ordered declarative plan repositories (ADR-0070). When non-empty,
     /// takes precedence over `general.plans_dir` and `general.extra_plans_dirs`.
     #[serde(default)]
     pub repos: Vec<RepoConfig>,
+}
+
+/// One immutable release. The operator supplies the digest of the signed
+/// checksum list through trusted configuration, never through the mirror.
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct BinaryRepository {
+    pub repo: String,
+    pub base: String,
+    pub release: String,
+    /// A distribution can require its base package to be present on the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_plan: Option<String>,
 }
 
 /// A declarative plan repository entry (`[[repos]]`, ADR-0070).
@@ -214,7 +245,7 @@ fn config_file_present(path: &Path) -> Result<bool> {
 }
 
 /// Top-level validator for `conf.d/*.toml` fragments: only `[general]`,
-/// `[build]`, and `[network]` are permitted so drop-in config fragments cannot
+/// `[build]`, `[binary]`, and `[network]` are permitted so drop-in config fragments cannot
 /// silently clobber `[[repos]]` arrays. Repositories belong in `repos.d/*.toml`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -223,6 +254,7 @@ struct ConfDropInSchema {
     general: Option<serde::de::IgnoredAny>,
     build: Option<serde::de::IgnoredAny>,
     network: Option<serde::de::IgnoredAny>,
+    binary: Option<serde::de::IgnoredAny>,
 }
 
 /// List sorted `*.toml` regular files (following symlinks) in `dir`.
@@ -412,8 +444,41 @@ impl Default for GlobalConfig {
             general: default_general(),
             build: ForgeConfig::default(),
             network: NetworkConfig::default(),
+            binary: None,
             repos: Vec::new(),
         }
+    }
+}
+
+impl ForgeConfig {
+    pub fn source_date_epoch(&self) -> Result<Option<u32>> {
+        self.env
+            .get(SOURCE_DATE_EPOCH)
+            .map(|s| parse_source_date_epoch(s))
+            .transpose()
+    }
+
+    fn resolve_epoch(&mut self, process: Option<std::ffi::OsString>) -> Result<()> {
+        let declared = self.source_date_epoch()?;
+        let inherited = process
+            .as_deref()
+            .map(|value| {
+                let value = value.to_str().ok_or_else(|| {
+                    ConfigError::Message("SOURCE_DATE_EPOCH must be valid UTF-8".into())
+                })?;
+                parse_source_date_epoch(value)
+            })
+            .transpose()?;
+        if declared.is_some() && inherited.is_some() && declared != inherited {
+            return Err(ConfigError::Message(
+                "SOURCE_DATE_EPOCH conflicts with [build.env].SOURCE_DATE_EPOCH".into(),
+            ));
+        }
+        if let Some(seconds) = declared.or(inherited) {
+            self.env
+                .insert(SOURCE_DATE_EPOCH.into(), seconds.to_string());
+        }
+        Ok(())
     }
 }
 
@@ -488,7 +553,7 @@ impl GlobalConfig {
     }
 
     fn finalize_figment(figment: Figment) -> Result<Self> {
-        let config: Self = figment
+        let mut config: Self = figment
             .extract()
             .map_err(|e| ConfigError::Figment(Box::new(e)))?;
         config
@@ -522,6 +587,9 @@ impl GlobalConfig {
                 "cannot combine build.sysroot with build.target_sysroot".to_string(),
             ));
         }
+        config
+            .build
+            .resolve_epoch(std::env::var_os(SOURCE_DATE_EPOCH))?;
         config.validate_repos()?;
         config.validate_storage_layout(&config.general.db_path)?;
         Ok(config)
@@ -543,6 +611,29 @@ impl GlobalConfig {
 
     /// Validate declarative `[[repos]]` entries (ADR-0070).
     pub fn validate_repos(&self) -> Result<()> {
+        if let Some(source) = &self.binary {
+            if !is_valid_repo_name(&source.repo)
+                || source.release.len() != 64
+                || !source
+                    .release
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            {
+                return Err(ConfigError::Message(
+                    "[binary] requires a repository name and a lowercase SHA-256 release ID".into(),
+                ));
+            }
+            if !Path::new(&source.base).is_absolute()
+                && !source
+                    .base
+                    .strip_prefix("https://")
+                    .is_some_and(|host| !host.is_empty())
+            {
+                return Err(ConfigError::Message(
+                    "binary.base must be an HTTPS URL or an absolute local mirror directory".into(),
+                ));
+            }
+        }
         if !self.repos.is_empty() && !self.general.extra_plans_dirs.is_empty() {
             return Err(ConfigError::Message(
                 "cannot combine [[repos]] with general.extra_plans_dirs; \
@@ -862,7 +953,7 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{GlobalConfig, Result, default_db_path};
+    use super::{ForgeConfig, GlobalConfig, Result, SOURCE_DATE_EPOCH, default_db_path};
     use std::path::Path;
 
     #[test]
@@ -871,6 +962,26 @@ mod tests {
             default_db_path(),
             PathBuf::from("/var/lib/wright/wright.db")
         );
+    }
+
+    #[test]
+    fn release_epoch_is_validated_and_canonicalized_once() {
+        let mut build = ForgeConfig::default();
+        build.resolve_epoch(None).unwrap();
+        assert_eq!(build.source_date_epoch().unwrap(), None);
+        build.resolve_epoch(Some("000000".into())).unwrap();
+        assert_eq!(build.env[SOURCE_DATE_EPOCH], "0");
+        build.resolve_epoch(Some("0".into())).unwrap();
+        assert!(build.resolve_epoch(Some("1".into())).is_err());
+        build
+            .env
+            .insert(SOURCE_DATE_EPOCH.into(), "4294967295".into());
+        build.resolve_epoch(None).unwrap();
+        assert_eq!(build.source_date_epoch().unwrap(), Some(u32::MAX));
+        for raw in ["", "+1", " 1", "1.5", "-1", "4294967296"] {
+            build.env.insert(SOURCE_DATE_EPOCH.into(), raw.into());
+            assert!(build.resolve_epoch(None).is_err(), "{raw:?}");
+        }
     }
 
     #[test]

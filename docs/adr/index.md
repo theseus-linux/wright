@@ -79,3 +79,10 @@
 | [ADR-0075](0075-single-system-configuration-root.md) | Single system configuration root (`/etc/wright/`) and UID-independent defaults | Accepted |
 | [ADR-0076](0076-isolated-sysroot-build-env-and-offline-launch.md) | Isolated build sysroots, declarative `[build.env]`, and offline prebuilt `launch` | Accepted |
 | [ADR-0077](0077-cross-root-target-sysroot.md) | Cross-root target sysroot (`--cross-sysroot` and `--target-sysroot`) | Accepted |
+| [ADR-0078](0078-release-epoch.md) | One release epoch for sources, parts and images | Accepted |
+| [ADR-0079](0079-transactional-repository-sync.md) | Validate repository snapshots before atomic activation | Proposed |
+| [ADR-0080](0080-strict-repository-lint.md) | Strict repository lint and machine-readable diagnostics | Proposed |
+| [ADR-0081](0081-atomic-file-replacement.md) | Keep live paths available during file replacement | Proposed |
+| [ADR-0082](0082-managed-diagnostic-permissions.md) | Limit diagnostic permission changes to managed directories | Proposed |
+| [ADR-0083](0083-private-sandbox-devices.md) | Give isolated stages a private device directory | Proposed |
+| [ADR-0084](0084-pinned-binary-repositories.md) | Deploy binary packages from a pinned release | Proposed |

@@ -2895,9 +2895,9 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.4"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags 2.11.0",
  "errno",
@@ -4455,7 +4455,7 @@ dependencies = [
 
 [[package]]
 name = "wright"
-version = "5.10.7"
+version = "5.11.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -4479,7 +4479,7 @@ dependencies = [
 
 [[package]]
 name = "wright-actions"
-version = "5.10.7"
+version = "5.11.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -4490,6 +4490,7 @@ dependencies = [
  "netune",
  "nix 0.29.0",
  "proptest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -4520,7 +4521,7 @@ dependencies = [
 
 [[package]]
 name = "wright-cache"
-version = "5.10.7"
+version = "5.11.0"
 dependencies = [
  "libc",
  "sha2",
@@ -4531,7 +4532,7 @@ dependencies = [
 
 [[package]]
 name = "wright-config"
-version = "5.10.7"
+version = "5.11.0"
 dependencies = [
  "figment",
  "serde",
@@ -4542,7 +4543,7 @@ dependencies = [
 
 [[package]]
 name = "wright-ledger"
-version = "5.10.7"
+version = "5.11.0"
 dependencies = [
  "chrono",
  "tempfile",
@@ -4551,7 +4552,7 @@ dependencies = [
 
 [[package]]
 name = "wright-lock"
-version = "5.10.7"
+version = "5.11.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -4560,11 +4561,11 @@ dependencies = [
 
 [[package]]
 name = "wright-model"
-version = "5.10.7"
+version = "5.11.0"
 
 [[package]]
 name = "wright-part"
-version = "5.10.7"
+version = "5.11.0"
 dependencies = [
  "bzip2",
  "chrono",
@@ -4590,7 +4591,7 @@ dependencies = [
 
 [[package]]
 name = "wright-plan"
-version = "5.10.7"
+version = "5.11.0"
 dependencies = [
  "proptest",
  "regex",
@@ -4606,7 +4607,7 @@ dependencies = [
 
 [[package]]
 name = "wright-registry"
-version = "5.10.7"
+version = "5.11.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -4622,7 +4623,7 @@ dependencies = [
 
 [[package]]
 name = "wright-resolve"
-version = "5.10.7"
+version = "5.11.0"
 dependencies = [
  "sha2",
  "tempfile",
@@ -4638,7 +4639,7 @@ dependencies = [
 
 [[package]]
 name = "wright-sandbox"
-version = "5.10.7"
+version = "5.11.0"
 dependencies = [
  "libc",
  "nix 0.29.0",

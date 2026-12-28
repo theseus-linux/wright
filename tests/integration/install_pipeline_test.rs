@@ -69,6 +69,7 @@ runtime_deps = ["wayland"]
     config.general.plans_dir = plans;
 
     let cmd = InstallArgs {
+        binary: false,
         targets: vec!["wayland-utils".to_string()],
         deps: Some(DomainArg::All),
         deps_depth: Some(0),

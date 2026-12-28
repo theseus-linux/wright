@@ -229,7 +229,9 @@ fn single_failure_reports_once_and_terminal_is_clean() {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect();
     assert!(!log_files.is_empty(), "a log file must be created");
-    let log_content = fs::read_to_string(&log_files[0]).unwrap();
+    // The file named by the CLI must be the one receiving the events,
+    // including when the local date differs from the UTC rotation date.
+    let log_content = fs::read_to_string(wright::util::logging::today_log_path(&ws.logs)).unwrap();
     assert!(
         log_content.contains("workflow.timing"),
         "log file must contain structured timing event; log: {log_content}"

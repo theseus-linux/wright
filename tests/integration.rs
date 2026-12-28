@@ -7,6 +7,7 @@ mod integration {
     mod backup_config_test;
     mod batch_failure_test;
     mod bidirectional_resolution_test;
+    mod binary_repo_test;
     mod build_test;
     mod cli_test;
     mod diagnostic_test;
@@ -17,6 +18,8 @@ mod integration {
     mod isolation_test;
     mod launch_test;
     mod layering_test;
+    #[cfg(target_os = "linux")]
+    mod live_upgrade_test;
     mod migration_test;
     mod no_cache_test;
     mod output_test;

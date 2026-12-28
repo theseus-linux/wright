@@ -613,9 +613,10 @@ fn ensure_target_skeleton(root_dir: &Path) -> io::Result<()> {
         "etc/wright/executors",
     ] {
         let p = root_dir.join(sub);
-        std::fs::create_dir_all(&p)?;
         if sub.starts_with("var/log") || sub.starts_with("var/tmp") {
-            crate::util::fs::ensure_public_tree(&p, Some(root_dir)).ok();
+            crate::util::fs::ensure_public_tree(&p, &root_dir.join("var"))?;
+        } else {
+            std::fs::create_dir_all(&p)?;
         }
     }
     Ok(())
@@ -642,7 +643,13 @@ fn sync_sources(plan: &LaunchPlan, config: &GlobalConfig, root_dir: &Path) -> Re
             let index = wright_plan::PlanIndex::discover(std::slice::from_ref(&repo.path))?;
             let repo_dest = target_repos.join(&repo.name);
             let folio_override = if idx == 0 { launched } else { None };
-            sync_plan_repo(&index, folio_override, &repo_dest)?;
+            if let Some(sync) = &repo.sync {
+                super::sync::seed_launch(&repo_dest, sync, |dest| {
+                    sync_plan_repo(&index, folio_override, dest)
+                })?;
+            } else {
+                sync_plan_repo(&index, folio_override, &repo_dest)?;
+            }
             keep_repos.insert(OsString::from(&repo.name));
         }
         for entry in std::fs::read_dir(&target_repos).map_err(forge_io)? {
@@ -1042,7 +1049,7 @@ async fn write_system_manifest(
         version: plan.manifest_version.clone(),
         arch: config.general.arch.clone(),
         wright_version: env!("CARGO_PKG_VERSION").to_string(),
-        built_at: chrono::Utc::now().to_rfc3339(),
+        built_at: wright_part::artifact_time(config.build.source_date_epoch()?).to_rfc3339(),
         plans,
         provides: plan.provides.clone(),
         boot: plan.boot.clone(),
@@ -1146,9 +1153,17 @@ default_isolation = "{isolation}"
         isolation = config.build.default_isolation,
         target_db = target_db,
     );
-    if !config.build.env.is_empty() {
+    // A release epoch describes this build only. Keeping it in the
+    // installed configuration would freeze every future package build.
+    let mut guest_env = config
+        .build
+        .env
+        .iter()
+        .filter(|(key, _)| key.as_str() != wright_config::SOURCE_DATE_EPOCH)
+        .peekable();
+    if guest_env.peek().is_some() {
         content.push_str("\n[build.env]\n");
-        for (k, v) in &config.build.env {
+        for (k, v) in guest_env {
             let rendered_v = toml::Value::String(v.clone()).to_string();
             content.push_str(&format!("{k} = {rendered_v}\n"));
         }

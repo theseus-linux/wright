@@ -18,6 +18,14 @@ archives' `.PARTINFO`/`.FILELIST`. When the registry is damaged,
 `wright db repair` rebuilds it from this directory without
 rebuilding anything (ADR-0043).
 
+## Managed plan checkouts
+
+A remote checkout keeps its last successful commit and optional preceding
+commit ID in `.git/wright-sync-state.json`. A private Git ref retains the
+preceding object for [offline rollback](../how-to/sync-repositories.md).
+Allow space for the candidate tree and copied Git metadata alongside the
+active directory. Part inventory cleanup does not manage these checkouts.
+
 ## Quick Start
 
 ```bash

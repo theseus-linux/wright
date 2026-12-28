@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use crate::error::{Result, WrightError};
 use wright_part::elf;
@@ -379,7 +379,7 @@ async fn elf_check(
     for (part_id, part_name) in &parts {
         let files = db.get_files(*part_id).await?;
         for f in &files {
-            if f.file_type != FileType::File {
+            if f.file_type != FileType::File || is_device_firmware(&f.path) {
                 continue;
             }
             let abs = root_dir.join(f.path.trim_start_matches('/'));
@@ -394,7 +394,7 @@ async fn elf_check(
                 let owner = match soname_owner_cache.get(&soname) {
                     Some(cached) => cached.clone(),
                     None => {
-                        let owner = resolve_soname_owner(db, &soname).await?;
+                        let owner = resolve_soname_owner(db, root_dir, &soname).await?;
                         soname_owner_cache.insert(soname.clone(), owner.clone());
                         owner
                     }
@@ -415,7 +415,59 @@ async fn elf_check(
     Ok(report)
 }
 
-async fn resolve_soname_owner(db: &ReadOnlyDb, soname: &str) -> Result<Option<String>> {
+// Firmware ELFs are loaded by devices. Use their installed location, since
+// a machine-type filter would hide multilib or cross-root user programs.
+fn is_device_firmware(path: &str) -> bool {
+    let path = Path::new(path.trim_start_matches('/'));
+    path.starts_with("usr/lib/firmware") || path.starts_with("lib/firmware")
+}
+
+// The dynamic loader interprets a DT_NEEDED containing a slash as a path.
+// A relative load depends on the process's working directory, which doctor
+// cannot infer. Resolve absolute symlinks against the inspected root too.
+fn resolve_needed_path(root: &Path, path: &Path) -> Option<String> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+
+    if !path.is_absolute() || path.components().any(|p| p == Component::ParentDir) {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let fd = openat2(
+        File::open(&root).ok()?,
+        path,
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
+    )
+    .ok()?;
+    let file = File::from(fd);
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    // Query ownership of the inode we opened, without following the input
+    // path a second time or resolving a guest link on the host.
+    let target = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+    Some(format!("/{}", target.strip_prefix(root).ok()?.to_str()?))
+}
+
+async fn resolve_soname_owner(
+    db: &ReadOnlyDb,
+    root: &Path,
+    soname: &str,
+) -> Result<Option<String>> {
+    if soname.contains('/') {
+        let Some(target) = resolve_needed_path(root, Path::new(soname)) else {
+            return Ok(None);
+        };
+        // Both the requested path and the final file must be registered.
+        let owners = db.find_owners_batch(&[soname, &target]).await?;
+        return Ok(owners
+            .get(&target)
+            .and_then(|_| owners.get(soname))
+            .cloned());
+    }
     let parts = db.list_parts().await?;
     for p in parts {
         let files = db.get_files(p.id).await?;
@@ -611,4 +663,104 @@ async fn files_check(
         .collect();
 
     Ok((total_missing, found))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use wright_registry::database::{FileEntry, InstalledDb, NewPart, NewPlan};
+
+    #[test]
+    fn firmware_is_distinct_from_multilib_and_cross_root_userspace() {
+        assert!(is_device_firmware("/usr/lib/firmware/ath10k/wlanmdsp.mbn"));
+        assert!(is_device_firmware("/lib/firmware/other/device.elf"));
+        for path in [
+            "/usr/lib/firmware-tools/loader.so",
+            "/usr/lib32/libc.so.6",
+            "/usr/lib/aarch64-linux-gnu/libexample.so",
+            "/usr/bin/wlanmdsp.mbn",
+        ] {
+            assert!(!is_device_firmware(path), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn needed_paths_require_owned_files_inside_the_inspected_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let lib = root.join("usr/lib");
+        fs::create_dir_all(&lib).unwrap();
+        let name = "/usr/lib/libsqlite3.so";
+        let link = lib.join("libsqlite3.so");
+        let target = lib.join("libsqlite3.so.3");
+        fs::write(&target, "library").unwrap();
+        symlink("libsqlite3.so.3", &link).unwrap();
+
+        let db = InstalledDb::open_in_memory().await.unwrap();
+        let plan_id = db
+            .insert_plan(NewPlan {
+                name: "sqlite",
+                version: "3",
+                release: 1,
+                epoch: 0,
+                arch: "x86_64",
+            })
+            .await
+            .unwrap();
+        let part_id = db
+            .insert_part(NewPart {
+                name: "sqlite",
+                plan_id,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let entry = |path: &str, file_type| FileEntry {
+            path: path.into(),
+            file_type,
+            file_hash: None,
+            file_mode: None,
+            file_size: None,
+            is_config: false,
+        };
+        db.insert_files(
+            part_id,
+            &[
+                entry(name, FileType::Symlink),
+                entry("/usr/lib/libsqlite3.so.3", FileType::File),
+            ],
+        )
+        .await
+        .unwrap();
+        let owner = |path| resolve_soname_owner(&db, &root, path);
+
+        assert_eq!(owner(name).await.unwrap().as_deref(), Some("sqlite"));
+        assert_eq!(
+            owner("libsqlite3.so.3").await.unwrap().as_deref(),
+            Some("sqlite")
+        );
+        assert_eq!(owner("/other/libsqlite3.so").await.unwrap(), None);
+        assert_eq!(owner("usr/lib/libsqlite3.so").await.unwrap(), None);
+        assert_eq!(owner("/usr/lib/../lib/libsqlite3.so").await.unwrap(), None);
+
+        fs::remove_file(&link).unwrap();
+        symlink("/usr/lib/libsqlite3.so.3", &link).unwrap();
+        assert_eq!(owner(name).await.unwrap().as_deref(), Some("sqlite"));
+        symlink("libsqlite3.so.3", lib.join("unowned.so")).unwrap();
+        assert_eq!(owner("/usr/lib/unowned.so").await.unwrap(), None);
+
+        fs::remove_file(&target).unwrap();
+        assert_eq!(owner(name).await.unwrap(), None);
+        fs::write(lib.join("unowned"), "library").unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink("unowned", &link).unwrap();
+        assert_eq!(owner(name).await.unwrap(), None);
+
+        fs::write(tmp.path().join("outside"), "host library").unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink("../../../outside", &link).unwrap();
+        assert_eq!(owner(name).await.unwrap(), None);
+    }
 }

@@ -12,12 +12,20 @@ use crate::error::Result;
                   For live deployed-file checksum verification, use `wright doctor --verify`."
 )]
 pub struct LintArgs {
-    /// Plan names or paths to validate (all plans if omitted)
+    /// Plan names, paths or @folios to validate (all plans if omitted)
     #[arg(value_name = "TARGET")]
     pub targets: Vec<String>,
+
+    /// Require pinned sources on targets and a resolvable dependency closure
+    #[arg(long)]
+    pub strict: bool,
+
+    /// Emit one machine-readable report, including when lint finds errors
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[cfg(with_handlers)]
 pub async fn run(args: LintArgs, config: &GlobalConfig) -> Result<()> {
-    crate::operations::lint::execute_lint(args.targets, config).await
+    crate::operations::lint::execute_lint(args.targets, args.strict, args.json, config).await
 }

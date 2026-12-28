@@ -163,6 +163,14 @@ pub struct LayerManager {
 }
 
 impl LayerManager {
+    pub(super) fn invalidate_base(build_root: &Path) -> Result<()> {
+        match std::fs::remove_file(build_root.join(BASE_MANIFEST_NAME)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(WrightError::context("invalidate merged build base", e)),
+        }
+    }
+
     pub fn new(build_root: &Path) -> Result<Self> {
         let layers_dir = build_root.join("layers");
         let base_dir = build_root.join("base");
@@ -345,15 +353,8 @@ impl LayerManager {
     /// Populate `target/` as the stage's real working tree: a reflink (or
     /// hard-link, where reflinks are unsupported) copy of the merged base.
     pub fn populate_target(&self) -> Result<()> {
-        if let Ok(read_dir) = std::fs::read_dir(&self.target_dir) {
-            for entry in read_dir.flatten() {
-                let path = entry.path();
-                if entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false) && !path.is_symlink() {
-                    let _ = remove_tree_force(&path);
-                } else {
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
+        for entry in std::fs::read_dir(&self.target_dir)? {
+            remove_dest_any(&entry?.path())?;
         }
 
         debug!(event = "layer.hardlink", layer = %self.base_dir.display(), "Sharing merged base into target");
@@ -365,49 +366,36 @@ impl LayerManager {
     /// directory, and record deletions in the layer's tombstone manifest.
     pub fn commit_layer(&self, stage: &str) -> Result<()> {
         let layer_dir = self.layer_dir(stage);
-        if !self.target_dir.exists() {
-            return Ok(());
-        }
-
         let target_entries = collect_tree_entries(&self.target_dir)?;
         let base_entries = collect_tree_entries(&self.base_dir)?;
+        let reserved = self.target_dir.join(LAYER_DELETIONS_FILE);
+        if target_entries.files.binary_search(&reserved).is_ok()
+            || target_entries.dirs.binary_search(&reserved).is_ok()
+        {
+            return Err(std::io::Error::new(
+                ErrorKind::InvalidData,
+                format!("{LAYER_DELETIONS_FILE} is reserved for layer metadata"),
+            )
+            .into());
+        }
 
         // 1. Directory additions: any directory in `target/` that does not exist in `base/`
         // (or was previously not a directory).
+        let mut dir_modes = Vec::new();
         for target_dir in &target_entries.dirs {
             let rel_path = target_dir
                 .strip_prefix(&self.target_dir)
                 .unwrap_or(target_dir);
             let base_path = self.base_dir.join(rel_path);
-            let in_base = match std::fs::symlink_metadata(&base_path) {
-                Ok(meta) => meta.is_dir() && !meta.file_type().is_symlink(),
-                Err(_) => false,
-            };
-
-            if !in_base {
+            // Consult the no-follow tree walks. Looking up an arbitrary path
+            // in the other tree could traverse a directory replaced by a link.
+            let permissions = std::fs::symlink_metadata(target_dir)?.permissions();
+            if base_entries.dirs.binary_search(&base_path).is_err()
+                || std::fs::symlink_metadata(&base_path)?.permissions() != permissions
+            {
                 let dest = layer_dir.join(rel_path);
-                std::fs::create_dir_all(&dest).map_err(|e| {
-                    WrightError::context(
-                        format!("failed to create layer dir {}", dest.display()),
-                        e,
-                    )
-                })?;
-                if let Ok(meta) = std::fs::symlink_metadata(target_dir) {
-                    let _ = std::fs::set_permissions(&dest, meta.permissions());
-                }
-            } else if let (Ok(t_meta), Ok(b_meta)) = (
-                std::fs::symlink_metadata(target_dir),
-                std::fs::symlink_metadata(&base_path),
-            ) {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if t_meta.permissions().mode() != b_meta.permissions().mode() {
-                        let dest = layer_dir.join(rel_path);
-                        let _ = std::fs::create_dir_all(&dest);
-                        let _ = std::fs::set_permissions(&dest, t_meta.permissions());
-                    }
-                }
+                std::fs::create_dir_all(&dest)?;
+                dir_modes.push((dest, permissions));
             }
         }
 
@@ -418,16 +406,20 @@ impl LayerManager {
                 .strip_prefix(&self.target_dir)
                 .unwrap_or(target_file);
             let base_path = self.base_dir.join(rel_path);
-            let already_present =
-                base_path.exists() && files_are_identical(&base_path, target_file).unwrap_or(false);
+            let already_present = base_entries.files.binary_search(&base_path).is_ok()
+                && files_are_identical(&base_path, target_file)?;
 
             if !already_present {
                 let dest = layer_dir.join(rel_path);
                 if let Some(parent) = dest.parent() {
-                    std::fs::create_dir_all(parent).ok();
+                    std::fs::create_dir_all(parent)?;
                 }
-                let _ = share_file(target_file, &dest);
+                share_file(target_file, &dest)?;
             }
+        }
+        // Read-only directories must remain writable until populated.
+        for (dir, permissions) in dir_modes.into_iter().rev() {
+            std::fs::set_permissions(dir, permissions)?;
         }
 
         // 3. Deletions: base entries the stage removed from `target/`. These
@@ -435,32 +427,31 @@ impl LayerManager {
         let mut deletions: Vec<String> = Vec::new();
         for base_file in &base_entries.files {
             let rel_path = base_file.strip_prefix(&self.base_dir).unwrap_or(base_file);
-            if std::fs::symlink_metadata(self.target_dir.join(rel_path)).is_err() {
+            if target_entries
+                .files
+                .binary_search(&self.target_dir.join(rel_path))
+                .is_err()
+            {
                 deletions.push(rel_path.to_string_lossy().into_owned());
             }
         }
         for base_dir in &base_entries.dirs {
             let rel_path = base_dir.strip_prefix(&self.base_dir).unwrap_or(base_dir);
-            let in_target = match std::fs::symlink_metadata(self.target_dir.join(rel_path)) {
-                Ok(meta) => meta.is_dir() && !meta.file_type().is_symlink(),
-                Err(_) => false,
-            };
-            if !in_target {
+            if target_entries
+                .dirs
+                .binary_search(&self.target_dir.join(rel_path))
+                .is_err()
+            {
                 deletions.push(rel_path.to_string_lossy().into_owned());
             }
         }
         deletions.sort_by(|a, b| b.cmp(a));
 
-        let tombstone = layer_dir.join(LAYER_DELETIONS_FILE);
-        if deletions.is_empty() {
-            let _ = std::fs::remove_file(&tombstone);
-        } else {
-            std::fs::write(&tombstone, deletions.join("\n") + "\n").map_err(|e| {
-                WrightError::context(
-                    format!("failed to write layer deletions {}", tombstone.display()),
-                    e,
-                )
-            })?;
+        if !deletions.is_empty() {
+            use std::io::Write;
+            let tombstone = layer_dir.join(LAYER_DELETIONS_FILE);
+            let mut file = std::fs::File::create_new(&tombstone)?;
+            writeln!(file, "{}", deletions.join("\n"))?;
         }
 
         Ok(())
@@ -548,11 +539,10 @@ fn remove_tree_force(path: &Path) -> std::io::Result<()> {
 /// * **Tombstones** (`LAYER_DELETIONS_FILE`, produced by fallback-mode
 ///   `commit_layer`): plain-text relative paths removed from `base/`.
 ///
-/// Everything else is hard-linked over (or copied, on cross-device or
-/// hard-link failure) with the layer's version shadowing the base's.
+/// Recreate symlinks verbatim and share regular files, shadowing the base.
 fn merge_layer_tree(layer_dir: &Path, base_dir: &Path) -> Result<()> {
     let deletions_file = layer_dir.join(LAYER_DELETIONS_FILE);
-    if let Ok(raw) = std::fs::read_to_string(&deletions_file) {
+    if let Some(raw) = read_deletions(&deletions_file)? {
         for line in raw.lines() {
             let rel = line.trim();
             if rel.is_empty() {
@@ -564,19 +554,14 @@ fn merge_layer_tree(layer_dir: &Path, base_dir: &Path) -> Result<()> {
 
     let mut stack: Vec<(PathBuf, PathBuf)> = vec![(layer_dir.to_path_buf(), PathBuf::new())];
     while let Some((src, rel)) = stack.pop() {
-        let entries = match std::fs::read_dir(&src) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
+        for entry in std::fs::read_dir(&src)? {
+            let entry = entry?;
             let path = entry.path();
             let rel = rel.join(entry.file_name());
             if rel == Path::new(LAYER_DELETIONS_FILE) {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
+            let meta = entry.metadata()?;
             let dest = base_dir.join(&rel);
 
             if is_overlay_whiteout(&path, &meta) {
@@ -585,13 +570,8 @@ fn merge_layer_tree(layer_dir: &Path, base_dir: &Path) -> Result<()> {
             }
 
             if meta.is_dir() {
-                if is_overlay_opaque(&path, &meta) && dest.exists() {
-                    std::fs::remove_dir_all(&dest).map_err(|e| {
-                        WrightError::context(
-                            format!("failed to replace opaque dir {}", dest.display()),
-                            e,
-                        )
-                    })?;
+                if is_overlay_opaque(&path, &meta) {
+                    remove_dest_any(&dest)?;
                 }
                 ensure_dest_dir(&dest)?;
                 stack.push((path, rel));
@@ -600,24 +580,23 @@ fn merge_layer_tree(layer_dir: &Path, base_dir: &Path) -> Result<()> {
 
             // Regular file or symlink: shadow whatever the base has.
             remove_dest_any(&dest)?;
-            if meta.file_type().is_symlink() {
-                let target = std::fs::read_link(&path).map_err(|e| {
-                    WrightError::context(format!("failed to read symlink {}", path.display()), e)
-                })?;
-                std::os::unix::fs::symlink(&target, &dest).map_err(|e| {
-                    WrightError::context(format!("failed to create symlink {}", dest.display()), e)
-                })?;
-            } else {
-                share_file(&path, &dest).map_err(|e| {
-                    WrightError::context(
-                        format!("failed to copy {} to {}", path.display(), dest.display()),
-                        e,
-                    )
-                })?;
-            }
+            share_file(&path, &dest)?;
         }
     }
     Ok(())
+}
+
+fn read_deletions(path: &Path) -> Result<Option<String>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(Some(std::fs::read_to_string(path)?)),
+        Ok(_) => Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            format!("invalid layer manifest {}", path.display()),
+        )
+        .into()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Remove `base_dir.join(rel)` whatever its type, ignoring missing paths.
@@ -629,12 +608,23 @@ fn remove_base_path(base_dir: &Path, rel: &Path) -> Result<()> {
             std::path::Component::Normal(_) | std::path::Component::CurDir
         )
     });
-    if !is_safe || rel.as_os_str().is_empty() {
+    if !is_safe || rel.file_name().is_none() {
         warn!(event = "layer.base_remove_unsafe", rel = %rel.display(), "Ignoring unsafe deletion path");
         return Ok(());
     }
-    let dest = base_dir.join(rel);
-    remove_dest_any(&dest)
+    // An intermediate link is a leaf in the base tree. A tombstone must
+    // never delete a file reached through its target.
+    let mut dest = base_dir.to_owned();
+    for part in rel.parent().unwrap_or(Path::new("")).components() {
+        dest.push(part);
+        match std::fs::symlink_metadata(&dest) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    remove_dest_any(&base_dir.join(rel))
 }
 
 fn remove_dest_any(dest: &Path) -> Result<()> {
@@ -667,7 +657,7 @@ fn ensure_dest_dir(dest: &Path) -> Result<()> {
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).ok();
+                std::fs::create_dir_all(parent)?;
             }
             std::fs::create_dir(dest).map_err(|e| {
                 WrightError::context(format!("failed to create dir {}", dest.display()), e)
@@ -730,46 +720,24 @@ fn is_overlay_opaque(path: &Path, meta: &std::fs::Metadata) -> bool {
 }
 
 fn share_tree_sync(src_dir: &Path, dest_dir: &Path) -> Result<()> {
-    let mut dirs_to_visit = vec![src_dir.to_path_buf()];
-    while let Some(dir) = dirs_to_visit.pop() {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(rel_path) = path.strip_prefix(src_dir) else {
-                continue;
-            };
-            let dest_path = dest_dir.join(rel_path);
-            let file_type = entry.file_type().ok();
-
-            if let Some(parent) = dest_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-
-            match file_type {
-                Some(ft) if ft.is_symlink() => {
-                    if let Ok(target) = std::fs::read_link(&path) {
-                        let _ = std::fs::remove_file(&dest_path);
-                        let _ = std::os::unix::fs::symlink(&target, &dest_path);
-                    }
-                }
-                Some(ft) if ft.is_dir() => {
-                    if !path.is_symlink() {
-                        ensure_dest_dir(&dest_path)?;
-                        if let Ok(meta) = std::fs::symlink_metadata(&path) {
-                            let _ = std::fs::set_permissions(&dest_path, meta.permissions());
-                        }
-                        dirs_to_visit.push(path);
-                    }
-                }
-                _ => {
-                    let _ = std::fs::remove_file(&dest_path);
-                    let _ = share_file(&path, &dest_path);
-                }
+    let mut dirs_to_visit = vec![(src_dir.to_owned(), dest_dir.to_owned())];
+    let mut dir_modes = Vec::new();
+    while let Some((dir, dest)) = dirs_to_visit.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let dest_path = dest.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                ensure_dest_dir(&dest_path)?;
+                dir_modes.push((dest_path.clone(), entry.metadata()?.permissions()));
+                dirs_to_visit.push((entry.path(), dest_path));
+            } else {
+                remove_dest_any(&dest_path)?;
+                share_file(&entry.path(), &dest_path)?;
             }
         }
+    }
+    for (dir, permissions) in dir_modes.into_iter().rev() {
+        std::fs::set_permissions(dir, permissions)?;
     }
     Ok(())
 }
@@ -785,11 +753,34 @@ fn share_tree_sync(src_dir: &Path, dest_dir: &Path) -> Result<()> {
 /// the file came from, corrupting the layer record.  A reflinked file
 /// copy-on-writes instead, so the modification stays private to the working
 /// tree and shows up as a real difference at harvest time.
-fn share_file(src: &Path, dest: &Path) -> std::io::Result<()> {
-    if reflink(src, dest).is_ok() {
-        return Ok(());
+fn share_file(src: &Path, dest: &Path) -> Result<()> {
+    // A link's payload belongs to the stage. Opening it for FICLONE or
+    // copying it would resolve that payload in the host namespace.
+    let ft = std::fs::symlink_metadata(src)?.file_type();
+    let result = if ft.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(src)?, dest)
+    } else if ft.is_file() {
+        share_regular_file(src, dest)
+    } else {
+        Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "unsupported stage file type",
+        ))
+    };
+    result.map_err(|e| {
+        WrightError::context(
+            format!("failed to share {} as {}", src.display(), dest.display()),
+            e,
+        )
+    })
+}
+
+fn share_regular_file(src: &Path, dest: &Path) -> std::io::Result<()> {
+    match reflink(src, dest) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(e),
+        Err(_) => {}
     }
-    let _ = std::fs::remove_file(dest);
     if std::fs::hard_link(src, dest).is_ok() {
         return Ok(());
     }
@@ -840,19 +831,14 @@ fn collect_tree_entries(dir: &Path) -> Result<TreeEntries> {
 }
 
 fn collect_tree_entries_recursive(dir: &Path, out: &mut TreeEntries) -> Result<()> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(());
-    };
-    for entry in entries.flatten() {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
         let path = entry.path();
-        let ft = entry.file_type().ok();
-        match ft {
-            Some(ft) if ft.is_symlink() => out.files.push(path),
-            Some(ft) if ft.is_dir() && !path.is_symlink() => {
-                out.dirs.push(path.clone());
-                collect_tree_entries_recursive(&path, out)?;
-            }
-            _ => out.files.push(path),
+        if entry.file_type()?.is_dir() {
+            out.dirs.push(path.clone());
+            collect_tree_entries_recursive(&path, out)?;
+        } else {
+            out.files.push(path);
         }
     }
     Ok(())
@@ -864,8 +850,11 @@ fn files_are_identical(a: &Path, b: &Path) -> std::io::Result<bool> {
     let meta_a = std::fs::symlink_metadata(a)?;
     let meta_b = std::fs::symlink_metadata(b)?;
 
-    if meta_a.file_type().is_symlink() && meta_b.file_type().is_symlink() {
-        return Ok(std::fs::read_link(a)? == std::fs::read_link(b)?);
+    if meta_a.file_type() != meta_b.file_type() {
+        return Ok(false);
+    }
+    if meta_a.is_symlink() {
+        return Ok(std::fs::read_link(a)?.as_os_str() == std::fs::read_link(b)?.as_os_str());
     }
 
     // Hard-linked copies of the same file are identical by construction —
@@ -951,7 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_shadows_base_and_hardlinks() {
+    fn merge_shadows_base_and_preserves_file_times() {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().join("base");
         let layer = tmp.path().join("layer");
@@ -973,10 +962,15 @@ mod tests {
             std::fs::read_link(base.join("link.txt")).unwrap(),
             PathBuf::from("added.txt")
         );
-        // Files merge as hard-links (same inode), not copies.
-        let ino_layer = std::fs::metadata(layer.join("added.txt")).unwrap().ino();
-        let ino_base = std::fs::metadata(base.join("added.txt")).unwrap().ino();
-        assert_eq!(ino_layer, ino_base);
+        // Reflinks have a distinct inode. On filesystems without FICLONE
+        // the same-volume fallback is a hard link. Both preserve mtime.
+        let from = layer.join("added.txt");
+        let to = base.join("added.txt");
+        let original = from.metadata().unwrap();
+        let merged = to.metadata().unwrap();
+        let can_reflink = reflink(&from, &tmp.path().join("probe")).is_ok();
+        assert_eq!(original.ino() != merged.ino(), can_reflink);
+        assert_eq!(original.modified().unwrap(), merged.modified().unwrap());
     }
 
     #[test]
@@ -1165,6 +1159,105 @@ mod tests {
         mgr.reconcile_base(&source, &completed).unwrap();
         assert_eq!(read(&base.join("a.txt")), "changed");
         assert!(!base.join("del.txt").exists());
+    }
+
+    #[test]
+    fn commit_merge_and_resume_preserve_link_payloads() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let build_root = tmp.path().join("work");
+        let source = tmp.path().join("source");
+        let outside = tmp.path().join("outside");
+        write_file(&outside, "host data");
+        write_file(&source.join("lib/real"), "real");
+        // Same byte length and contents as the referent, but different types.
+        write_file(&source.join("lib/regular"), "real");
+        symlink("real", source.join("lib/link")).unwrap();
+        symlink("missing/file", source.join("lib/dangling")).unwrap();
+        symlink("missing", source.join("lib/unchanged")).unwrap();
+
+        let mgr = LayerManager::new(&build_root).unwrap();
+        mgr.reconcile_base(&source, &[]).unwrap();
+        let layer = mgr.prepare_upper_layer("configure").unwrap();
+        mgr.populate_target().unwrap();
+        let lib = mgr.target_dir().join("lib");
+        for name in ["regular", "link", "dangling"] {
+            std::fs::remove_file(lib.join(name)).unwrap();
+        }
+        symlink("real", lib.join("regular")).unwrap();
+        write_file(&lib.join("link"), "real");
+        symlink("missing//file", lib.join("dangling")).unwrap();
+        write_file(&lib.join("libfoo.so.1.2"), "contents");
+        symlink("libfoo.so.1.2", lib.join("libfoo.so.1")).unwrap();
+        symlink(&outside, lib.join("absolute")).unwrap();
+        symlink("loop", lib.join("loop")).unwrap();
+
+        let check = |root: &Path| {
+            let lib = root.join("lib");
+            for (name, payload) in [
+                ("regular", Path::new("real")),
+                ("libfoo.so.1", Path::new("libfoo.so.1.2")),
+                ("absolute", outside.as_path()),
+                ("dangling", Path::new("missing//file")),
+                ("loop", Path::new("loop")),
+            ] {
+                let path = lib.join(name);
+                assert!(path.is_symlink(), "lost symlink {}", path.display());
+                assert_eq!(
+                    std::fs::read_link(path).unwrap().as_os_str(),
+                    payload.as_os_str()
+                );
+            }
+            assert!(lib.join("link").symlink_metadata().unwrap().is_file());
+            assert_eq!(read(&lib.join("link")), "real");
+        };
+        mgr.commit_layer("configure").unwrap();
+        check(&layer);
+        assert!(!layer.join("lib/unchanged").is_symlink());
+        let completed = vec!["configure".to_owned()];
+        mgr.merge_layer_into_base("configure", &source, &completed)
+            .unwrap();
+        check(&mgr.base_dir);
+        LayerManager::invalidate_base(&build_root).unwrap();
+        mgr.reconcile_base(&source, &completed).unwrap();
+        mgr.populate_target().unwrap();
+        check(mgr.target_dir());
+        assert!(mgr.target_dir().join("lib/unchanged").is_symlink());
+        assert_eq!(read(&outside), "host data");
+    }
+
+    #[test]
+    fn commit_propagates_link_creation_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = LayerManager::new(tmp.path()).unwrap();
+        let layer = mgr.prepare_upper_layer("configure").unwrap();
+        std::os::unix::fs::symlink("absent", mgr.target_dir().join("alias")).unwrap();
+        std::fs::create_dir(layer.join("alias")).unwrap();
+        let error = mgr.commit_layer("configure").unwrap_err();
+        assert!(error.to_string().contains("alias"), "{error}");
+    }
+
+    #[test]
+    fn replay_never_follows_manifest_or_intermediate_links() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("base");
+        let layer = tmp.path().join("layer");
+        let outside = tmp.path().join("outside");
+        write_file(&outside.join("file"), "keep");
+        write_file(&base.join("inside"), "keep");
+        symlink(&outside, base.join("dir")).unwrap();
+        let manifest = layer.join(LAYER_DELETIONS_FILE);
+        write_file(&manifest, "dir/file\n");
+        merge_layer_tree(&layer, &base).unwrap();
+        assert_eq!(read(&outside.join("file")), "keep");
+        std::fs::remove_file(&manifest).unwrap();
+        write_file(&outside.join("manifest"), "inside\n");
+        symlink(outside.join("manifest"), manifest).unwrap();
+        assert!(merge_layer_tree(&layer, &base).is_err());
+        assert_eq!(read(&base.join("inside")), "keep");
     }
 
     #[test]

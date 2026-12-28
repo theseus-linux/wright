@@ -325,38 +325,34 @@ fn run_local(config: &IsolationConfig, command: &str, args: &[String]) -> Result
                             die(e);
                         }
                     }
-                    // /dev: try devtmpfs, fall back to tmpfs + bind-mounted devices.
-                    let dev = newroot.join("dev");
-                    std::fs::create_dir_all(&dev).ok();
-                    if mount(
-                        Some("devtmpfs"),
+                    // Keep /dev private. Only the individual devices are host
+                    // binds. Descriptor links resolve through the stage's procfs.
+                    let dev =
+                        prepare_mount_destination(&newroot, Path::new("/dev"), Path::new("/dev"))
+                            .unwrap_or_else(|error| die(error));
+                    if let Err(e) = mount(
+                        Some("tmpfs"),
                         &dev,
-                        Some("devtmpfs"),
-                        MsFlags::empty(),
-                        None::<&str>,
-                    )
-                    .is_err()
-                    {
-                        let _ = mount(
-                            Some("tmpfs"),
-                            &dev,
-                            Some("tmpfs"),
-                            MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
-                            Some("mode=0755"),
-                        );
-                        for devname in ["null", "zero", "urandom", "random", "full"] {
-                            let host_dev = PathBuf::from(format!("/dev/{devname}"));
-                            let new_dev = dev.join(devname);
-                            if host_dev.exists() {
-                                std::fs::write(&new_dev, b"").ok();
-                                let _ = mount(
-                                    Some(host_dev.as_path()),
-                                    &new_dev,
-                                    None::<&str>,
-                                    MsFlags::MS_BIND,
-                                    None::<&str>,
-                                );
-                            }
+                        Some("tmpfs"),
+                        MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
+                        Some("mode=0755"),
+                    ) {
+                        die(format!("mount tmpfs on /dev: {e}"));
+                    }
+                    for name in ["null", "zero", "urandom", "random", "full"] {
+                        let device = Path::new("/dev").join(name);
+                        if let Err(e) = bind(&device, &device, false) {
+                            die(e);
+                        }
+                    }
+                    for (name, target) in [
+                        ("fd", "/proc/self/fd"),
+                        ("stdin", "fd/0"),
+                        ("stdout", "fd/1"),
+                        ("stderr", "fd/2"),
+                    ] {
+                        if let Err(e) = std::os::unix::fs::symlink(target, dev.join(name)) {
+                            die(format!("create /dev/{name}: {e}"));
                         }
                     }
 

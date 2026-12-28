@@ -12,6 +12,7 @@ use crate::resolve::DepDomain;
 
 const WRIGHT_UPGRADE_AFTER_HELP: &str = "\
 Examples:
+  wright upgrade --binary all --dry-run
   wright upgrade zlib
   wright upgrade zlib --no-rdeps
   wright upgrade zlib --deps-depth
@@ -34,6 +35,10 @@ pub struct UpgradeArgs {
     /// Plan names to upgrade, or `all` to upgrade all outdated plans
     #[arg(required = true, value_name = "TARGET")]
     pub targets: Vec<String>,
+
+    /// Use only packages from the pinned [binary] repository, without building
+    #[arg(long, conflicts_with_all = ["fresh", "force", "no_cache", "deps_depth", "rdeps", "rdeps_depth", "no_rdeps", "no_inhibit_rebuild"])]
+    pub binary: bool,
 
     /// Force rebuild and redeploy even if the plan version matches
     #[arg(long, short = 'f')]
@@ -134,6 +139,21 @@ pub async fn run(args: UpgradeArgs, ctx: &Context<'_>) -> Result<()> {
     } else {
         Some(ctx.exclusive_command_lock()?)
     };
+
+    if args.binary {
+        use crate::operations::binary::{Action, execute};
+        return execute(
+            Action::Upgrade,
+            args.targets,
+            ctx.config(),
+            &ctx.db_path,
+            &ctx.root_dir,
+            &part_store,
+            args.dry_run,
+            args.yes,
+        )
+        .await;
+    }
 
     // Cold upgrades purge shared caches, so they must also exclude ordinary
     // builds, which hold only the `build` lock. Never take it on dry runs.

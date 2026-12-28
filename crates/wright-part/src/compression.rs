@@ -94,6 +94,23 @@ pub fn archive_sha256(path: &Path) -> Result<String> {
 /// — and, because the version triple matches, no downstream check notices.
 /// The rename also means a reader never observes a half-written archive.
 pub fn create_tar_zst(source_dir: &Path, output_path: &Path) -> Result<()> {
+    create_tar_zst_at(source_dir, output_path, None)
+}
+
+pub(crate) fn create_tar_zst_at(
+    source_dir: &Path,
+    output_path: &Path,
+    epoch: Option<u32>,
+) -> Result<()> {
+    // Preserve file types, executable bits, and device numbers. The build
+    // account and host timestamps are not part of a release payload.
+    let normalize = |header: &mut tar::Header| {
+        if let Some(epoch) = epoch {
+            header.set_mtime(u64::from(epoch));
+            header.set_uid(0);
+            header.set_gid(0);
+        }
+    };
     let staged = StagedOutput::begin(output_path)?;
     let file = std::fs::File::create(staged.path()).map_err(|e| {
         WrightError::context(format!("failed to create {}", staged.path().display()), e)
@@ -148,6 +165,7 @@ pub fn create_tar_zst(source_dir: &Path, output_path: &Path) -> Result<()> {
                     })
                     .unwrap_or(0),
             );
+            normalize(&mut header);
             tar_builder
                 .append_link(&mut header, &rel_path, &target)
                 .map_err(|e| WrightError::context("tar append symlink failed", e))?;
@@ -165,6 +183,7 @@ pub fn create_tar_zst(source_dir: &Path, output_path: &Path) -> Result<()> {
             {
                 header.set_mode(0o755);
             }
+            normalize(&mut header);
             header.set_cksum();
             tar_builder
                 .append_data(&mut header, &rel_path, &mut std::io::empty())
@@ -227,6 +246,7 @@ pub fn create_tar_zst(source_dir: &Path, output_path: &Path) -> Result<()> {
                             .set_device_minor(dev_minor as u32)
                             .map_err(|e| WrightError::context("tar set device minor failed", e))?;
                     }
+                    normalize(&mut header);
                     header.set_cksum();
                     tar_builder.append(&header, std::io::empty()).map_err(|e| {
                         WrightError::context(
@@ -249,6 +269,7 @@ pub fn create_tar_zst(source_dir: &Path, output_path: &Path) -> Result<()> {
                         header.set_size(metadata.len());
                         let mode = canonicalize_file_mode(metadata.mode());
                         header.set_mode(mode);
+                        normalize(&mut header);
                         header.set_cksum();
                         tar_builder
                             .append_data(&mut header, &rel_path, &mut file)

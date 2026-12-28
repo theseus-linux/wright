@@ -119,3 +119,233 @@ fn lint_checks_folios_in_the_plan_repository() {
     .unwrap();
     harness.run_ok(&["lint"]);
 }
+
+fn lint_json(harness: &TestRoot, args: &[&str], expected_success: bool) -> serde_json::Value {
+    let mut argv = vec!["lint", "--json"];
+    argv.extend_from_slice(args);
+    let output = harness.run(&argv);
+    assert_eq!(
+        output.status.success(),
+        expected_success,
+        "stdout={} stderr={}",
+        stdout(&output),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["error_count"] == 0, expected_success);
+    report
+}
+
+fn codes(report: &serde_json::Value) -> Vec<&str> {
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["code"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn strict_lint_checks_source_pins_and_local_inputs_only_on_selected_plans() {
+    let harness = TestRoot::new();
+    let plans = harness.dir.path().join("plans");
+    let legacy = plans.join("legacy/plan.toml");
+    write_plan(
+        &legacy,
+        "legacy",
+        r#"
+[[sources]]
+type = "http"
+url = "https://example.invalid/archive"
+sha256 = "SKIP"
+[[sources]]
+type = "http"
+url = "https://example.invalid/other"
+[[sources]]
+type = "http"
+url = "https://example.invalid/third"
+sha256 = "xyz"
+[[sources]]
+type = "git"
+url = "https://example.invalid/git"
+ref = "main"
+[[sources]]
+type = "git"
+url = "https://example.invalid/unpinned"
+[[sources]]
+type = "local"
+path = "missing.patch"
+[[sources]]
+type = "local"
+path = "link"
+[[sources]]
+type = "local"
+path = "."
+"#,
+    );
+    fs::write(plans.join("outside"), "").unwrap();
+    std::os::unix::fs::symlink("../outside", plans.join("legacy/link")).unwrap();
+    write_plan(
+        &plans.join("app/plan.toml"),
+        "app",
+        r#"
+build_deps = ["legacy"]
+[[sources]]
+type = "http"
+url = "https://example.invalid/archive"
+sha256 = "123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"
+[[sources]]
+type = "git"
+url = "https://example.invalid/git"
+ref = "abcdef0123456789abcdef0123456789abcdef01"
+[[sources]]
+type = "local"
+path = "${NAME}.patch"
+"#,
+    );
+    fs::write(plans.join("app/app.patch"), "").unwrap();
+
+    let ordinary = lint_json(&harness, &[], true);
+    assert_eq!(ordinary["strict"], false);
+    let selected = lint_json(&harness, &["--strict", "app"], true);
+    assert_eq!(selected["linted"], 1);
+    assert_eq!(selected["strict"], true);
+    let all = lint_json(&harness, &["--strict"], false);
+    assert_eq!(all["linted"], 2);
+    assert_eq!(
+        codes(&all),
+        [
+            "L014", "L014", "L014", "L015", "L015", "L016", "L016", "L016"
+        ]
+    );
+    assert_eq!(all["diagnostics"][0]["plan"], "legacy");
+    assert_eq!(all, lint_json(&harness, &["--strict"], false));
+    assert!(!harness.db_path.exists());
+}
+
+#[test]
+fn strict_lint_checks_transitive_and_incoming_edges_and_scopes_provides() {
+    let harness = TestRoot::new();
+    let plans = harness.dir.path().join("plans");
+    let app = plans.join("app/plan.toml");
+    write_plan(&app, "app", "build_deps = ['lib']\n");
+    write_plan(
+        &plans.join("lib/plan.toml"),
+        "lib",
+        "[[output]]\nruntime_deps = ['external >= 2']\n",
+    );
+    fs::create_dir_all(plans.join("folios")).unwrap();
+    fs::write(
+        plans.join("folios/base.toml"),
+        r#"
+[folio]
+name = "base"
+version = "1"
+plans = ["app"]
+[[provide]]
+name = "external"
+version = "2"
+"#,
+    )
+    .unwrap();
+
+    let ordinary = lint_json(&harness, &[], true);
+    assert_eq!(ordinary["warning_count"], 1);
+    assert_eq!(ordinary["diagnostics"][0]["level"], "warning");
+    let strict = lint_json(&harness, &["--strict", "app"], false);
+    assert_eq!(codes(&strict), ["L012"]);
+    assert_eq!(strict["diagnostics"][0]["plan"], "lib");
+    assert_eq!(strict["diagnostics"][0]["level"], "error");
+    lint_json(&harness, &["--strict", "@base"], true);
+    write_plan(
+        &plans.join("caller/plan.toml"),
+        "caller",
+        "link_deps = ['app:old', 'app >= 2']\n",
+    );
+    let incoming = lint_json(&harness, &["--strict", "@base"], false);
+    assert_eq!(codes(&incoming), ["L013", "L013"]);
+    assert_eq!(incoming["diagnostics"][0]["plan"], "caller");
+}
+
+#[test]
+fn strict_lint_rejects_unschedulable_cycles_including_partial_mvp_breaks() {
+    let harness = TestRoot::new();
+    let plans = harness.dir.path().join("plans");
+    write_plan(&plans.join("a/plan.toml"), "a", "build_deps = ['b']\n");
+    write_plan(&plans.join("b/plan.toml"), "b", "build_deps = ['a']\n");
+    write_plan(&plans.join("seed/plan.toml"), "seed", "");
+    let ordinary = lint_json(&harness, &[], true);
+    assert_eq!(ordinary["cycles"], serde_json::json!([["a", "b"]]));
+    let strict = lint_json(&harness, &["--strict", "a"], false);
+    assert_eq!(codes(&strict), ["L017"]);
+    fs::write(plans.join("a/mvp.toml"), "build_deps = ['missing']\n").unwrap();
+    assert_eq!(
+        codes(&lint_json(&harness, &["--strict", "a"], false)),
+        ["L012"]
+    );
+    fs::write(plans.join("a/mvp.toml"), "build_deps = ['seed']\n").unwrap();
+    lint_json(&harness, &["--strict", "a"], true);
+    write_plan(&plans.join("b/plan.toml"), "b", "build_deps = ['a', 'c']\n");
+    write_plan(&plans.join("c/plan.toml"), "c", "build_deps = ['b']\n");
+    let partial = lint_json(&harness, &["--strict", "a"], false);
+    assert_eq!(codes(&partial), ["L017"]);
+
+    // The second cycle in the same component needs a separate pass.
+    fs::write(plans.join("b/mvp.toml"), "build_deps = ['a']\n").unwrap();
+    let resolved = lint_json(&harness, &["--strict", "a"], true);
+    assert_eq!(resolved["cycles"], serde_json::json!([["a", "b", "c"]]));
+    let report = stdout(&harness.run_ok(&["lint", "--strict", "a"]));
+    assert!(report.contains("1 | a | b | yes"), "{report}");
+    assert!(report.contains("1 | b | c | yes"), "{report}");
+
+    // A retained edge from a:bootstrap to b now forms a cycle with
+    // b -> a:bootstrap. Resolve b against the original plan name.
+    write_plan(&plans.join("a/plan.toml"), "a", "build_deps = ['b', 'c']\n");
+    write_plan(&plans.join("b/plan.toml"), "b", "build_deps = ['a']\n");
+    write_plan(&plans.join("c/plan.toml"), "c", "build_deps = ['a']\n");
+    fs::write(plans.join("a/mvp.toml"), "build_deps = ['b']\n").unwrap();
+    fs::write(plans.join("b/mvp.toml"), "build_deps = ['seed']\n").unwrap();
+    lint_json(&harness, &["--strict", "a"], true);
+}
+
+#[test]
+fn strict_lint_handles_empty_invalid_and_missing_inputs_as_json() {
+    let harness = TestRoot::new();
+    let plans = harness.dir.path().join("plans");
+    lint_json(&harness, &[], true);
+    assert_eq!(codes(&lint_json(&harness, &["--strict"], false)), ["L019"]);
+    assert_eq!(
+        codes(&lint_json(&harness, &["--strict", "missing"], false)),
+        ["L000"]
+    );
+    write_plan(
+        &plans.join("broken/plan.toml"),
+        "broken",
+        "build_deps = 1\n",
+    );
+    assert!(codes(&lint_json(&harness, &["--strict"], false)).contains(&"L009"));
+}
+
+#[test]
+fn strict_lint_validates_boot_paths_without_reading_a_target_filesystem() {
+    let harness = TestRoot::new();
+    let plans = harness.dir.path().join("plans");
+    write_plan(&plans.join("app/plan.toml"), "app", "");
+    let folio = plans.join("folios/base.toml");
+    fs::create_dir_all(folio.parent().unwrap()).unwrap();
+    let header = "[folio]\nname = 'base'\nversion = '1'\nplans = ['app']\n[boot]\n";
+    for body in [
+        "",
+        "kernel = 'relative'",
+        "required_paths = ['/../outside']",
+    ] {
+        fs::write(&folio, format!("{header}{body}")).unwrap();
+        lint_json(&harness, &["@base"], true);
+        assert_eq!(
+            codes(&lint_json(&harness, &["--strict", "@base"], false)),
+            ["L011"]
+        );
+    }
+    fs::write(&folio, format!("{header}kernel = '/boot/nonexistent'")).unwrap();
+    lint_json(&harness, &["--strict", "@base"], true);
+}

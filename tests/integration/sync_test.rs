@@ -26,7 +26,7 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-fn create_upstream_repo(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+pub(super) fn create_upstream_repo(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let bare = root.join("upstream.git");
     let seed = root.join("seed");
     std::fs::create_dir_all(&bare).unwrap();
@@ -110,6 +110,10 @@ async fn sync_clones_updates_is_idempotent_and_skips_local_repos() {
     assert_eq!(dry.repos.len(), 2);
     assert_eq!(dry.repos[0].status, SyncStatus::SkippedLocal);
     assert_eq!(dry.repos[1].status, SyncStatus::WouldClone);
+    assert_eq!(
+        dry.repos[1].commit.as_ref().unwrap(),
+        &run_git(&seed, &["rev-parse", "HEAD"])
+    );
     assert!(!official_dir.exists());
 
     // 2. Real initial sync clones official and skips local.
@@ -176,19 +180,7 @@ async fn sync_protects_dirty_worktree_and_allows_force_reset() {
     let (bare, _seed) = create_upstream_repo(tmp.path());
     let official_dir = tmp.path().join("official");
 
-    let cfg = make_config(
-        tmp.path(),
-        vec![RepoConfig {
-            name: "official".into(),
-            path: official_dir.clone(),
-            sync: Some(RepoSyncConfig {
-                kind: RepoSyncKind::Git,
-                url: bare.to_str().unwrap().to_string(),
-                git_ref: "main".into(),
-                depth: 1,
-            }),
-        }],
-    );
+    let cfg = managed_config(tmp.path(), &bare);
 
     execute_sync(SyncOptions::default(), &cfg).await.unwrap();
 
@@ -280,19 +272,7 @@ async fn sync_detects_local_commit_drift_and_allows_force_reset() {
     let (bare, _seed) = create_upstream_repo(tmp.path());
     let official_dir = tmp.path().join("official");
 
-    let cfg = make_config(
-        tmp.path(),
-        vec![RepoConfig {
-            name: "official".into(),
-            path: official_dir.clone(),
-            sync: Some(RepoSyncConfig {
-                kind: RepoSyncKind::Git,
-                url: bare.to_str().unwrap().to_string(),
-                git_ref: "main".into(),
-                depth: 1,
-            }),
-        }],
-    );
+    let cfg = managed_config(tmp.path(), &bare);
 
     let initial = execute_sync(SyncOptions::default(), &cfg).await.unwrap();
 
@@ -327,19 +307,7 @@ async fn sync_recovers_automatically_from_interrupted_checkout() {
     let (bare, _seed) = create_upstream_repo(tmp.path());
     let official_dir = tmp.path().join("official");
 
-    let cfg = make_config(
-        tmp.path(),
-        vec![RepoConfig {
-            name: "official".into(),
-            path: official_dir.clone(),
-            sync: Some(RepoSyncConfig {
-                kind: RepoSyncKind::Git,
-                url: bare.to_str().unwrap().to_string(),
-                git_ref: "main".into(),
-                depth: 1,
-            }),
-        }],
-    );
+    let cfg = managed_config(tmp.path(), &bare);
 
     execute_sync(SyncOptions::default(), &cfg).await.unwrap();
 
@@ -375,19 +343,7 @@ async fn sync_removes_deleted_upstream_files_and_tracks_exec_and_symlinks() {
     run_git(&seed, &["push", "origin", "main"]);
 
     let official_dir = tmp.path().join("official");
-    let cfg = make_config(
-        tmp.path(),
-        vec![RepoConfig {
-            name: "official".into(),
-            path: official_dir.clone(),
-            sync: Some(RepoSyncConfig {
-                kind: RepoSyncKind::Git,
-                url: bare.to_str().unwrap().to_string(),
-                git_ref: "main".into(),
-                depth: 1,
-            }),
-        }],
-    );
+    let cfg = managed_config(tmp.path(), &bare);
 
     execute_sync(SyncOptions::default(), &cfg).await.unwrap();
     let mode = std::fs::metadata(official_dir.join("helper.sh"))
@@ -414,7 +370,7 @@ async fn sync_removes_deleted_upstream_files_and_tracks_exec_and_symlinks() {
 #[test]
 fn cli_binary_sync_json_and_lint_end_to_end() {
     let tmp = TempDir::new().unwrap();
-    let (bare, _seed) = create_upstream_repo(tmp.path());
+    let (bare, seed) = create_upstream_repo(tmp.path());
     let local_dir = tmp.path().join("local");
     let official_dir = tmp.path().join("official");
     let logs_dir = tmp.path().join("logs");
@@ -483,4 +439,454 @@ depth = 1
         "wright lint failed: {}",
         String::from_utf8_lossy(&lint.stderr)
     );
+    let sync = |flags: &[&str], success: bool| {
+        let output = Command::new(bin)
+            .args([
+                "--config",
+                config_path.to_str().unwrap(),
+                "sync",
+                "--json",
+                "official",
+            ])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).expect("one JSON document")
+    };
+    assert!(
+        sync(&["--rollback"], false)["error"]
+            .as_str()
+            .unwrap()
+            .contains("no previous")
+    );
+    write_plan(&seed, "hello", "2.0.0");
+    let next = push_changes(&seed);
+    let preview = sync(&["-n"], true);
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["repos"][0]["commit"], next);
+    assert_eq!(sync(&[], true)["repos"][0]["status"], "updated");
+    std::fs::rename(&bare, tmp.path().join("offline.git")).unwrap();
+    assert_eq!(
+        sync(&["--rollback", "-n"], true)["repos"][0]["status"],
+        "would-roll-back"
+    );
+    assert_eq!(run_git(&official_dir, &["rev-parse", "HEAD"]), next);
+    assert_eq!(
+        sync(&["--rollback"], true)["repos"][0]["status"],
+        "rolled-back"
+    );
+    assert_eq!(
+        run_git(&official_dir, &["rev-parse", "HEAD"]),
+        report["repos"][1]["commit"]
+    );
+    assert!(!db_path.exists());
+}
+
+fn managed_config(tmp: &Path, bare: &Path) -> GlobalConfig {
+    make_config(
+        tmp,
+        vec![RepoConfig {
+            name: "official".into(),
+            path: tmp.join("official"),
+            sync: Some(RepoSyncConfig {
+                kind: RepoSyncKind::Git,
+                url: bare.to_str().unwrap().to_string(),
+                git_ref: "main".into(),
+                depth: 1,
+            }),
+        }],
+    )
+}
+
+fn push_changes(seed: &Path) -> String {
+    run_git(seed, &["add", "."]);
+    run_git(seed, &["commit", "-m", "change plans"]);
+    run_git(seed, &["push", "origin", "main"]);
+    run_git(seed, &["rev-parse", "HEAD"])
+}
+
+fn rollback(dry_run: bool) -> SyncOptions {
+    SyncOptions {
+        repos: vec!["official".into()],
+        rollback: true,
+        dry_run,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn sync_rejects_invalid_candidates_before_any_checkout_changes() {
+    let temp = TempDir::new().unwrap();
+    let (bare, seed) = create_upstream_repo(temp.path());
+    let mut cfg = managed_config(temp.path(), &bare);
+    let active = cfg.repos[0].path.clone();
+    let original = execute_sync(Default::default(), &cfg)
+        .await
+        .unwrap()
+        .repos
+        .remove(0)
+        .commit
+        .unwrap();
+    let state = active.join(".git/wright-sync-state.json");
+    let original_state = std::fs::read(&state).unwrap();
+    write_plan(&seed, "hello", "2.0.0");
+    push_changes(&seed);
+
+    let second = temp.path().join("other");
+    let (bad, bad_seed) = create_upstream_repo(&second);
+    std::fs::write(bad_seed.join("plans/hello/plan.toml"), "invalid = [").unwrap();
+    push_changes(&bad_seed);
+    let mut other = managed_config(&second, &bad).repos.remove(0);
+    other.name = "broken".into();
+    cfg.repos.push(other);
+    for dry_run in [true, false] {
+        let error = execute_sync(
+            SyncOptions {
+                dry_run,
+                ..Default::default()
+            },
+            &cfg,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("candidate lint failed"),
+            "{error}"
+        );
+        assert_eq!(run_git(&active, &["rev-parse", "HEAD"]), original);
+        assert_eq!(std::fs::read(&state).unwrap(), original_state);
+        assert!(!cfg.repos[1].path.exists());
+    }
+    // Invalid updates to an existing checkout are rejected even with --force.
+    cfg.repos.pop();
+    std::fs::write(seed.join("plans/hello/plan.toml"), "name = 'hello'\n").unwrap();
+    push_changes(&seed);
+    let error = execute_sync(
+        SyncOptions {
+            force: true,
+            ..Default::default()
+        },
+        &cfg,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("candidate lint failed"),
+        "{error}"
+    );
+    assert_eq!(run_git(&active, &["rev-parse", "HEAD"]), original);
+    assert_eq!(std::fs::read(&state).unwrap(), original_state);
+    assert!(!cfg.general.db_path.exists());
+}
+
+#[tokio::test]
+async fn sync_rollback_is_offline_validated_and_reversible() {
+    let temp = TempDir::new().unwrap();
+    let (bare, seed) = create_upstream_repo(temp.path());
+    let cfg = managed_config(temp.path(), &bare);
+    let active = &cfg.repos[0].path;
+    execute_sync(Default::default(), &cfg).await.unwrap();
+    assert!(
+        execute_sync(rollback(false), &cfg)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no previous")
+    );
+    write_plan(&seed, "hello", "2.0.0");
+    let previous = push_changes(&seed);
+    execute_sync(Default::default(), &cfg).await.unwrap();
+    write_plan(&seed, "hello", "3.0.0");
+    let latest = push_changes(&seed);
+    execute_sync(Default::default(), &cfg).await.unwrap();
+    execute_sync(Default::default(), &cfg).await.unwrap();
+    std::fs::rename(&bare, temp.path().join("offline.git")).unwrap();
+    let preview = execute_sync(rollback(true), &cfg).await.unwrap();
+    assert_eq!(preview.repos[0].status, SyncStatus::WouldRollBack);
+    assert_eq!(preview.repos[0].commit.as_ref().unwrap(), &previous);
+    assert_eq!(run_git(active, &["rev-parse", "HEAD"]), latest);
+    std::fs::write(active.join("untracked"), "keep").unwrap();
+    assert!(execute_sync(rollback(false), &cfg).await.is_err());
+    assert_eq!(std::fs::read(active.join("untracked")).unwrap(), b"keep");
+    std::fs::remove_file(active.join("untracked")).unwrap();
+    let report = execute_sync(rollback(false), &cfg).await.unwrap();
+    assert_eq!(report.repos[0].status, SyncStatus::RolledBack);
+    assert_eq!(run_git(active, &["rev-parse", "HEAD"]), previous);
+    assert!(
+        std::fs::read_to_string(active.join("plans/hello/plan.toml"))
+            .unwrap()
+            .contains("2.0.0")
+    );
+    execute_sync(rollback(false), &cfg).await.unwrap();
+    assert_eq!(run_git(active, &["rev-parse", "HEAD"]), latest);
+    run_git(
+        active,
+        &["update-ref", "refs/wright-rollback/previous", &latest],
+    );
+    assert!(
+        execute_sync(rollback(false), &cfg)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("rollback reference differs")
+    );
+    assert_eq!(run_git(active, &["rev-parse", "HEAD"]), latest);
+}
+
+#[tokio::test]
+async fn sync_protects_index_metadata_and_untracked_files_during_recovery() {
+    let temp = TempDir::new().unwrap();
+    let (bare, _seed) = create_upstream_repo(temp.path());
+    let cfg = managed_config(temp.path(), &bare);
+    let active = &cfg.repos[0].path;
+    execute_sync(Default::default(), &cfg).await.unwrap();
+    write_plan(active, "hello", "2.0.0");
+    run_git(active, &["add", "."]);
+    write_plan(active, "hello", "1.0.0");
+    assert!(
+        execute_sync(Default::default(), &cfg)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("staged changes")
+    );
+    run_git(active, &["reset", "HEAD"]);
+    std::fs::write(active.join(".git/wright-sync-in-progress"), "deadbeef").unwrap();
+    std::fs::write(active.join("untracked"), "keep").unwrap();
+    assert!(execute_sync(Default::default(), &cfg).await.is_err());
+    assert_eq!(std::fs::read(active.join("untracked")).unwrap(), b"keep");
+    std::fs::remove_file(active.join("untracked")).unwrap();
+    std::os::unix::fs::symlink(&bare, active.join(".git/external")).unwrap();
+    assert!(
+        execute_sync(Default::default(), &cfg)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("metadata link")
+    );
+    assert!(active.join(".git/external").is_symlink());
+}
+
+#[tokio::test]
+async fn sync_rejects_nested_paths_and_preserves_repository_access() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TempDir::new().unwrap();
+    let (bare, seed) = create_upstream_repo(temp.path());
+    let parent = temp.path().join("public");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg = managed_config(&parent, &bare);
+    let active = cfg.repos[0].path.clone();
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    cfg.repos.push(RepoConfig {
+        name: "local".into(),
+        path: alias.join("official/local"),
+        sync: None,
+    });
+    assert!(
+        execute_sync(Default::default(), &cfg)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("overlap")
+    );
+    assert!(!active.exists());
+    cfg.repos.pop();
+    execute_sync(Default::default(), &cfg).await.unwrap();
+    assert_eq!(
+        active.metadata().unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(
+        active.join(".git").metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    std::fs::set_permissions(&active, std::fs::Permissions::from_mode(0o750)).unwrap();
+    write_plan(&seed, "hello", "2.0.0");
+    push_changes(&seed);
+    execute_sync(Default::default(), &cfg).await.unwrap();
+    assert_eq!(
+        active.metadata().unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+}
+
+#[tokio::test]
+async fn sync_cannot_force_overwrite_an_unmanaged_checkout() {
+    let temp = TempDir::new().unwrap();
+    let (bare, seed) = create_upstream_repo(temp.path());
+    let mut cfg = managed_config(temp.path(), &bare);
+    cfg.repos[0].path = seed.clone();
+    std::fs::write(seed.join("work"), "precious").unwrap();
+    let error = execute_sync(
+        SyncOptions {
+            force: true,
+            ..Default::default()
+        },
+        &cfg,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("local uncommitted modifications"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(seed.join("work")).unwrap(), b"precious");
+    assert!(!seed.join(".git/wright-sync-state.json").exists());
+}
+
+#[tokio::test]
+async fn sync_proves_fast_forward_before_adopting_an_existing_checkout() {
+    let temp = TempDir::new().unwrap();
+    let (bare, seed) = create_upstream_repo(temp.path());
+    let mut cfg = managed_config(temp.path(), &bare);
+    let path = cfg.repos[0].path.clone();
+    run_git(
+        temp.path(),
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            bare.to_str().unwrap(),
+            "official",
+        ],
+    );
+    let initial = run_git(&path, &["rev-parse", "HEAD"]);
+    write_plan(&seed, "hello", "1.1.0");
+    push_changes(&seed);
+    write_plan(&seed, "hello", "1.2.0");
+    let target = push_changes(&seed);
+
+    // The release profile pins a commit at depth one. The first sync must
+    // still verify ancestry across every intermediate commit.
+    cfg.repos[0].sync.as_mut().unwrap().git_ref = target.clone();
+    execute_sync(SyncOptions::default(), &cfg).await.unwrap();
+    assert_eq!(run_git(&path, &["rev-parse", "HEAD"]), target);
+    execute_sync(
+        SyncOptions {
+            rollback: true,
+            repos: vec!["official".into()],
+            ..Default::default()
+        },
+        &cfg,
+    )
+    .await
+    .unwrap();
+    assert_eq!(run_git(&path, &["rev-parse", "HEAD"]), initial);
+}
+
+#[tokio::test]
+async fn sync_refuses_to_adopt_divergent_history_even_with_force() {
+    let temp = TempDir::new().unwrap();
+    let (bare, seed) = create_upstream_repo(temp.path());
+    let mut cfg = managed_config(temp.path(), &bare);
+    cfg.repos[0].path = seed.clone();
+    write_plan(&seed, "private", "1.0.0");
+    run_git(&seed, &["add", "."]);
+    run_git(&seed, &["commit", "-m", "local work"]);
+    let head = run_git(&seed, &["rev-parse", "HEAD"]);
+    let error = execute_sync(
+        SyncOptions {
+            force: true,
+            ..Default::default()
+        },
+        &cfg,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("not a fast-forward"), "{error}");
+    assert_eq!(run_git(&seed, &["rev-parse", "HEAD"]), head);
+    assert!(!seed.join(".git/wright-sync-state.json").exists());
+}
+
+#[test]
+fn sync_pinned_fetch_fallback_preserves_local_branches_and_tags() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let (bare, seed) = create_upstream_repo(root);
+    run_git(
+        root,
+        &["clone", "-q", "--no-local", "upstream.git", "official"],
+    );
+    let path = root.join("official");
+    run_git(&path, &["checkout", "-b", "topic"]);
+    run_git(&path, &["commit", "--allow-empty", "-m", "unpublished"]);
+    run_git(&path, &["update-ref", "refs/tags/localtest", "HEAD"]);
+    run_git(&path, &["checkout", "--detach", "main"]);
+    let refs = || run_git(&path, &["show-ref", "--heads", "--tags"]);
+    let before = refs();
+
+    // Pin a non-tip commit. The remote also has a branch and tag with
+    // the same names as the only local references to unpublished work.
+    write_plan(&seed, "hello", "1.1.0");
+    let target = push_changes(&seed);
+    write_plan(&seed, "hello", "1.2.0");
+    push_changes(&seed);
+    run_git(&bare, &["branch", "topic"]);
+    run_git(&bare, &["update-ref", "refs/tags/localtest", "HEAD"]);
+
+    // Simulate a server refusing the direct SHA fetch. Only the Wright
+    // subprocess sees this wrapper. The retry uses the real Git server.
+    let wrapper = root.join("git-upload-pack");
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+if [ ! -f "$HOME/refused" ]; then
+    touch "$HOME/refused"
+    exit 1
+fi
+exec git upload-pack "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = root.join("wright.toml");
+    let base = root.display();
+    std::fs::write(
+        &config,
+        format!(
+            r#"[general]
+db_path = "{base}/wright.db"
+logs_dir = "{base}/logs"
+[[repos]]
+name = "official"
+path = "{base}/official"
+[repos.sync]
+url = "{base}/upstream.git"
+ref = "{target}"
+depth = 1
+"#
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wright"))
+        .env_clear()
+        .env("PATH", format!("{base}:{}", std::env::var("PATH").unwrap()))
+        .env("HOME", root)
+        .env("TMPDIR", root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .arg("--config")
+        .arg(config)
+        .args(["sync", "official"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(root.join("refused").exists());
+    assert_eq!(run_git(&path, &["rev-parse", "HEAD"]), target);
+    assert_eq!(refs(), before);
 }
