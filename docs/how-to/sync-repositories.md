@@ -4,13 +4,18 @@ Use a distribution profile compatible with the machine's architecture, C
 library and compiler runtime. Choose a publisher you trust to supply build
 scripts and installation hooks. A successful lint checks structure only.
 
-## Configure the source
+## Configure the default remote source
 
-Wright starts without an upstream. A distribution can ship a
-[repository drop-in](../reference/configuration.md#drop-in-directories-confd-and-reposd).
-To configure your own, place a file like this in
-`/etc/wright/repos.d/50-official.toml`. Substitute the publisher's actual
-URL and published branch or full commit ID.
+Wright keeps its binary distribution-agnostic (no URL is hardcoded in code),
+while **packaged installations for ordinary users should default to a signed
+remote Git `plans` repository** shipped via a drop-in in
+`/etc/wright/repos.d/50-official.toml` (see `packaging/50-official.toml.example`
+and `scripts/install.sh --repo-dropin`). Users update plans with `wright sync`
+and compile/install locally without requiring a prebuilt binary mirror.
+
+To configure a remote plan source manually, place a file like this in
+`/etc/wright/repos.d/50-official.toml` (substituting the publisher's actual
+HTTPS Git URL, branch or commit ref, and Ed25519 `allowed_signers` file):
 
 ```toml
 name = "official"

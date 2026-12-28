@@ -9,9 +9,11 @@
 #                    the packaged one instead of shadowing it. On a distro with
 #                    another package manager, pass --prefix /usr/local.
 #   --destdir DIR    Stage files under DIR, for packaging (default: $DESTDIR)
-#   --sysconfdir DIR Config directory for --with-config (default: /etc)
+#   --sysconfdir DIR Config directory for --with-config / --repo-dropin (default: /etc)
 #   --with-config    Install config.toml.example as SYSCONFDIR/wright/config.toml
-#                    unless a config already exists there
+#                    unless a config already exists there (and create conf.d, repos.d, trust)
+#   --repo-dropin F  Install a distribution remote-repository drop-in F into
+#                    SYSCONFDIR/wright/repos.d/ unless it already exists (for packagers)
 #   --no-build       Skip `cargo build`; install the existing release artifacts
 #   --uninstall      Remove previously installed files (config is left alone)
 #   -h, --help       Show this help
@@ -28,6 +30,7 @@ PREFIX=${PREFIX:-/usr}
 DESTDIR=${DESTDIR:-}
 SYSCONFDIR=/etc
 WITH_CONFIG=0
+REPO_DROPIN=
 BUILD=1
 UNINSTALL=0
 CARGO=${CARGO:-cargo}
@@ -54,6 +57,8 @@ while [ $# -gt 0 ]; do
         --sysconfdir) [ $# -ge 2 ] || die "--sysconfdir needs a value"; SYSCONFDIR=$2; shift ;;
         --sysconfdir=*) SYSCONFDIR=${1#*=} ;;
         --with-config) WITH_CONFIG=1 ;;
+        --repo-dropin) [ $# -ge 2 ] || die "--repo-dropin needs a file path"; REPO_DROPIN=$2; shift ;;
+        --repo-dropin=*) REPO_DROPIN=${1#*=} ;;
         --no-build) BUILD=0 ;;
         --uninstall) UNINSTALL=1 ;;
         -h | --help) usage; exit 0 ;;
@@ -97,7 +102,9 @@ need_root_for() {
 for d in "$BINDIR" "$MANDIR" "$BASHDIR" "$ZSHDIR" "$FISHDIR"; do
     need_root_for "$d"
 done
-[ "$WITH_CONFIG" -eq 1 ] && need_root_for "$CONFDIR"
+if [ "$WITH_CONFIG" -eq 1 ] || [ -n "$REPO_DROPIN" ]; then
+    need_root_for "$CONFDIR"
+fi
 
 run() {
     $SUDO "$@"
@@ -159,12 +166,24 @@ else
 fi
 
 if [ "$WITH_CONFIG" -eq 1 ]; then
-    run install -d "$CONFDIR/conf.d" "$CONFDIR/repos.d"
+    run install -d "$CONFDIR/conf.d" "$CONFDIR/repos.d" "$CONFDIR/trust"
     if [ -e "$CONFDIR/config.toml" ] || [ -L "$CONFDIR/config.toml" ]; then
         info "Keeping existing $CONFDIR/config.toml"
     else
         info "Installing default config to $CONFDIR/config.toml"
         run install -Dm644 "$ROOT/config.toml.example" "$CONFDIR/config.toml"
+    fi
+fi
+
+if [ -n "$REPO_DROPIN" ]; then
+    [ -f "$REPO_DROPIN" ] || die "repo drop-in not found: $REPO_DROPIN"
+    run install -d "$CONFDIR/repos.d" "$CONFDIR/trust"
+    DROPIN_DST="$CONFDIR/repos.d/$(basename "$REPO_DROPIN")"
+    if [ -e "$DROPIN_DST" ] || [ -L "$DROPIN_DST" ]; then
+        info "Keeping existing $DROPIN_DST"
+    else
+        info "Installing repository drop-in to $DROPIN_DST"
+        run install -Dm644 "$REPO_DROPIN" "$DROPIN_DST"
     fi
 fi
 

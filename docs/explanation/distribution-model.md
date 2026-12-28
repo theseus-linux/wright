@@ -1,11 +1,15 @@
 # Distribution Model
 
-Wright has no binary package repositories, no signing keys, and no binary cache —
-and not because those pieces are missing. (Declarative *plan* repositories in
-`[[repos]]` distribute source recipes, not prebuilt binaries — see
-[ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md).) This page
-explains the position;
-[ADR-0023](../adr/0023-parts-as-maintenance-ledger.md) records the decision.
+Wright's primary distribution model is **plans-first**: packaged installations
+for ordinary users default to a signed **remote Git `plans` repository**
+declared in `/etc/wright/repos.d/*.toml` ([ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md),
+[ADR-0087](../adr/0087-signed-git-sync-and-transport-policy.md)). Users fetch
+reviewed recipes via `wright sync` and build parts locally in Wright's sandbox.
+Built `.wright.tar.zst` parts serve primarily as a local maintenance ledger
+([ADR-0023](../adr/0023-parts-as-maintenance-ledger.md)), while optional
+prebuilt binary repositories (`--binary`, [ADR-0084](../adr/0084-pinned-binary-repositories.md),
+[ADR-0088](../adr/0088-tuf-binary-channels-and-trust-roots.md)) remain strictly
+opt-in for distributions that choose to publish prebuilt parts later.
 
 ## The part is a ledger entry, not a product
 
@@ -68,9 +72,15 @@ set, boot contract, and output hash. It is not a repository, a signed package
 set, or a binary cache. The supported way to put a system on a second machine
 is still to share the plan repository and folio and build there.
 
-## What would change this
+## Optional prebuilt binary parts (retained future capability)
 
-If multi-machine convergence ever becomes a first-class goal, the honest path
-is a new ADR superseding ADR-0023 — likely bringing reproducible-build
-guarantees and a real trust story with it — not a repository bolted onto the
-side.
+Distributions do **not** need to prebuild or host binary parts to ship Wright:
+the default packaged user experience is syncing signed `plans` from a remote Git
+repository and building locally. When a distribution later opts into hosting
+prebuilt binaries (for example, to speed up installs or ship prebuilt boot
+artifacts), Wright retains native opt-in support via `[binary]` and
+`wright sync --binary` / `wright install --binary` / `wright upgrade --binary`
+backed by `theseus-tuf-v1` Ed25519 trust roots ([ADR-0084](../adr/0084-pinned-binary-repositories.md),
+[ADR-0088](../adr/0088-tuf-binary-channels-and-trust-roots.md)). That binary
+layer is strictly additive and never enabled unless explicitly configured in
+`/etc/wright/conf.d/*.toml`.

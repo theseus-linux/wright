@@ -73,32 +73,44 @@ download_timeout         = 300
 retry_count              = 3
 max_concurrent_downloads = 8
 
-# Ordered declarative plan repositories (ADR-0070, ADR-0073, ADR-0075).
-# Prefer declaring repositories as individual files under
-# /etc/wright/repos.d/*.toml (e.g. 10-local.toml, 50-official.toml).
+# Ordered declarative plan repositories (ADR-0070, ADR-0073, ADR-0075, ADR-0087).
+#
+# Recommended packaging default for end-user installations:
+#   Distribute a signed remote Git `plans` repository via a drop-in file under
+#   /etc/wright/repos.d/50-official.toml (see `packaging/50-official.toml.example`).
+#   Users synchronize plans with `wright sync` and build parts locally in Wright's
+#   sandbox (`wright install` / `wright upgrade`).
+#
 # Inline [[repos]] here (or in a `--config <path>` file) is also supported and
-# precedes any repos.d/*.toml entries.
-# When non-empty, repositories take precedence over general.plans_dir and
-# general.extra_plans_dirs in order (earlier entries shadow later).
-# Entries without [repos.sync] (or [sync] in repos.d/) are purely local and
-# skipped by `wright sync`.
+# precedes any repos.d/*.toml entries. When non-empty, [[repos]] takes precedence
+# over general.plans_dir and general.extra_plans_dirs in order (earlier entries
+# shadow later). Entries without [repos.sync] are purely local and skipped by
+# `wright sync`.
 #
 # [[repos]]
 # name = "local"
-# path = "/data/projects/theseus-repo"
+# path = "/srv/local-plans"
 #
 # [[repos]]
 # name = "official"
-# path = "/var/lib/wright/repos/official"
+# path = "/var/lib/wright/repo"
 # [repos.sync]
-# type  = "git"
-# url   = "https://github.com/theseus-linux/theseus-repo.git"
-# ref   = "main"
-# depth = 1
+# type                 = "git"
+# url                  = "https://example.org/distro/plans.git"
+# ref                  = "main"
+# depth                = 1
+# require_https        = true
+# verify_signatures    = true
+# allowed_signers_file = "/etc/wright/trust/official.allowed_signers"
+# require_fast_forward = true
 
-# Optional prebuilt release. Obtain the pin independently of the mirror.
+# Optional / future: prebuilt binary parts source (opt-in; not required for
+# source-first plans distribution). See ADR-0084 (pinned) and ADR-0088 (TUF-v1
+# signed channel discovery). Prefer placing this in /etc/wright/conf.d/*.toml.
+#
 # [binary]
-# repo = "theseus-core"
-# base = "https://mirror.example.org/theseus"
-# release = "<approved lowercase SHA-256 of signed SHA256SUMS>"
+# repo         = "theseus-core"
+# base         = "https://packages.example.org"
+# channel      = "stable"
+# trust_root   = "/etc/wright/trust/theseus-core.root.json"
 # require_plan = "theseus-target-base"

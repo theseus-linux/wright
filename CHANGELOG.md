@@ -7,6 +7,7 @@
 ### Added
 - Support native `theseus-tuf-v1` Ed25519 trust roots, M-of-N root rotation, signed binary channel discovery (`wright sync --binary`), release revocation, anti-freeze expiry enforcement, and crash-durable local anti-rollback state (ADR-0088).
 - Add native pure-Rust OpenSSH `SSHSIG` (Ed25519) Git commit signature verification (`verify_signatures`, `allowed_signers`, `allowed_signers_file`), `require_https`, and `require_fast_forward` rollback protection for `wright sync` (ADR-0087).
+- Add remote-first distribution packaging template (`packaging/50-official.toml.example`) and `scripts/install.sh --repo-dropin` (plus `/etc/wright/trust` provisioning), documenting signed remote `plans` repositories as the default packaged user workflow while keeping prebuilt binary `parts` opt-in.
 - Audit binary trust roots, channel expiry, minimum sequence floors, and release revocations in `wright doctor`.
 
 ### Changed

@@ -1,4 +1,10 @@
-# Install and upgrade binary packages
+# Install and upgrade binary packages (optional)
+
+Prebuilt binary `parts` are an **optional, opt-in** delivery mode retained for
+distributions or hosts that choose to publish prebuilt archives alongside (or
+instead of) local builds from remote `plans` repositories (see
+[Synchronize a plan repository](sync-repositories.md) for the default
+source-first workflow).
 
 Use a Wright client whose `wright install --help` lists `--binary`.
 Get the mirror address and approved release ID from your distribution.

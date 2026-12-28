@@ -7,10 +7,13 @@ one replacement **part**, the finished `.wright.tar.zst` is that installable
 **part**, and the live machine is the ship that keeps sailing while parts are
 replaced.
 
-Wright is deliberately single-machine for binary state: built parts are local
-inventory, rollback, and audit artifacts — not binary distribution products.
-To put software on another machine, share the plan repository (via `[[repos]]`
-and `wright sync`), not the built part.
+Wright is **plans-first**: the primary distribution model for packaged
+installations and ordinary users is a signed **remote Git `plans` repository**
+configured under `/etc/wright/repos.d/*.toml` (`wright sync` + local sandboxed
+builds). Built `.wright.tar.zst` parts remain local inventory, rollback, and
+audit artifacts by default, while optional prebuilt binary channels (`--binary`,
+ADR-0084 / ADR-0088) are retained as an opt-in capability when a distribution
+chooses to publish prebuilt parts in the future.
 See [Distribution Model](docs/explanation/distribution-model.md) and
 [Synchronize a plan repository](docs/how-to/sync-repositories.md).
 
@@ -29,7 +32,8 @@ See [Distribution Model](docs/explanation/distribution-model.md) and
 
 ```sh
 scripts/install.sh                 # build + install to /usr (same path as the wright package)
-scripts/install.sh --with-config   # also seed /etc/wright/config.toml
+scripts/install.sh --with-config   # also seed /etc/wright/config.toml and drop-in dirs
+scripts/install.sh --with-config --repo-dropin packaging/50-official.toml.example  # seed a remote repo drop-in
 ```
 
 The script builds a release binary and installs it with the generated man

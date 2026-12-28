@@ -1,0 +1,23 @@
+# Example distribution drop-in for /etc/wright/repos.d/50-official.toml
+#
+# Packaged Wright installations for end users default to a signed remote Git
+# `plans` repository: users fetch updated build recipes with `wright sync` and
+# build/install parts locally in Wright's sandbox (`wright install` / `wright upgrade`).
+#
+# Distributions should ship this file in their official repo-config package
+# (declared in `output.backup` so local edits survive upgrades) alongside the
+# publisher's Ed25519 public key(s) in `/etc/wright/trust/`.
+# Prebuilt binary `parts` (`[binary]` in `/etc/wright/conf.d/`) remain optional.
+
+name = "official"
+path = "/var/lib/wright/repo"
+
+[sync]
+type = "git"
+url = "https://example.org/distro/plans.git"
+ref = "main"
+depth = 1
+require_https = true
+verify_signatures = true
+allowed_signers_file = "/etc/wright/trust/official.allowed_signers"
+require_fast_forward = true
