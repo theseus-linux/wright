@@ -350,8 +350,10 @@ fn valid_mirror_url(value: &str) -> bool {
         return false;
     }
     let path = uri.path();
+    // `http::Uri` reports `path == "/"` for bare origins (`https://host`), while
+    // explicit trailing slashes (`https://host/`) are already rejected above.
     if path == "/" {
-        return false;
+        return true;
     }
     path.split('/').skip(1).all(|seg| {
         !matches!(seg, "" | "." | "..")
@@ -976,6 +978,17 @@ mod tests {
         assert_eq!(canon, r#"{"a":"hi\n\u4e2d","b":1}"#);
         assert!(parse_strict_json(br#"{"a":1,"a":2}"#).is_err());
         assert!(parse_strict_json(br#"{"a":1.5}"#).is_err());
+    }
+
+    #[test]
+    fn mirror_url_validation_accepts_bare_origin_and_subpath_and_rejects_slashes() {
+        assert!(valid_mirror_url("https://packages.theseuslinux.org"));
+        assert!(valid_mirror_url("https://packages.theseuslinux.org/theseus"));
+        assert!(valid_mirror_url("https://127.0.0.1:8443"));
+        assert!(!valid_mirror_url("https://packages.theseuslinux.org/"));
+        assert!(!valid_mirror_url("https://packages.theseuslinux.org/theseus/"));
+        assert!(!valid_mirror_url("http://packages.theseuslinux.org"));
+        assert!(!valid_mirror_url("https://packages.theseuslinux.org/a/../b"));
     }
 
     #[test]
