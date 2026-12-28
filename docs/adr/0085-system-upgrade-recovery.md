@@ -26,7 +26,10 @@ the database writer through commit. Recovery uses the operation's history
 entry to decide whether to undo the filesystem changes or discard backups.
 Under the command lock, rebase journal paths on the mounted target. Block
 further writes if recovery cannot finish. Read-only inspection and previews
-leave the journal untouched.
+leave the journal untouched. Reserve a private temporary directory under
+the rollback root for each unpacked upgrade. The next writer reclaims
+orphaned payloads even if extraction stopped before the journal opened.
+Recovery uses the independent backup in the transaction directory.
 
 For binary delivery check the mounted FAT volume against the target fstab
 when available. Inspect local edits and validate incoming boot files and

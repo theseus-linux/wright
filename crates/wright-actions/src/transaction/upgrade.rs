@@ -21,11 +21,7 @@ pub async fn upgrade_part(
     session: SessionContext,
     ledger_dir: &Path,
 ) -> Result<()> {
-    let staging_dir = root_dir.join("var/lib/wright/staging");
-    let _ = tokio::fs::create_dir_all(&staging_dir).await;
-    let temp_dir = tempfile::tempdir_in(&staging_dir)
-        .or_else(|_| tempfile::tempdir())
-        .map_err(|e| WrightError::context("failed to create temp dir", e))?;
+    let temp_dir = super::fs_tx::unpack_upgrade(root_dir)?;
 
     // Blocking call to extract_part, but it's mainly I/O.
     // We could wrap it in spawn_blocking if it's too slow.

@@ -605,6 +605,21 @@ fn restore_path_blocking(to: &Path, from: &Path) -> std::io::Result<()> {
     }
 }
 
+// Extraction starts before we know the package name and can open its
+// journal. Use a private namespace under the same writer lock so even a
+// kill during extraction cannot strand a whole package in generic staging.
+const UNPACK_PREFIX: &str = "unpack-";
+const UNPACK_SUFFIX: usize = 12;
+
+pub(super) fn unpack_upgrade(root: &Path) -> Result<tempfile::TempDir> {
+    let base = root.join(ROLLBACK_SUBDIR);
+    std::fs::create_dir_all(&base)?;
+    Ok(tempfile::Builder::new()
+        .prefix(UNPACK_PREFIX)
+        .rand_bytes(UNPACK_SUFFIX)
+        .tempdir_in(base)?)
+}
+
 /// Scan `<root>/var/lib/wright/rollback` and resolve every leftover
 /// transaction against the registry. Returns the number handled.
 ///
@@ -629,12 +644,24 @@ pub async fn recover_all(root_dir: &Path, db: &InstalledDb) -> Result<usize> {
     let mut handled = 0usize;
     for entry in entries {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() || !entry.file_name().as_encoded_bytes().starts_with(b"tx-")
-        {
+        if !entry.file_type()?.is_dir() {
             continue;
         }
-        recover_one(root_dir, &entry.path(), db).await?;
-        handled += 1;
+        let name = entry.file_name();
+        let name = name.as_encoded_bytes();
+        if name.starts_with(b"tx-") {
+            recover_one(root_dir, &entry.path(), db).await?;
+            handled += 1;
+        } else if name
+            .strip_prefix(UNPACK_PREFIX.as_bytes())
+            .is_some_and(|suffix| {
+                suffix.len() == UNPACK_SUFFIX && suffix.iter().all(u8::is_ascii_alphanumeric)
+            })
+        {
+            // Only recovery under the exclusive command lock reaches here.
+            // Payloads are disposable. Undo only needs the tx-* backups.
+            std::fs::remove_dir_all(entry.path())?;
+        }
     }
     Ok(handled)
 }
@@ -768,6 +795,28 @@ async fn recover_one(root: &Path, dir: &Path, db: &InstalledDb) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn recovery_reclaims_only_abandoned_upgrade_payloads() {
+        let db = InstalledDb::open_in_memory().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("target");
+        let payload = unpack_upgrade(&root).unwrap().keep();
+        std::fs::write(payload.join("kernel"), b"unpacked").unwrap();
+        let base = root.join(ROLLBACK_SUBDIR);
+        let other = base.join("unpack-unrelated");
+        std::fs::create_dir(&other).unwrap();
+        let link = base.join("unpack-0123456789ab");
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        // The next rescue boot mounts the same disk elsewhere.
+        let mounted = dir.path().join("recovered");
+        std::fs::rename(&root, &mounted).unwrap();
+        assert_eq!(recover_all(&mounted, &db).await.unwrap(), 0);
+        let after = mounted.join(ROLLBACK_SUBDIR);
+        assert!(!after.join(payload.file_name().unwrap()).exists());
+        assert!(after.join("unpack-unrelated").is_dir());
+        assert!(after.join("unpack-0123456789ab").is_symlink());
+    }
 
     #[tokio::test]
     async fn forced_upgrade_recovery_uses_commit_marker_and_current_mount() {
