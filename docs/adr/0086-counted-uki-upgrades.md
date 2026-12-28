@@ -1,7 +1,7 @@
 ---
 id: ADR-0086
 title: "Retain one boot generation across counted UKI upgrades"
-status: proposed
+status: accepted
 date: 2026-12-28
 scope: [cli, core/actions, core/registry]
 superseded_by: null
@@ -18,7 +18,7 @@ may fail to load. The registry has to account for the installed files
 throughout this transition. The boot loader changes attempt counters by
 renaming entry files.
 
-## Proposed decision
+## Decision
 
 Use binary index format 2 for releases requiring counted boot support.
 The package fields and digest chain are unchanged. Earlier clients reject

@@ -1,7 +1,7 @@
 ---
 id: ADR-0081
 title: "Keep live paths available during file replacement"
-status: proposed
+status: accepted
 date: 2026-12-28
 scope: [core/actions]
 superseded_by: null
@@ -18,7 +18,7 @@ overlapping files into rollback storage before installing their replacements.
 While the dynamic loader was absent, even an unchanged executable could
 fail to start.
 
-## Proposed decision
+## Decision
 
 Keep each existing regular file or symlink in place until its replacement
 is ready. Record the backup in the transaction journal. Retain the original
@@ -45,4 +45,4 @@ that shares its inode.
 
 Exercise concurrent lookups during replacement and rollback, including
 symlinks and separate mounts. Repeat the glibc upgrade with fresh SSH
-sessions throughout the transaction. Maintainer review is pending.
+sessions throughout the transaction.

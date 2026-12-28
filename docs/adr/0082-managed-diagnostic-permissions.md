@@ -1,7 +1,7 @@
 ---
 id: ADR-0082
 title: "Limit diagnostic permission changes to managed directories"
-status: proposed
+status: accepted
 date: 2026-12-28
 scope: [core/foundry, logging, launch]
 superseded_by: null
@@ -17,7 +17,7 @@ from `0700` to `0755`. A user running a query could also expose their home
 directory. The permission helper accepted an absent upper bound and then
 walked all the way to the filesystem root.
 
-## Proposed decision
+## Decision
 
 Keep [ADR-0050](0050-diagnostic-artifact-accessibility-and-permission-boundaries.md)
 for managed directories and files. The operator controls who can traverse

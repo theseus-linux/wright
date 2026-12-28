@@ -1,7 +1,7 @@
 ---
 id: ADR-0085
 title: "Resume pinned system upgrades at a package boundary"
-status: proposed
+status: accepted
 date: 2026-12-28
 scope: [cli, core/actions, core/registry]
 superseded_by: null
@@ -17,7 +17,7 @@ replacement can leave the kernel committed and the image pending. Within
 a package, separate registry writes can also expose a new version with an
 old file list. A forced reinstall may have identical old and new hashes.
 
-## Proposed decision
+## Decision
 
 Keep a filesystem journal per part. Commit the plan, part, file owners,
 dependency and conflict records, and completion of the matching pending

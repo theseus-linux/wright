@@ -1,7 +1,7 @@
 ---
 id: ADR-0084
 title: "Deploy binary packages from a pinned release"
-status: proposed
+status: accepted
 date: 2026-12-28
 scope: [cli, config, core/actions]
 superseded_by: null
@@ -17,7 +17,7 @@ installation pool. Plan synchronization changes the recipes available to
 build. Local archive installation intentionally leaves dependency selection
 to its caller. Neither operation authenticates a release inventory.
 
-## Proposed decision
+## Decision
 
 Select a single repository explicitly with `install --binary` or
 `upgrade --binary`. Leave plan, local archive and offline launch behavior

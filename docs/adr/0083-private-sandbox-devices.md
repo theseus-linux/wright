@@ -1,7 +1,7 @@
 ---
 id: ADR-0083
 title: "Give isolated stages a private device directory"
-status: proposed
+status: accepted
 date: 2026-12-28
 scope: [sandbox, build]
 superseded_by: null
@@ -18,7 +18,7 @@ device setup tried devtmpfs and fell back to a tmpfs with individual device
 binds. Neither path provided the descriptor links normally set up by the
 system manager. A failed bind could leave an ordinary empty file in place.
 
-## Proposed decision
+## Decision
 
 Refine the mount layout in [ADR-0013](0013-multi-lowerdir-isolation.md).
 Both strict and relaxed stages mount a fresh tmpfs at `/dev`, then bind

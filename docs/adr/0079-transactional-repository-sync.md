@@ -1,7 +1,7 @@
 ---
 id: ADR-0079
 title: "Validate repository snapshots before atomic activation"
-status: proposed
+status: accepted
 date: 2026-12-28
 scope: [cli, core/actions, core/resolve]
 superseded_by: null
@@ -22,7 +22,7 @@ The local tree must remain usable during fetch and validation. Users need a
 way to inspect a candidate and return to the last checkout without network
 access. Launch must keep offline inputs independent of host Git history.
 
-## Proposed decision
+## Decision
 
 1. Keep all synchronization explicit. Acquire repository locks in a stable
    order, stage independent Git checkouts and run the existing static lint
@@ -82,4 +82,4 @@ and database untouched. A later sync follows the configured ref again.
 The integration tests for sync and launch exercise local bare remotes,
 invalid candidates, local changes, offline rollback and a fresh target's
 first sync. A unit test compares the Git metadata of fresh mirrors
-created in separate build directories. Maintainer review is pending.
+created in separate build directories.

@@ -1,7 +1,7 @@
 ---
 id: ADR-0080
 title: "Opt-in strict repository lint and machine-readable findings"
-status: proposed
+status: accepted
 date: 2026-12-28
 scope: [cli, core/actions, core/resolve, core/plan]
 superseded_by: null
@@ -18,7 +18,7 @@ verification. Reporting an MVP candidate gives no assurance that the
 candidate breaks every cycle in its component. Repository maintainers
 need inexpensive evidence about changed plans before running a build.
 
-## Proposed decision
+## Decision
 
 Keep normal lint suitable for development and overlays. Missing plans
 remain warnings, and lint reports dependency cycles for inspection.
@@ -82,4 +82,4 @@ an unbounded sequence of tasks.
 
 The repository CLI tests cover source pins, local files, transitive and
 incoming dependencies, folio providers, residual cycles, machine-readable
-failures and deterministic ordering. Maintainer review is pending.
+failures and deterministic ordering.
