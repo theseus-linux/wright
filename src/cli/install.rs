@@ -116,7 +116,7 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
     let _lock = if args.dry_run {
         None
     } else {
-        Some(ctx.exclusive_command_lock()?)
+        Some(ctx.lock_and_recover().await?)
     };
 
     let targets = collect_stdin_args(args.targets)?;

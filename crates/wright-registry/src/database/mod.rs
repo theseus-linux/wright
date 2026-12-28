@@ -13,6 +13,7 @@ pub mod registry_query;
 mod reindex;
 pub mod schema;
 mod types;
+mod upgrade;
 
 use core::PART_COLUMNS;
 pub use core::{InstalledDb, ReadOnlyDb};
@@ -25,6 +26,7 @@ pub use types::{
     HistoryRecord, HistoryStatus, InstalledPart, NewPart, NewPlan, NewPlanProvenance, OpStatus,
     Origin, PartWithPlan, RegisterPlan, SessionContext, TransactionOp,
 };
+pub use upgrade::PartUpgrade;
 
 #[cfg(test)]
 mod tests {

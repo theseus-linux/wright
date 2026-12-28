@@ -158,30 +158,14 @@ impl InstalledDb {
     /// Ensure a plan is registered in the database from part metadata.
     /// If the plan already exists, updates its version metadata to match the part.
     pub async fn ensure_plan_registered(&self, registration: RegisterPlan<'_>) -> Result<i64> {
-        let plan = registration.plan;
-        let plan_id = if let Some(existing) = self.get_plan(plan.name).await? {
-            let version = plan.version.to_string();
-            let release = plan.release as i64;
-            let epoch = plan.epoch as i64;
-            let arch = plan.arch.to_string();
-            let id = existing.id;
-            self.write(move |conn| {
-                conn.execute(
-                    "UPDATE plans SET version = ?1, release = ?2, epoch = ?3, arch = ?4 WHERE id = ?5",
-                    params![version, release, epoch, arch, id],
-                )
-                .map_err(|e| WrightError::context("failed to update plan", e))?;
-                Ok(id)
-            })
-            .await?
-        } else {
-            self.insert_plan(plan).await?
-        };
-
-        if let Some(provenance) = registration.provenance {
-            self.set_plan_provenance(plan_id, provenance).await?;
-        }
-        Ok(plan_id)
+        let register = plan_writer(registration)?;
+        self.write(move |conn| {
+            let tx = conn.transaction()?;
+            let id = register(&tx)?;
+            tx.commit()?;
+            Ok(id)
+        })
+        .await
     }
 
     /// Mirror the `[provenance]` section of `.PARTINFO` onto the plan row
@@ -215,4 +199,47 @@ impl InstalledDb {
         })
         .await
     }
+}
+
+/// Own the inputs before dispatching to the database writer. Deploy and upgrade
+/// use the same projection, including when a part is reparented to a new plan.
+pub(super) fn plan_writer(
+    registration: RegisterPlan<'_>,
+) -> Result<impl FnOnce(&rusqlite::Connection) -> Result<i64> + use<>> {
+    let plan = registration.plan;
+    let (name, version, arch) = (
+        plan.name.to_owned(),
+        plan.version.to_owned(),
+        plan.arch.to_owned(),
+    );
+    let (release, epoch) = (plan.release, plan.epoch);
+    let provenance = registration
+        .provenance
+        .map(|p| {
+            Ok::<_, WrightError>((
+                p.plan_checksum.map(str::to_owned),
+                serde_json::to_string(p.source_checksums)
+                    .map_err(|e| WrightError::context("serialize source_checksums", e))?,
+                p.wright_version.to_owned(),
+                p.isolation.to_owned(),
+            ))
+        })
+        .transpose()?;
+    Ok(move |conn: &rusqlite::Connection| {
+        let id: i64 = conn.query_row(
+            "INSERT INTO plans (name, version, release, epoch, arch) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(name) DO UPDATE SET version=excluded.version, release=excluded.release,
+             epoch=excluded.epoch, arch=excluded.arch RETURNING id",
+            params![name, version, release, epoch, arch],
+            |row| row.get(0),
+        )?;
+        if let Some((checksum, sources, wright, isolation)) = provenance {
+            conn.execute(
+                "UPDATE plans SET plan_checksum=?1, source_checksums=?2, wright_version=?3,
+                 isolation=?4 WHERE id=?5",
+                params![checksum, sources, wright, isolation, id],
+            )?;
+        }
+        Ok(id)
+    })
 }

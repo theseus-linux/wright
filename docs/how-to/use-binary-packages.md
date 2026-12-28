@@ -55,12 +55,33 @@ origins are retained. Unrelated packages remain installed. A known
 consumer missing from the new release blocks the change.
 
 Wright rejects downgrades, a changed archive at the same revision and
-unprotected changes to locally edited package files in `/etc`. Mount
-the EFI system partition before updating installed EFI files. A release
+unprotected changes to locally edited package files in `/etc` and `/boot/efi`. Mount the writable FAT EFI system
+partition at the target's `/boot/efi`. If this mount appears in the target
+`/etc/fstab`, its device must resolve in the running system and match the
+mounted partition. Leave room for the incoming files alongside the old ones. A release
 that changes the bytes of an existing package must advance its version,
 release or epoch. This includes changes introduced by the sealing tool.
 
 The client checks all selected downloads before deployment. Each part
-commits independently. After an interrupted delivery, inspect the system
-and rerun against the same approved release. Changing the pin back alone
-does not undo an upgrade.
+commits independently. A kernel may have committed while the boot image
+still refers to the previous kernel. Avoid booting the incomplete system.
+
+## Resume an interrupted system upgrade
+
+Use a Live environment with Wright 5.11.1 or newer. Mount the same root,
+any separate filesystems and its EFI partition. Keep the original database,
+rollback directory and approved release ID. For a target at `/mnt/target`,
+use the same binary repository configuration as the first attempt.
+
+```sh
+wright --root /mnt/target upgrade --binary all --dry-run
+wright --root /mnt/target upgrade --binary all
+wright --root /mnt/target upgrade --binary all --dry-run
+```
+
+Preview only reads the registry and checks selection. The write command
+first recovers any unfinished part. If recovery fails, correct the reported
+mount or I/O error and retry. Preserve the journal. Check that the final
+preview has no remaining changes and verify the upgraded files with
+`wright --root /mnt/target doctor --integrity-only` before reboot.
+Changing the pin back alone does not undo an upgrade.

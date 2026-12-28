@@ -67,10 +67,14 @@ retry_count = 3
 /// refuse on a missing file (ADR-0044, `[INV-PRIV-02]`). A System-class
 /// command performs the one-time schema initialization instead, mirroring how
 /// a real install populates state before any query runs.
-fn initialize_db(config_path: &std::path::Path, _root: &tempfile::TempDir) {
+fn initialize_db(config_path: &std::path::Path, root: &tempfile::TempDir) {
     let output = Command::new(env!("CARGO_BIN_EXE_wright"))
         .arg("--config")
         .arg(config_path)
+        .arg("--root")
+        .arg(root.path())
+        .arg("--db")
+        .arg(root.path().join("state/wright.db"))
         .arg("db")
         .arg("snapshot")
         .arg(config_path.parent().unwrap().join("bootstrap.db"))

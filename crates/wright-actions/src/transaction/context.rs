@@ -2,7 +2,9 @@ use std::path::Path;
 
 use crate::error::Result;
 use crate::transaction::fs_tx::{FsIntent, FsTransaction};
-use wright_registry::database::{HistoryAction, HistoryStatus, InstalledDb, SessionContext};
+use wright_registry::database::{
+    HistoryAction, HistoryStatus, InstalledDb, PartUpgrade, SessionContext,
+};
 
 /// A filesystem transaction bound to a pending history row.
 ///
@@ -16,7 +18,7 @@ use wright_registry::database::{HistoryAction, HistoryStatus, InstalledDb, Sessi
 ///   history row `pending`, for startup recovery to settle.
 pub struct TransactionContext<'a> {
     db: &'a InstalledDb,
-    fs: FsTransaction,
+    fs: Option<FsTransaction>,
     tx_id: i64,
     part_name: String,
     finalized: bool,
@@ -60,11 +62,15 @@ impl<'a> TransactionContext<'a> {
                 FsIntent::remove(part_name, old_hash)
             }
         };
-        let fs = FsTransaction::begin(root_dir, &tx_id.to_string(), &[intent])?;
+        let fs = if matches!(action, HistoryAction::Upgrade) {
+            FsTransaction::begin_upgrade(root_dir, tx_id, intent)?
+        } else {
+            FsTransaction::begin(root_dir, &tx_id.to_string(), &[intent])?
+        };
 
         Ok(Self {
             db,
-            fs,
+            fs: Some(fs),
             tx_id,
             part_name: part_name.to_string(),
             finalized: false,
@@ -72,20 +78,38 @@ impl<'a> TransactionContext<'a> {
     }
 
     pub fn fs(&mut self) -> &mut FsTransaction {
-        &mut self.fs
+        self.fs.as_mut().expect("active transaction")
+    }
+
+    pub(super) async fn commit_upgrade(mut self, upgrade: PartUpgrade<'_>) -> Result<()> {
+        self.fs().sync_upgrade()?;
+        let mut fs = self.fs.take().expect("active transaction");
+        self.finalized = true;
+        // The writer owns rollback from this point, even if this task is cancelled.
+        if let Err(error) = self
+            .db
+            .commit_upgrade(self.tx_id, upgrade, move || fs.commit())
+            .await
+        {
+            self.db
+                .update_history_status(self.tx_id, HistoryStatus::RolledBack)
+                .await?;
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     pub async fn commit(mut self) -> Result<()> {
         self.db
             .update_history_status(self.tx_id, HistoryStatus::Completed)
             .await?;
-        self.fs.commit();
+        self.fs().commit();
         self.finalized = true;
         Ok(())
     }
 
     pub async fn rollback(mut self) -> Result<()> {
-        self.fs.rollback_blocking();
+        self.fs().rollback_blocking();
         self.db
             .update_history_status(self.tx_id, HistoryStatus::RolledBack)
             .await?;

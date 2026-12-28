@@ -174,6 +174,11 @@ impl InstalledDb {
         let details = details.map(|s| s.to_string());
 
         self.write(move |conn| {
+            if action == HistoryAction::Upgrade && status == HistoryStatus::Pending {
+                // Recovery requires the pending row to be durable before the
+                // filesystem journal references it. Keep FULL through commit.
+                conn.pragma_update(None, "synchronous", "FULL")?;
+            }
             conn.execute(
                 "INSERT INTO history (session_id, command, part_name, action, old_version, new_version, old_hash, new_hash, status, details)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",

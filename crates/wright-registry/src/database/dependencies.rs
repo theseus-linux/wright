@@ -183,13 +183,7 @@ impl InstalledDb {
     pub async fn insert_dependencies(&self, part_id: i64, deps: &[Dependency]) -> Result<()> {
         let deps = deps.to_vec();
         self.write(move |conn| {
-            let mut stmt = conn.prepare(
-                "INSERT INTO dependencies (part_id, depends_on, version_constraint) VALUES (?1, ?2, ?3)",
-            )?;
-            for dep in deps {
-                stmt.execute(params![part_id, dep.name, dep.version_constraint])
-                    .map_err(|e| WrightError::context("failed to insert dependency", e))?;
-            }
+            insert_dependencies(conn, part_id, &deps)?;
             Ok(())
         })
         .await
@@ -202,19 +196,13 @@ impl InstalledDb {
                 .transaction()
                 .map_err(|e| WrightError::context("failed to begin replace dependencies tx", e))?;
 
-            tx.execute("DELETE FROM dependencies WHERE part_id = ?1", params![part_id])
-                .map_err(|e| WrightError::context("failed to delete old dependencies", e))?;
+            tx.execute(
+                "DELETE FROM dependencies WHERE part_id = ?1",
+                params![part_id],
+            )
+            .map_err(|e| WrightError::context("failed to delete old dependencies", e))?;
 
-            {
-                let mut stmt = tx.prepare(
-                    "INSERT INTO dependencies (part_id, depends_on, version_constraint) VALUES (?1, ?2, ?3)",
-                )?;
-                for dep in deps {
-                    stmt.execute(params![part_id, dep.name, dep.version_constraint])
-                        .map_err(|e| WrightError::context("failed to insert dependency", e))?;
-                }
-            }
-
+            insert_dependencies(&tx, part_id, &deps)?;
             tx.commit()
                 .map_err(|e| WrightError::context("failed to commit replaced dependencies", e))?;
             Ok(())
@@ -225,11 +213,7 @@ impl InstalledDb {
     pub async fn insert_conflicts(&self, part_id: i64, names: &[String]) -> Result<()> {
         let names = names.to_vec();
         self.write(move |conn| {
-            let mut stmt = conn.prepare("INSERT INTO conflicts (part_id, name) VALUES (?1, ?2)")?;
-            for name in names {
-                stmt.execute(params![part_id, name])
-                    .map_err(|e| WrightError::context("failed to insert conflicts", e))?;
-            }
+            insert_conflicts(conn, part_id, &names)?;
             Ok(())
         })
         .await
@@ -245,15 +229,7 @@ impl InstalledDb {
             tx.execute("DELETE FROM conflicts WHERE part_id = ?1", params![part_id])
                 .map_err(|e| WrightError::context("failed to delete old conflicts", e))?;
 
-            {
-                let mut stmt =
-                    tx.prepare("INSERT INTO conflicts (part_id, name) VALUES (?1, ?2)")?;
-                for name in names {
-                    stmt.execute(params![part_id, name])
-                        .map_err(|e| WrightError::context("failed to insert conflicts", e))?;
-                }
-            }
-
+            insert_conflicts(&tx, part_id, &names)?;
             tx.commit()
                 .map_err(|e| WrightError::context("failed to commit replaced conflicts", e))?;
             Ok(())
@@ -264,11 +240,7 @@ impl InstalledDb {
     pub async fn insert_replaces(&self, part_id: i64, names: &[String]) -> Result<()> {
         let names = names.to_vec();
         self.write(move |conn| {
-            let mut stmt = conn.prepare("INSERT INTO replaces (part_id, name) VALUES (?1, ?2)")?;
-            for name in names {
-                stmt.execute(params![part_id, name])
-                    .map_err(|e| WrightError::context("failed to insert replaces", e))?;
-            }
+            insert_replaces(conn, part_id, &names)?;
             Ok(())
         })
         .await
@@ -284,19 +256,52 @@ impl InstalledDb {
             tx.execute("DELETE FROM replaces WHERE part_id = ?1", params![part_id])
                 .map_err(|e| WrightError::context("failed to delete old replaces", e))?;
 
-            {
-                let mut stmt =
-                    tx.prepare("INSERT INTO replaces (part_id, name) VALUES (?1, ?2)")?;
-                for name in names {
-                    stmt.execute(params![part_id, name])
-                        .map_err(|e| WrightError::context("failed to insert replaces", e))?;
-                }
-            }
-
+            insert_replaces(&tx, part_id, &names)?;
             tx.commit()
                 .map_err(|e| WrightError::context("failed to commit replaced replaces", e))?;
             Ok(())
         })
         .await
     }
+}
+
+pub(super) fn insert_dependencies(
+    conn: &rusqlite::Connection,
+    part_id: i64,
+    deps: &[Dependency],
+) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "INSERT INTO dependencies (part_id, depends_on, version_constraint) VALUES (?1, ?2, ?3)",
+    )?;
+    for dep in deps {
+        stmt.execute(params![part_id, dep.name, dep.version_constraint])
+            .map_err(|e| WrightError::context("failed to insert dependency", e))?;
+    }
+    Ok(())
+}
+
+pub(super) fn insert_conflicts(
+    conn: &rusqlite::Connection,
+    part_id: i64,
+    names: &[String],
+) -> Result<()> {
+    let mut stmt = conn.prepare("INSERT INTO conflicts (part_id, name) VALUES (?1, ?2)")?;
+    for name in names {
+        stmt.execute(params![part_id, name])
+            .map_err(|e| WrightError::context("failed to insert conflicts", e))?;
+    }
+    Ok(())
+}
+
+pub(super) fn insert_replaces(
+    conn: &rusqlite::Connection,
+    part_id: i64,
+    names: &[String],
+) -> Result<()> {
+    let mut stmt = conn.prepare("INSERT INTO replaces (part_id, name) VALUES (?1, ?2)")?;
+    for name in names {
+        stmt.execute(params![part_id, name])
+            .map_err(|e| WrightError::context("failed to insert replaces", e))?;
+    }
+    Ok(())
 }

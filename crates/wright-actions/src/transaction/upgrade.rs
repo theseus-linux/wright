@@ -8,9 +8,9 @@ use crate::transaction::fs::{collect_config_paths, collect_file_entries, copy_en
 use crate::transaction::hooks::{log_running_hook, read_hooks, run_deploy_script};
 use wright_model::version::Version;
 use wright_part::archive;
-use wright_registry::database::{FileType, HistoryAction, InstalledDb, NewPart, SessionContext};
-
-use super::{ensure_plan_registered, self_replace_relations};
+use wright_registry::database::{
+    FileType, HistoryAction, InstalledDb, PartUpgrade, SessionContext,
+};
 
 pub async fn upgrade_part(
     db: &InstalledDb,
@@ -291,31 +291,27 @@ pub async fn upgrade_part(
     }
 
     let plan_source = archive::read_plan_source(temp_dir.path());
-    let plan_id = ensure_plan_registered(db, &partinfo, plan_source.as_deref(), ledger_dir).await?;
-    db.update_part(NewPart {
-        name: &partinfo.name,
-        plan_id,
-        part_hash: Some(part_hash.as_str()),
-        deploy_scripts: hooks_content.as_deref(),
-        origin: installed_part.origin, // Preserve origin
+    let shadows = shadows
+        .into_iter()
+        .map(|(path, owner)| {
+            let diverted = super::diversion_path(&path, &divert_paths);
+            (path, owner, diverted)
+        })
+        .collect();
+    tx.commit_upgrade(PartUpgrade {
+        plan: super::plan_registration(&partinfo),
+        part_id: installed_part.id,
+        name: partinfo.name.clone(),
+        hash: part_hash,
+        deploy_scripts: hooks_content,
+        files: new_entries,
+        dependencies: super::parse_runtime_deps(&partinfo.runtime_deps),
+        conflicts: partinfo.conflicts.clone(),
+        replaces: partinfo.replaces.clone(),
+        shadows,
     })
     .await?;
-
-    let updated_part = db
-        .get_part(&partinfo.name)
-        .await?
-        .expect("updated package exists");
-
-    super::record_shadowed_files(db, updated_part.id, &shadows, &divert_paths).await?;
-
-    db.replace_files(updated_part.id, &new_entries).await?;
-
-    let deps = super::parse_runtime_deps(&partinfo.runtime_deps);
-    db.replace_dependencies(updated_part.id, &deps).await?;
-
-    self_replace_relations(db, updated_part.id, &partinfo).await?;
-
-    tx.commit().await?;
+    super::record_plan_snapshot(&partinfo, plan_source.as_deref(), ledger_dir);
 
     if run_hooks && let Some(ref script) = hooks.post_upgrade {
         log_running_hook(&partinfo.name, "post_upgrade");
@@ -344,4 +340,129 @@ pub async fn upgrade_part(
         "upgrade completed"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wright_plan::manifest::PlanManifest;
+    use wright_registry::database::HistoryStatus;
+
+    fn package(path: &Path, release: u32) -> std::path::PathBuf {
+        let manifest = PlanManifest::parse(&format!(
+            r#"
+name = "runtime"
+version = "1.0"
+release = {release}
+description = "Upgrade test"
+license = "MIT"
+arch = "x86_64"
+
+[[output]]
+name = "runtime"
+runtime_deps = ["provider-{release}"]
+
+[pipeline.staging]
+script = "true"
+"#
+        ))
+        .unwrap();
+        let stage = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(stage.path().join("usr/lib")).unwrap();
+        std::fs::write(stage.path().join("usr/lib/runtime"), release.to_string()).unwrap();
+        crate::seal::create_part(stage.path(), &manifest, path, None).unwrap()
+    }
+
+    #[tokio::test]
+    async fn errors_at_each_registry_boundary_restore_payload_and_allow_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let db = InstalledDb::open(&dir.path().join("registry.db"))
+            .await
+            .unwrap();
+        let session = SessionContext {
+            id: "test".into(),
+            command: "upgrade runtime".into(),
+        };
+        let old = package(dir.path(), 1);
+        let new = package(dir.path(), 2);
+        let file = root.join("usr/lib/runtime");
+        crate::transaction::deploy_part(&db, &old, &root, false, session.clone(), dir.path())
+            .await
+            .unwrap();
+        let original = db.get_part("runtime").await.unwrap().unwrap();
+        let original_files = db.get_files(original.id).await.unwrap();
+        let original_plan = db.get_plan("runtime").await.unwrap().unwrap();
+        let deps = db.get_dependencies(original.id).await.unwrap();
+        for failure in [
+            "UPDATE ON parts",
+            "DELETE ON files",
+            "DELETE ON dependencies",
+            "UPDATE ON history WHEN NEW.status='completed'",
+        ] {
+            db.write(move |conn| {
+                conn.execute_batch(&format!(
+                    "CREATE TEMP TRIGGER interrupt_upgrade BEFORE {failure}
+                     BEGIN SELECT RAISE(ABORT, 'injected error'); END;"
+                ))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+            let err = upgrade_part(&db, &new, &root, false, false, session.clone(), dir.path())
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("injected error"),
+                "{failure}: {err}"
+            );
+            db.write(|conn| {
+                conn.execute_batch("DROP TRIGGER interrupt_upgrade")?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+            let plan = db.get_plan("runtime").await.unwrap().unwrap();
+            assert_eq!(plan.release, 1);
+            assert_eq!(plan.plan_checksum, original_plan.plan_checksum);
+            assert_eq!(
+                db.get_part("runtime").await.unwrap().unwrap().part_hash,
+                original.part_hash
+            );
+            let files = db.get_files(original.id).await.unwrap();
+            assert_eq!(files.len(), original_files.len());
+            for (before, after) in original_files.iter().zip(files) {
+                assert_eq!(before.file_hash, after.file_hash);
+            }
+            assert_eq!(
+                db.get_dependencies(original.id).await.unwrap()[0].name,
+                deps[0].name
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), b"1");
+            assert!(
+                db.get_history(Some("runtime"))
+                    .await
+                    .unwrap()
+                    .iter()
+                    .filter(|record| record.action == HistoryAction::Upgrade)
+                    .all(|record| record.status == HistoryStatus::RolledBack)
+            );
+        }
+        upgrade_part(&db, &new, &root, false, false, session, dir.path())
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), b"2");
+        assert_eq!(db.get_plan("runtime").await.unwrap().unwrap().release, 2);
+        assert_eq!(
+            db.get_dependencies(original.id).await.unwrap()[0].name,
+            "provider-2"
+        );
+        assert_eq!(
+            crate::transaction::recover_transactions(&root, &db)
+                .await
+                .unwrap(),
+            0
+        );
+    }
 }

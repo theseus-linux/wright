@@ -270,14 +270,35 @@ fn binary_requires_matching_installed_system_when_configured() {
 fn binary_upgrade_protects_local_configuration_and_unmounted_esp() {
     for dir in ["etc", "boot/efi/EFI/Linux"] {
         let repo = Mirror::new();
-        repo.publish(&[repo.package_in(dir, "demo", 1, &[], "original")]);
-        repo.run("install", "demo", "-y", true);
+        let pkg = repo.package_in(dir, "demo", 1, &[], "original");
+        let dir_on_mirror = repo.publish(std::slice::from_ref(&pkg));
         let file = repo.test.root.join(dir).join("demo");
         if dir == "etc" {
+            repo.run("install", "demo", "-y", true);
             fs::write(&file, "local edits").unwrap();
+        } else {
+            // Initial binary installation and a newly introduced EFI path
+            // must fail before writing to a plain directory.
+            repo.run("install", "demo", "-y", false);
+            assert!(!file.exists());
+            // Model an existing deployment after its ESP was unmounted.
+            let path = dir_on_mirror.join(format!(
+                "parts/{}.wright.tar.zst",
+                pkg["sha256"].as_str().unwrap()
+            ));
+            repo.test.run_ok(&[
+                "--root",
+                repo.test.root.to_str().unwrap(),
+                "install",
+                path.to_str().unwrap(),
+                "-y",
+            ]);
         }
         let before = fs::read(&file).unwrap();
         repo.publish(&[repo.package_in(dir, "demo", 2, &[], "updated")]);
+        if dir.starts_with("boot/") {
+            repo.run("upgrade", "all", "--dry-run", false);
+        }
         repo.run("upgrade", "all", "-y", false);
         assert_eq!(fs::read(file).unwrap(), before);
     }
@@ -294,4 +315,48 @@ fn binary_rejects_build_mix_and_missing_pin() {
     ] {
         assert!(!repo.test.run(&args).status.success());
     }
+}
+
+#[tokio::test]
+async fn binary_named_retry_finishes_the_consumer_of_a_committed_provider() {
+    let repo = Mirror::new();
+    let provider = repo.package("kernel", 2, &[], "new kernel");
+    let middle = repo.package("initrd", 2, &["kernel"], "new initrd");
+    let old = repo.package("uki", 1, &["initrd"], "old uki");
+    let other = repo.package("other", 1, &[], "other");
+    repo.publish(&[provider.clone(), middle.clone(), old, other]);
+    repo.run("install", "uki", "-y", true);
+    repo.run("install", "other", "-y", true);
+    repo.publish(&[
+        provider,
+        middle,
+        repo.package("uki", 2, &["initrd"], "new uki"),
+        repo.package("other", 2, &[], "unrelated change"),
+    ]);
+    repo.run("upgrade", "kernel", "--dry-run", true);
+    repo.check("uki", Origin::Manual, "old uki").await;
+    repo.run("upgrade", "kernel", "-y", true);
+    repo.check("kernel", Origin::Dependency, "new kernel").await;
+    repo.check("uki", Origin::Manual, "new uki").await;
+    repo.check("other", Origin::Manual, "other").await;
+}
+
+#[test]
+fn binary_recovery_error_blocks_changes_but_not_inspection() {
+    let repo = Mirror::new();
+    repo.publish(&[repo.package("demo", 1, &[], "original")]);
+    repo.run("install", "demo", "-y", true);
+    repo.publish(&[repo.package("demo", 2, &[], "new")]);
+    let rollback = repo.test.root.join("var/lib/wright/rollback");
+    fs::remove_dir_all(&rollback).unwrap();
+    fs::write(&rollback, "cannot scan this rollback directory").unwrap();
+    repo.run("upgrade", "demo", "--dry-run", true);
+    repo.run("upgrade", "demo", "-y", false);
+    assert_eq!(
+        fs::read_to_string(repo.test.root.join("usr/share/demo")).unwrap(),
+        "original"
+    );
+    assert!(rollback.is_file());
+    fs::remove_file(rollback).unwrap();
+    repo.run("upgrade", "demo", "-y", true);
 }

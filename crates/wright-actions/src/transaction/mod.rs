@@ -23,17 +23,6 @@ pub use remove::{PartRef, RemovalBatch, cascade_remove_list, order_removal_batch
 pub use upgrade::upgrade_part;
 pub use verify::verify_part;
 
-/// Replace conflicts and replaces rows for a part (used during upgrade).
-pub(super) async fn self_replace_relations(
-    db: &InstalledDb,
-    part_id: i64,
-    partinfo: &PartInfo,
-) -> Result<()> {
-    db.replace_conflicts(part_id, &partinfo.conflicts).await?;
-    db.replace_replaces(part_id, &partinfo.replaces).await?;
-    Ok(())
-}
-
 /// Persist the plan-level projection carried by a part archive.
 ///
 /// The mapping belongs to the engine: archive and persistence types remain
@@ -47,6 +36,14 @@ pub(super) async fn ensure_plan_registered(
     plan_source: Option<&str>,
     ledger_dir: &std::path::Path,
 ) -> Result<i64> {
+    let id = db
+        .ensure_plan_registered(plan_registration(partinfo))
+        .await?;
+    record_plan_snapshot(partinfo, plan_source, ledger_dir);
+    Ok(id)
+}
+
+fn plan_registration(partinfo: &PartInfo) -> wright_registry::database::RegisterPlan<'_> {
     let provenance = partinfo.provenance.as_ref().map(|provenance| {
         wright_registry::database::NewPlanProvenance {
             plan_checksum: provenance.plan_checksum.as_deref(),
@@ -56,19 +53,23 @@ pub(super) async fn ensure_plan_registered(
         }
     });
 
-    let plan_id = db
-        .ensure_plan_registered(wright_registry::database::RegisterPlan {
-            plan: wright_registry::database::NewPlan {
-                name: &partinfo.plan.name,
-                version: &partinfo.plan.version,
-                release: partinfo.plan.release,
-                epoch: partinfo.plan.epoch,
-                arch: &partinfo.plan.arch,
-            },
-            provenance,
-        })
-        .await?;
+    wright_registry::database::RegisterPlan {
+        plan: wright_registry::database::NewPlan {
+            name: &partinfo.plan.name,
+            version: &partinfo.plan.version,
+            release: partinfo.plan.release,
+            epoch: partinfo.plan.epoch,
+            arch: &partinfo.plan.arch,
+        },
+        provenance,
+    }
+}
 
+fn record_plan_snapshot(
+    partinfo: &PartInfo,
+    plan_source: Option<&str>,
+    ledger_dir: &std::path::Path,
+) {
     if let (Some(checksum), Some(source)) = (
         partinfo
             .provenance
@@ -93,8 +94,6 @@ pub(super) async fn ensure_plan_registered(
             );
         }
     }
-
-    Ok(plan_id)
 }
 
 /// Guard against silently re-parenting a deployed part onto another plan.
@@ -151,6 +150,12 @@ pub(super) async fn guard_plan_reparent(
     )))
 }
 
+fn diversion_path(path: &str, diverted: &std::collections::HashSet<String>) -> Option<String> {
+    diverted
+        .contains(path)
+        .then(|| format!("{path}.wright-diverted"))
+}
+
 /// Record shadowed-file diversions and return parsed runtime dependencies for
 /// a newly deployed or upgraded part.
 pub(super) async fn record_shadowed_files(
@@ -161,19 +166,7 @@ pub(super) async fn record_shadowed_files(
 ) -> Result<()> {
     for (path, owner_name) in shadows {
         if let Some(owner_part) = db.get_part(owner_name).await? {
-            let diverted_to = if divert_paths.contains(path) {
-                let mut p = std::path::PathBuf::from(path);
-                if let Some(name) = p.file_name() {
-                    let mut os = name.to_os_string();
-                    os.push(".wright-diverted");
-                    p.set_file_name(os);
-                    Some(p.to_string_lossy().to_string())
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+            let diverted_to = diversion_path(path, divert_paths);
             if let Err(error) = db
                 .record_shadowed_file(path, owner_part.id, part_id, diverted_to.as_deref())
                 .await

@@ -177,28 +177,15 @@ impl<'a> Context<'a> {
         .map_err(|e| WrightError::context("failed to acquire cold-build cache lock", e))
     }
 
-    pub fn ensure_lock_and_part_store(&self) -> Result<(LocalPartStore, ProcessLock)> {
-        let part_store = self.part_store()?;
+    /// Recovery changes both the registry and files. Keep the same writer
+    /// lock through command completion, and leave failed recovery for retry.
+    /// A database restore deliberately takes the bare lock instead.
+    pub async fn lock_and_recover(&self) -> Result<ProcessLock> {
         let lock = self.exclusive_command_lock()?;
-        Ok((part_store, lock))
-    }
-}
-
-/// Recover state left by a crashed System-class command.
-///
-/// This opens the database read-write (running migrations), performs delivery
-/// recovery and mid-flight removal rollback, then drops the handle so the
-/// command can reopen it. It is called *only* for System-class commands: a
-/// Read- or Local-class command must never write, and recovery mutates the
-/// database (ADR-0044, `[INV-PRIV-03]`).
-#[cfg(with_handlers)]
-pub(crate) async fn crash_recover(db_path: &Path, _config: &GlobalConfig, root_dir: &Path) {
-    if let Ok(db) = InstalledDb::open(db_path).await {
-        let _ = crate::delivery::recover_if_needed(&db).await;
-        // Undo any removal the previous run left mid-flight. Runs after
-        // delivery recovery so an APPLYING removal delivery has already been
-        // settled; the registry then decides each journal's fate.
-        let _ = crate::transaction::recover_transactions(root_dir, &db).await;
+        let db = self.open_db().await?;
+        crate::delivery::recover_if_needed(&db).await?;
+        crate::transaction::recover_transactions(&self.root_dir, &db).await?;
+        Ok(lock)
     }
 }
 

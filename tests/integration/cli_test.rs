@@ -154,6 +154,10 @@ async fn remove_multi_part_prompt_cancels_on_no() {
     command
         .arg("--config")
         .arg(&root.config)
+        .arg("--root")
+        .arg(root.root())
+        .arg("--db")
+        .arg(&root.db_path)
         .args(["remove", "networkmanager"])
         .stdin(pty.stdio())
         .stdout(pty.stdio())
@@ -229,8 +233,19 @@ include = ["/usr/lib/**"]
 #[tokio::test]
 async fn db_provide_snapshot_restore_and_clean_all_preview_work() {
     let root = seeded().await;
-
-    root.run_ok(&["db", "provide", "host-libc", "2.41"]);
+    // Database commands also recover filesystem journals under --root.
+    let run_db = |args: &[&str]| {
+        let mut command = vec![
+            "--root",
+            root.root().to_str().unwrap(),
+            "--db",
+            root.db_path.to_str().unwrap(),
+            "db",
+        ];
+        command.extend_from_slice(args);
+        root.run_ok(&command)
+    };
+    run_db(&["provide", "host-libc", "2.41"]);
     let list = root.run_ok(&["list", "--filter", "provided"]);
     assert!(
         String::from_utf8_lossy(&list.stdout).contains("host-libc"),
@@ -238,7 +253,7 @@ async fn db_provide_snapshot_restore_and_clean_all_preview_work() {
     );
 
     let backup = root.dir.path().join("manual.bak");
-    let snap = root.run_ok(&["db", "snapshot", backup.to_str().unwrap(), "--json"]);
+    let snap = run_db(&["snapshot", backup.to_str().unwrap(), "--json"]);
     let snap_json: Value = serde_json::from_slice(&snap.stdout).expect("db snapshot --json");
     assert_eq!(snap_json["output"], backup.to_str().unwrap());
     assert!(backup.is_file());
@@ -246,7 +261,7 @@ async fn db_provide_snapshot_restore_and_clean_all_preview_work() {
     // Delete the live database and verify `db restore` works cleanly without
     // crash_recover pre-creating/migrating a stub database.
     std::fs::remove_file(&root.db_path).unwrap();
-    root.run_ok(&["db", "restore", backup.to_str().unwrap()]);
+    run_db(&["restore", backup.to_str().unwrap()]);
     let after = root.run_ok(&["list", "--filter", "provided"]);
     assert!(
         String::from_utf8_lossy(&after.stdout).contains("host-libc"),

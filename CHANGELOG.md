@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [5.11.1] - 2026-12-28
+
+### Fixed
+- Commit the entire registry update for an upgraded part in one transaction. Recover unfinished filesystem changes under the writer lock, even after remounting the target at a different path (ADR-0085).
+- Reconcile installed consumers when retrying a named binary upgrade after its provider has already committed.
+- Check the EFI partition, its available space and local edits to boot files before applying binary updates.
+
 ## [5.11.0] - 2026-12-28
 
 ### Added

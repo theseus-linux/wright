@@ -26,7 +26,7 @@ use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
 
 #[cfg(with_handlers)]
-use self::common::{Context, crash_recover, resolve_db};
+use self::common::{Context, resolve_db};
 
 #[derive(Parser)]
 #[command(
@@ -159,26 +159,19 @@ enum RootMode {
     Host,
 }
 
-/// Build a Context for a command with optional `--root`.
-///
-/// `recover` runs crash recovery, which mutates the database. It is `true`
-/// only for mutating System-class commands that are not dry runs; Read- and
-/// Local-class commands always pass `false` (ADR-0044, `[INV-PRIV-03]`).
+/// Resolve target paths without opening the registry. Mutating handlers
+/// recover under their exclusive command lock (ADR-0044).
 #[cfg(with_handlers)]
-async fn ctx_with_root<'a>(
+fn ctx_with_root<'a>(
     root: Option<PathBuf>,
     top_db: Option<PathBuf>,
     config: &'a GlobalConfig,
     verbose: u8,
     quiet: bool,
-    recover: bool,
     mode: RootMode,
 ) -> Context<'a> {
     let root_dir = root.unwrap_or_else(|| PathBuf::from("/"));
     let db_path = resolve_db(Some(&root_dir), top_db, config);
-    if recover {
-        crash_recover(&db_path, config, &root_dir).await;
-    }
 
     let effective = if root_dir == Path::new("/") {
         Cow::Borrowed(config)
@@ -234,45 +227,15 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
     match cli.command {
         // ── System Management (System class) ────────────────────────
         Commands::System(SystemCommands::Install(args)) => {
-            let recover = !args.dry_run;
-            let ctx = ctx_with_root(
-                root,
-                top_db,
-                config,
-                verbose,
-                quiet,
-                recover,
-                RootMode::Host,
-            )
-            .await;
+            let ctx = ctx_with_root(root, top_db, config, verbose, quiet, RootMode::Host);
             install::run(args, &ctx).await
         }
         Commands::System(SystemCommands::Upgrade(args)) => {
-            let recover = !args.dry_run;
-            let ctx = ctx_with_root(
-                root,
-                top_db,
-                config,
-                verbose,
-                quiet,
-                recover,
-                RootMode::Host,
-            )
-            .await;
+            let ctx = ctx_with_root(root, top_db, config, verbose, quiet, RootMode::Host);
             upgrade::run(args, &ctx).await
         }
         Commands::System(SystemCommands::Remove(args)) => {
-            let recover = !args.dry_run;
-            let ctx = ctx_with_root(
-                root,
-                top_db,
-                config,
-                verbose,
-                quiet,
-                recover,
-                RootMode::Host,
-            )
-            .await;
+            let ctx = ctx_with_root(root, top_db, config, verbose, quiet, RootMode::Host);
             remove::run(args, &ctx).await
         }
         Commands::System(SystemCommands::Launch(args)) => {
@@ -289,25 +252,16 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
                 config,
                 verbose,
                 quiet,
-                false,
                 RootMode::Host,
-            )
-            .await;
+            );
             launch::run(args, &ctx).await
         }
         Commands::System(SystemCommands::Db(args)) => {
-            let recover = match &args.command {
-                db::DbCommands::Repair(r) => !r.dry_run,
-                db::DbCommands::Snapshot(_) => true,
-                // Never open/migrate a damaged or missing DB right before overwriting it.
-                db::DbCommands::Restore(_) => false,
-                db::DbCommands::Provide(_) => true,
-            };
             let mode = match &args.command {
                 db::DbCommands::Provide(_) => RootMode::Host,
                 _ => RootMode::Target,
             };
-            let ctx = ctx_with_root(root, top_db, config, verbose, quiet, recover, mode).await;
+            let ctx = ctx_with_root(root, top_db, config, verbose, quiet, mode);
             db::run(args, &ctx).await
         }
 
@@ -330,42 +284,15 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
 
         // ── Inspect & Diagnostics (Read class: strictly read-only) ──
         Commands::Inspect(InspectCommands::List(args)) => {
-            let ctx = ctx_with_root(
-                root,
-                top_db,
-                config,
-                verbose,
-                quiet,
-                false,
-                RootMode::Target,
-            )
-            .await;
+            let ctx = ctx_with_root(root, top_db, config, verbose, quiet, RootMode::Target);
             list::run(args, &ctx).await
         }
         Commands::Inspect(InspectCommands::Info(args)) => {
-            let ctx = ctx_with_root(
-                root,
-                top_db,
-                config,
-                verbose,
-                quiet,
-                false,
-                RootMode::Target,
-            )
-            .await;
+            let ctx = ctx_with_root(root, top_db, config, verbose, quiet, RootMode::Target);
             info::run(args, &ctx).await
         }
         Commands::Inspect(InspectCommands::Doctor(args)) => {
-            let ctx = ctx_with_root(
-                root,
-                top_db,
-                config,
-                verbose,
-                quiet,
-                false,
-                RootMode::Target,
-            )
-            .await;
+            let ctx = ctx_with_root(root, top_db, config, verbose, quiet, RootMode::Target);
             doctor::run(args, &ctx).await
         }
         Commands::Inspect(InspectCommands::Lint(args)) => lint::run(args, config).await,

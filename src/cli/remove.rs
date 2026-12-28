@@ -61,7 +61,7 @@ pub async fn run(args: RemoveArgs, ctx: &Context<'_>) -> Result<()> {
         )
         .await;
     }
-    let (_, _lock) = ctx.ensure_lock_and_part_store()?;
+    let _lock = ctx.lock_and_recover().await?;
     let db = ctx.open_db().await?;
     crate::operations::remove::execute_remove(
         &db,

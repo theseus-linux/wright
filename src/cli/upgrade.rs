@@ -137,7 +137,7 @@ pub async fn run(args: UpgradeArgs, ctx: &Context<'_>) -> Result<()> {
     let _lock = if args.dry_run {
         None
     } else {
-        Some(ctx.exclusive_command_lock()?)
+        Some(ctx.lock_and_recover().await?)
     };
 
     if args.binary {

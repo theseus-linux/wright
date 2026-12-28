@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use crate::error::{Result, WrightError};
-use wright_registry::database::{FileType, InstalledDb};
+use wright_registry::database::{FileType, HistoryStatus, InstalledDb};
 
 /// Directory (relative to the target root) holding in-flight transaction
 /// journals and their backup stores.
@@ -107,7 +107,13 @@ impl FsIntent {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum JournalLine {
     /// First line: what this transaction covers.
-    Header { intents: Vec<FsIntent> },
+    Header {
+        intents: Vec<FsIntent>,
+        #[serde(default)]
+        root: Option<PathBuf>,
+        #[serde(default)]
+        upgrade_id: Option<i64>,
+    },
     /// A file or symlink was created. Undo: remove it.
     FileCreated { path: PathBuf },
     /// A directory was created. Undo: remove it (if empty).
@@ -140,18 +146,28 @@ pub struct FsTransaction {
 }
 
 impl FsTransaction {
-    /// Begin a transaction under `root_dir`, labelled `label`. Any stale
-    /// journal for the same label is discarded — a fresh begin means the
-    /// caller has already decided that transaction did not run.
     pub fn begin(root_dir: &Path, label: &str, intents: &[FsIntent]) -> Result<Self> {
+        Self::begin_inner(root_dir, label, intents, None)
+    }
+
+    pub(super) fn begin_upgrade(root_dir: &Path, id: i64, intent: FsIntent) -> Result<Self> {
+        Self::begin_inner(root_dir, &id.to_string(), &[intent], Some(id))
+    }
+
+    fn begin_inner(
+        root_dir: &Path,
+        label: &str,
+        intents: &[FsIntent],
+        upgrade_id: Option<i64>,
+    ) -> Result<Self> {
         let dir = root_dir.join(ROLLBACK_SUBDIR).join(format!("tx-{label}"));
         let backup_root = dir.join("backup");
         let journal_path = dir.join("journal.jsonl");
 
-        if dir.exists() {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-        std::fs::create_dir_all(&backup_root).map_err(|e| {
+        // Never destroy an earlier recovery record on a label collision.
+        std::fs::create_dir_all(root_dir.join(ROLLBACK_SUBDIR))?;
+        std::fs::create_dir(&dir)?;
+        std::fs::create_dir(&backup_root).map_err(|e| {
             WrightError::context(
                 format!("failed to create transaction dir {}", dir.display()),
                 e,
@@ -168,7 +184,15 @@ impl FsTransaction {
         };
         tx.append(&JournalLine::Header {
             intents: intents.to_vec(),
+            root: Some(root_dir.to_owned()),
+            upgrade_id,
         })?;
+        if upgrade_id.is_some() {
+            // Make the write-ahead record discoverable after power loss.
+            for dir in tx.dir.ancestors().take(3) {
+                std::fs::File::open(dir)?.sync_all()?;
+            }
+        }
         Ok(tx)
     }
 
@@ -415,6 +439,38 @@ impl FsTransaction {
         self.back_up(&full).await
     }
 
+    /// Flush the installed payload and its directory entries before publishing
+    /// the upgrade in SQLite. A rename alone does not make new data durable.
+    pub(super) fn sync_upgrade(&self) -> Result<()> {
+        let mut dirs = std::collections::BTreeSet::new();
+        for entry in &self.entries {
+            let path = match entry {
+                Entry::FileCreated(path)
+                | Entry::DirCreated(path)
+                | Entry::DirRemoved(path)
+                | Entry::SymlinkReplaced { path, .. } => path,
+                Entry::Moved { from, .. } => from,
+            };
+            match path.symlink_metadata() {
+                Ok(meta) if meta.is_file() => std::fs::File::open(path)?.sync_all()?,
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            if let Some(parent) = path.parent() {
+                dirs.insert(parent);
+            }
+        }
+        for dir in dirs {
+            match std::fs::File::open(dir) {
+                Ok(file) => file.sync_all()?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
     /// Undo every recorded mutation, most recent first. Synchronous so it can
     /// run from `Drop`.
     pub fn rollback_blocking(&mut self) {
@@ -524,6 +580,22 @@ fn restore_path_blocking(to: &Path, from: &Path) -> std::io::Result<()> {
         // redundant link, including an unpublished diversion.
         return std::fs::remove_file(to);
     }
+    // A failed publication (e.g. a bind-mounted UKI returning EBUSY) can
+    // leave an identical cross-device backup. Attempting to replace the
+    // still-live original would fail again and block subsequent recovery.
+    if let Ok(live) = std::fs::symlink_metadata(from)
+        && live.is_file()
+        && saved.is_file()
+        && live.len() == saved.len()
+        && (live.mode(), live.uid(), live.gid()) == (saved.mode(), saved.uid(), saved.gid())
+        && let (Ok(a), Ok(b)) = (
+            crate::util::checksum::sha256_file(from),
+            crate::util::checksum::sha256_file(to),
+        )
+        && a == b
+    {
+        return std::fs::remove_file(to);
+    }
     match std::fs::rename(to, from) {
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
             staged_copy_blocking(to, from)?;
@@ -555,78 +627,119 @@ pub async fn recover_all(root_dir: &Path, db: &InstalledDb) -> Result<usize> {
     };
 
     let mut handled = 0usize;
-    for entry in entries.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() {
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || !entry.file_name().as_encoded_bytes().starts_with(b"tx-")
+        {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("tx-") {
-            continue;
-        }
-        if recover_one(&dir, db).await? {
-            handled += 1;
-        }
+        recover_one(root_dir, &entry.path(), db).await?;
+        handled += 1;
     }
     Ok(handled)
 }
 
-async fn recover_one(dir: &Path, db: &InstalledDb) -> Result<bool> {
-    let journal_path = dir.join("journal.jsonl");
-    let content = match std::fs::read_to_string(&journal_path) {
-        Ok(c) => c,
-        Err(_) => {
-            let _ = std::fs::remove_dir_all(dir);
-            return Ok(false);
+fn malformed(dir: &Path) -> WrightError {
+    WrightError::DeployError(format!("invalid transaction journal in {}", dir.display()))
+}
+
+fn rebase(path: &mut PathBuf, original: &Path, root: &Path) -> Result<bool> {
+    let relative = path.strip_prefix(original).map_err(|_| malformed(path))?;
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(malformed(path));
+    }
+    let esp = relative.starts_with("boot/efi");
+    *path = root.join(relative);
+    Ok(esp)
+}
+
+fn remove_created(path: &Path, dir: bool) -> std::io::Result<()> {
+    let result = if dir {
+        std::fs::remove_dir(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    match result {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || (dir && e.kind() == std::io::ErrorKind::DirectoryNotEmpty) =>
+        {
+            Ok(())
         }
+        other => other,
+    }
+}
+
+async fn recover_one(root: &Path, dir: &Path, db: &InstalledDb) -> Result<()> {
+    let content = std::fs::read_to_string(dir.join("journal.jsonl"))?;
+    let mut records = content
+        .lines()
+        .map(|line| serde_json::from_str::<JournalLine>(line).map_err(|_| malformed(dir)));
+    let Some(JournalLine::Header {
+        intents,
+        root: recorded,
+        upgrade_id,
+    }) = records.next().transpose()?
+    else {
+        return Err(malformed(dir));
+    };
+    if intents.is_empty() {
+        return Err(malformed(dir));
+    }
+    let committed = if let Some(id) = upgrade_id {
+        let [intent] = intents.as_slice() else {
+            return Err(malformed(dir));
+        };
+        if intent.action != "upgrade" {
+            return Err(malformed(dir));
+        }
+        db.upgrade_committed(id, &intent.part_name, intent.part_hash.as_deref())
+            .await?
+    } else {
+        let mut done = true;
+        for intent in &intents {
+            if !intent.is_committed(db).await? {
+                done = false;
+                break;
+            }
+        }
+        done
     };
 
-    let mut intents: Vec<FsIntent> = Vec::new();
-    let mut lines: Vec<JournalLine> = Vec::new();
-    for raw in content.lines().filter(|l| !l.trim().is_empty()) {
-        match serde_json::from_str::<JournalLine>(raw) {
-            Ok(JournalLine::Header { intents: i }) => intents = i,
-            Ok(other) => lines.push(other),
-            Err(e) => warn!(
-                event = "fs_tx.journal_parse_failed",
-                line = raw,
-                error = %e,
-                "Failed to parse transaction journal line"
-            ),
-        }
-    }
-
-    let mut committed = true;
-    for intent in &intents {
-        if !intent.is_committed(db).await? {
-            committed = false;
-            break;
-        }
-    }
-
     if committed {
-        debug!(
-            event = "fs_tx.recover_discard",
-            dir = ?dir,
-            "Transaction committed; discarding backup store"
-        );
+        debug!(event = "fs_tx.recover_discard", dir = ?dir, "Discarding committed backups");
     } else {
-        info!(
-            event = "fs_tx.recover_rollback",
-            dir = ?dir,
-            "Undoing interrupted transaction"
-        );
+        // The target may now be mounted at a different path, for instance
+        // when recovery is run from Live. Validate the whole record before
+        // mutating anything, including that boot files still land on the ESP.
+        let old_root = recorded.as_deref().unwrap_or(root);
+        let mut lines = records.collect::<Result<Vec<_>>>()?;
+        let mut requires_esp = false;
+        for line in &mut lines {
+            requires_esp |= match line {
+                JournalLine::Header { .. } => return Err(malformed(dir)),
+                JournalLine::FileCreated { path }
+                | JournalLine::DirCreated { path }
+                | JournalLine::DirRemoved { path }
+                | JournalLine::SymlinkReplaced { path, .. } => rebase(path, old_root, root)?,
+                JournalLine::Moved { from, to } => {
+                    rebase(from, old_root, root)? | rebase(to, old_root, root)?
+                }
+            };
+        }
+        if requires_esp && intents.iter().any(|intent| intent.action == "upgrade") {
+            crate::operations::binary::check_esp(root)?;
+        }
+        info!(event = "fs_tx.recover_rollback", dir = ?dir, "Undoing interrupted transaction");
         for line in lines.iter().rev() {
             match line {
-                JournalLine::FileCreated { path } => {
-                    let _ = std::fs::remove_file(path);
-                }
-                JournalLine::DirCreated { path } => {
-                    let _ = std::fs::remove_dir(path);
-                }
-                JournalLine::DirRemoved { path } => {
-                    let _ = std::fs::create_dir_all(path);
-                }
+                JournalLine::FileCreated { path } => remove_created(path, false)?,
+                JournalLine::DirCreated { path } => remove_created(path, true)?,
+                JournalLine::DirRemoved { path } => std::fs::create_dir_all(path)?,
                 JournalLine::Moved { from, to } => {
                     restore_path_blocking(to, from).map_err(|e| {
                         WrightError::context(
@@ -636,21 +749,113 @@ async fn recover_one(dir: &Path, db: &InstalledDb) -> Result<bool> {
                     })?;
                 }
                 JournalLine::SymlinkReplaced { path, target } => {
-                    let _ = std::fs::remove_file(path);
-                    let _ = std::os::unix::fs::symlink(target, path);
+                    remove_created(path, false)?;
+                    std::os::unix::fs::symlink(target, path)?;
                 }
-                JournalLine::Header { .. } => {}
+                JournalLine::Header { .. } => unreachable!(),
             }
+        }
+        if let Some(id) = upgrade_id {
+            db.update_history_status(id, HistoryStatus::RolledBack)
+                .await?;
         }
     }
 
-    let _ = std::fs::remove_dir_all(dir);
-    Ok(true)
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn forced_upgrade_recovery_uses_commit_marker_and_current_mount() {
+        use wright_registry::database::{HistoryAction, NewPart, NewPlan};
+        let db = InstalledDb::open_in_memory().await.unwrap();
+        let id = db
+            .insert_plan(NewPlan {
+                name: "test",
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        db.insert_part(NewPart {
+            name: "test",
+            plan_id: id,
+            part_hash: Some("same"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        for (status, expected) in [
+            (HistoryStatus::Pending, "before"),
+            (HistoryStatus::Completed, "after"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("old-mount");
+            let target = dir.path().join("new-mount");
+            std::fs::create_dir(&root).unwrap();
+            let path = root.join("file");
+            std::fs::write(&path, "before").unwrap();
+            let history = db
+                .record_history(
+                    "session",
+                    "upgrade",
+                    "test",
+                    HistoryAction::Upgrade,
+                    None,
+                    None,
+                    Some("same"),
+                    Some("same"),
+                    status,
+                    None,
+                )
+                .await
+                .unwrap();
+            let mut tx = FsTransaction::begin_upgrade(
+                &root,
+                history,
+                FsIntent::upgrade("test", Some("same")),
+            )
+            .unwrap();
+            tx.back_up(&path).await.unwrap();
+            std::fs::write(&path, "after").unwrap();
+            std::mem::forget(tx);
+            std::fs::rename(&root, &target).unwrap();
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(&path, "unrelated").unwrap();
+            assert_eq!(recover_all(&target, &db).await.unwrap(), 1);
+            assert_eq!(
+                std::fs::read_to_string(target.join("file")).unwrap(),
+                expected
+            );
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "unrelated");
+            assert_eq!(recover_all(&target, &db).await.unwrap(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_esp_stops_replay_before_any_path_is_changed() {
+        let db = InstalledDb::open_in_memory().await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("boot/efi/EFI/Linux/theseus.efi");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "old").unwrap();
+        let later = root.path().join("later");
+        let mut tx =
+            FsTransaction::begin(root.path(), "esp", &[FsIntent::upgrade("uki", Some("new"))])
+                .unwrap();
+        tx.back_up(&path).await.unwrap();
+        tx.record_created(later.clone(), false).unwrap();
+        std::fs::write(&later, "keep").unwrap();
+        let journal = tx.journal_path.clone();
+        std::mem::forget(tx);
+        assert!(recover_all(root.path(), &db).await.is_err());
+        assert!(!path.exists());
+        assert!(later.exists());
+        assert!(journal.exists());
+    }
 
     #[tokio::test]
     async fn interrupted_replacement_never_unlinks_the_original() {

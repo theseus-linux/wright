@@ -240,28 +240,7 @@ impl InstalledDb {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| WrightError::context("failed to begin transaction", e))?;
 
-            {
-                let mut stmt = tx
-                    .prepare(
-                        "INSERT INTO files (part_id, path, file_hash, file_type, file_mode, file_size, is_config)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    )
-                    .map_err(|e| WrightError::context("failed to prepare insert file statement", e))?;
-
-                for f in &files {
-                    stmt.execute(params![
-                        part_id,
-                        f.path,
-                        f.file_hash,
-                        f.file_type,
-                        f.file_mode,
-                        f.file_size,
-                        f.is_config,
-                    ])
-                    .map_err(|e| WrightError::context("failed to insert file", e))?;
-                }
-            }
-
+            insert_file_rows(&tx, part_id, &files)?;
             tx.commit()
                 .map_err(|e| WrightError::context("failed to commit files", e))?;
             Ok(())
@@ -291,32 +270,38 @@ impl InstalledDb {
             tx.execute("DELETE FROM files WHERE part_id = ?1", params![part_id])
                 .map_err(|e| WrightError::context("failed to delete old files", e))?;
 
-            {
-                let mut stmt = tx
-                    .prepare(
-                        "INSERT INTO files (part_id, path, file_hash, file_type, file_mode, file_size, is_config)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    )
-                    .map_err(|e| WrightError::context("failed to prepare insert file statement", e))?;
-
-                for f in &files {
-                    stmt.execute(params![
-                        part_id,
-                        f.path,
-                        f.file_hash,
-                        f.file_type,
-                        f.file_mode,
-                        f.file_size,
-                        f.is_config,
-                    ])
-                    .map_err(|e| WrightError::context("failed to insert file", e))?;
-                }
-            }
-
+            insert_file_rows(&tx, part_id, &files)?;
             tx.commit()
                 .map_err(|e| WrightError::context("failed to commit replaced files", e))?;
             Ok(())
         })
         .await
     }
+}
+
+pub(super) fn insert_file_rows(
+    tx: &rusqlite::Transaction<'_>,
+    part_id: i64,
+    files: &[FileEntry],
+) -> Result<()> {
+    let mut stmt = tx
+                    .prepare(
+                        "INSERT INTO files (part_id, path, file_hash, file_type, file_mode, file_size, is_config)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    )
+                    .map_err(|e| WrightError::context("failed to prepare insert file statement", e))?;
+
+    for f in files {
+        stmt.execute(params![
+            part_id,
+            f.path,
+            f.file_hash,
+            f.file_type,
+            f.file_mode,
+            f.file_size,
+            f.is_config,
+        ])
+        .map_err(|e| WrightError::context("failed to insert file", e))?;
+    }
+    Ok(())
 }

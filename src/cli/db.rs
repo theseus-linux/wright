@@ -97,7 +97,7 @@ pub async fn run(args: DbArgs, ctx: &Context<'_>) -> Result<()> {
             let _wright_lock = if repair.dry_run {
                 None
             } else {
-                Some(ctx.exclusive_command_lock()?)
+                Some(ctx.lock_and_recover().await?)
             };
             let db = if repair.dry_run {
                 None
@@ -116,6 +116,7 @@ pub async fn run(args: DbArgs, ctx: &Context<'_>) -> Result<()> {
             .await
         }
         DbCommands::Snapshot(snapshot) => {
+            let _lock = ctx.lock_and_recover().await?;
             let db = ctx.open_db().await?;
             crate::operations::db::execute_snapshot(
                 &db,
@@ -141,7 +142,7 @@ pub async fn run(args: DbArgs, ctx: &Context<'_>) -> Result<()> {
             crate::operations::db::execute_restore(&restore.backup, &ctx.db_path)
         }
         DbCommands::Provide(provide) => {
-            let (_, _lock) = ctx.ensure_lock_and_part_store()?;
+            let _lock = ctx.lock_and_recover().await?;
             let db = ctx.open_db().await?;
             crate::operations::db::execute_provide(
                 &db,

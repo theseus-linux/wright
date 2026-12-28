@@ -1,16 +1,18 @@
 //! Explicit, pinned binary installs and upgrades. No source or part-store fallback.
+mod esp;
 mod index;
 mod transport;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::IsTerminal;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
 use crate::operations::install::archive::deploy_archives;
+pub(crate) use esp::check_esp;
 use index::{Catalog, Package};
 use wright_model::pipeline::format_plan_triple;
 use wright_model::version::Version;
@@ -105,7 +107,7 @@ async fn resolve(
             installed
                 .keys()
                 .filter(|n| catalog.packages.contains_key(*n))
-                .cloned(),
+                .map(|name| (name.clone(), false)),
         );
     } else {
         for name in targets {
@@ -115,14 +117,14 @@ async fn resolve(
             if action == Action::Install {
                 explicit.insert(name.clone());
             }
-            pending.push_back(name.clone());
+            pending.push_back((name.clone(), action == Action::Upgrade));
         }
     }
 
     let mut changes = BTreeMap::new();
     let mut visited = BTreeSet::new();
-    while let Some(name) = pending.pop_front() {
-        if !visited.insert(name.clone()) {
+    while let Some((name, follow_consumers)) = pending.pop_front() {
+        if !visited.insert((name.clone(), follow_consumers)) {
             continue;
         }
         let pkg = catalog.packages.get(&name).ok_or_else(|| {
@@ -133,9 +135,32 @@ async fn resolve(
         if split.contains(&name) {
             return Err(invalid(format!("cannot replace split-output plan {name}")));
         }
-        pending.extend(catalog.forward[&name].iter().cloned());
+        pending.extend(catalog.forward[&name].iter().map(|n| (n.clone(), false)));
         if let Some(current) = installed.get(&name) {
-            if compare(pkg, current, arch)? == Ordering::Equal {
+            let equal = compare(pkg, current, arch)? == Ordering::Equal;
+            // A previous attempt may have committed this provider but
+            // stopped before one of its installed consumers. Reconcile
+            // the consumer chain on retry, without expanding every unchanged
+            // implicit dependency (e.g. filesystem) into a full upgrade.
+            if action == Action::Upgrade && (!equal || follow_consumers) {
+                if let Some(db) = &db {
+                    pending.extend(
+                        db.get_dependents(&name)
+                            .await?
+                            .into_iter()
+                            .map(|n| (n, true)),
+                    );
+                }
+                if let Some(consumers) = catalog.consumers.get(&name) {
+                    pending.extend(
+                        consumers
+                            .iter()
+                            .filter(|n| installed.contains_key(*n))
+                            .map(|n| (n.clone(), true)),
+                    );
+                }
+            }
+            if equal {
                 if explicit.contains(&name) && current.origin != Origin::Manual {
                     changes.insert(name, "manual");
                 }
@@ -146,23 +171,11 @@ async fn resolve(
                     "run wright upgrade --binary {name} before installing"
                 )));
             }
-            // Reconcile both the previously recorded runtime consumers and the
-            // new release's linked consumers. Never leave a known consumer on
-            // an unrelated build after changing its provider.
             if let Some(db) = &db {
-                pending.extend(db.get_dependents(&name).await?);
                 let edits = local_changes(root, db, current).await?;
                 if !edits.is_empty() {
                     modified.insert(name.clone(), edits);
                 }
-            }
-            if let Some(consumers) = catalog.consumers.get(&name) {
-                pending.extend(
-                    consumers
-                        .iter()
-                        .filter(|n| installed.contains_key(*n))
-                        .cloned(),
-                );
             }
             changes.insert(name.clone(), "upgrade");
         } else {
@@ -189,18 +202,17 @@ async fn resolve(
 // silently replace those bytes, or update an EFI tree on the root partition.
 async fn local_changes(root: &Path, db: &ReadOnlyDb, part: &PartWithPlan) -> Result<Vec<String>> {
     let mut edits = Vec::new();
+    let mut checked_esp = false;
     for file in db.get_files(part.id).await? {
         if file.file_type == FileType::Directory {
             continue;
         }
-        if file.path.starts_with("/boot/efi/")
-            && root.join("boot/efi").metadata()?.dev() == root.join("boot").metadata()?.dev()
-        {
-            return Err(invalid(
-                "mount the EFI system partition before upgrading boot files",
-            ));
-        }
-        if !file.path.starts_with("/etc/") {
+        if file.path.starts_with("/boot/efi/") {
+            if !checked_esp {
+                check_esp(root)?;
+                checked_esp = true;
+            }
+        } else if !file.path.starts_with("/etc/") {
             continue;
         }
         let path = root.join(file.path.trim_start_matches('/'));
@@ -302,6 +314,7 @@ pub async fn execute(
         }
         paths.push(path);
     }
+    esp::check_incoming(root, &paths)?;
     let verb = if action == Action::Install {
         "install"
     } else {
