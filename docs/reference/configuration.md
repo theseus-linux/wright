@@ -55,7 +55,18 @@ type = "git"
 url = "https://github.com/theseus-linux/theseus-repo.git"
 ref = "main"
 depth = 1
+require_https = true
+verify_signatures = true
+allowed_signers_file = "/etc/wright/trust/git-signers"
+require_fast_forward = true
 ```
+
+Plaintext `http://` and `git://` sync URLs are rejected by default unless
+`allow_insecure_transport = true` is explicitly set ([ADR-0087](../adr/0087-signed-git-sync-and-transport-policy.md)).
+Inline `allowed_signers = ["ssh-ed25519 AAAA..."]` or `allowed_signers_file`
+automatically enables native pure-Rust OpenSSH `SSHSIG` (Ed25519) commit
+signature verification. Setting `require_fast_forward = true` blocks remote
+branch rollbacks and force-pushed history rewrites on managed checkouts.
 
 Inline `[[repos]]` in `config.toml` precede `repos.d/*.toml` entries.
 No URL is built in. The example follows a development branch. Distribution
@@ -214,21 +225,29 @@ check runs at config load and again before a cold purge (ADR-0057).
 
 ## Binary repository
 
-The optional `[binary]` table selects one pinned release for
-[explicit binary commands](../how-to/use-binary-packages.md). It is
-independent of Git synchronization and local plan directories.
+The optional `[binary]` table configures
+[explicit binary commands](../how-to/use-binary-packages.md) in either
+**pinned mode** ([ADR-0084](../adr/0084-pinned-binary-repositories.md)) or
+**signed channel discovery mode** ([ADR-0088](../adr/0088-tuf-binary-channels-and-trust-roots.md)).
+It is independent of Git synchronization and local plan directories.
 
 | Key | Contract |
 | --- | --- |
-| `repo` | Expected repository name in the version 1 index |
+| `repo` | Expected repository name in the binary index and trust root |
 | `base` | HTTPS base URL without redirects or an absolute local mirror directory |
-| `release` | SHA-256 of the trusted release checksum list, 64 lowercase hex characters |
+| `release` | Pinned mode: SHA-256 of the trusted `SHA256SUMS` (64 lowercase hex). Mutually exclusive with `channel`. |
+| `channel` | Channel mode: signed release channel name (e.g. `stable`) synchronized via `wright sync --binary`. Requires `trust_root`; mutually exclusive with `release`. |
+| `trust_root` | Path to locally provisioned `theseus-tuf-v1` Ed25519 `root.v1.json` anchor. Required in channel mode; optional in pinned mode to enforce `revoked_releases`. |
 | `require_plan` | Optional installed base plan required on the target system |
 
+In channel mode, `wright sync --binary` verifies the `trust/root.v<N>.json`
+chain, `channels/<channel>.json`, `approvals/<id>/approval.json`,
+`releases/<release>/release.sig.json`, and `binary-index.json`, and persists
+durable anti-rollback state in `/var/lib/wright/binary-state/<repo>.json`.
+`install --binary` and `upgrade --binary` consume that verified local state
+without contacting the channel pointer implicitly.
+
 Wright resolves `releases/<release>/SHA256SUMS` and its single
-`binary-index.json` entry. The index records format 1, repository,
-architecture and one record per same-name output. Each record includes
-the version triple, plan checksum, runtime and link dependencies,
-archive size and SHA-256. Parts reside under
+`binary-index.json` entry (format 1 or 2). Parts reside under
 `releases/<release>/parts/<sha256>.wright.tar.zst`. The checksum list,
 index and individual part limits are 1 MiB, 16 MiB and 4 GiB respectively.

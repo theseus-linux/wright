@@ -51,14 +51,24 @@ pub struct GlobalConfig {
     pub repos: Vec<RepoConfig>,
 }
 
-/// One immutable release. The operator supplies the digest of the signed
-/// checksum list through trusted configuration, never through the mirror.
-#[derive(Debug, Deserialize, Serialize, Clone)]
+/// Binary package repository source (ADR-0084, ADR-0088).
+///
+/// Supports two mutually exclusive selection modes:
+/// - **Pinned mode**: `release = "<64-hex>"` locks to one immutable release ID.
+/// - **Channel mode**: `channel = "stable"` + `trust_root = "/path/to/root.json"`
+///   enables signed TUF-v1 discovery via `wright sync --binary` with root rotation,
+///   revocation, expiry (anti-freeze), and monotonic sequence (anti-rollback) checks.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BinaryRepository {
     pub repo: String,
     pub base: String,
-    pub release: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_root: Option<PathBuf>,
     /// A distribution can require its base package to be present on the target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_plan: Option<String>,
@@ -78,14 +88,15 @@ pub struct RepoConfig {
     pub sync: Option<RepoSyncConfig>,
 }
 
-/// Remote synchronization settings for a `[[repos]]` entry (ADR-0070).
+/// Remote synchronization settings for a `[[repos]]` entry (ADR-0070, ADR-0087).
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RepoSyncConfig {
     /// Synchronization backend (`"git"`).
     #[serde(rename = "type", default = "default_sync_kind")]
     pub kind: RepoSyncKind,
-    /// Remote repository URL (`https://`, `http://`, `ssh://`, `git://`, `file://`, or local path).
+    /// Remote repository URL (`https://`, `ssh://`, `file://`, or local path; plaintext
+    /// `http://` and `git://` require `allow_insecure_transport = true`).
     pub url: String,
     /// Branch, tag, or commit hash to track. Defaults to `"main"`.
     #[serde(rename = "ref", default = "default_sync_ref")]
@@ -93,6 +104,51 @@ pub struct RepoSyncConfig {
     /// Shallow fetch depth. Defaults to `1`; set `0` for full history.
     #[serde(default = "default_sync_depth")]
     pub depth: u32,
+    /// Require `https://` transport exclusively (rejects `ssh://`, `file://`, local paths, etc.).
+    #[serde(default)]
+    pub require_https: bool,
+    /// Explicitly allow plaintext network transports (`http://`, `git://`).
+    #[serde(default)]
+    pub allow_insecure_transport: bool,
+    /// Require an OpenSSH `SSHSIG` Ed25519 commit signature from an authorized signer.
+    /// Automatically implied when `allowed_signers` or `allowed_signers_file` is configured.
+    #[serde(default)]
+    pub verify_signatures: bool,
+    /// Authorized Ed25519 public keys (`ssh-ed25519 AAAA...` or `ed25519:<64-hex>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_signers: Vec<String>,
+    /// Optional path to a file listing authorized Ed25519 signers (OpenSSH allowed_signers format).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_signers_file: Option<PathBuf>,
+    /// Refuse non-fast-forward updates on managed checkouts (prevents remote rollback).
+    #[serde(default)]
+    pub require_fast_forward: bool,
+}
+
+impl Default for RepoSyncConfig {
+    fn default() -> Self {
+        Self {
+            kind: default_sync_kind(),
+            url: String::new(),
+            git_ref: default_sync_ref(),
+            depth: default_sync_depth(),
+            require_https: false,
+            allow_insecure_transport: false,
+            verify_signatures: false,
+            allowed_signers: Vec::new(),
+            allowed_signers_file: None,
+            require_fast_forward: false,
+        }
+    }
+}
+
+impl RepoSyncConfig {
+    /// Whether this repository must verify cryptographic commit signatures before activation.
+    pub fn requires_signature_verification(&self) -> bool {
+        self.verify_signatures
+            || !self.allowed_signers.is_empty()
+            || self.allowed_signers_file.is_some()
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -612,15 +668,64 @@ impl GlobalConfig {
     /// Validate declarative `[[repos]]` entries (ADR-0070).
     pub fn validate_repos(&self) -> Result<()> {
         if let Some(source) = &self.binary {
-            if !is_valid_repo_name(&source.repo)
-                || source.release.len() != 64
-                || !source
-                    .release
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            if !is_valid_repo_name(&source.repo) {
+                return Err(ConfigError::Message(
+                    "[binary] requires a valid repository name".into(),
+                ));
+            }
+            match (&source.release, &source.channel) {
+                (Some(release), None) => {
+                    if release.len() != 64
+                        || !release
+                            .bytes()
+                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                    {
+                        return Err(ConfigError::Message(
+                            "[binary].release must be a lowercase 64-character SHA-256 digest"
+                                .into(),
+                        ));
+                    }
+                }
+                (None, Some(channel)) => {
+                    if channel.is_empty()
+                        || channel.len() > 32
+                        || !channel.as_bytes()[0].is_ascii_lowercase()
+                            && !channel.as_bytes()[0].is_ascii_digit()
+                        || !channel
+                            .bytes()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
+                    {
+                        return Err(ConfigError::Message(
+                            "[binary].channel must match ^[a-z0-9][a-z0-9._-]{0,31}$".into(),
+                        ));
+                    }
+                    if source
+                        .trust_root
+                        .as_ref()
+                        .is_none_or(|p| p.as_os_str().is_empty())
+                    {
+                        return Err(ConfigError::Message(
+                            "[binary].channel requires [binary].trust_root".into(),
+                        ));
+                    }
+                }
+                (Some(_), Some(_)) => {
+                    return Err(ConfigError::Message(
+                        "[binary] cannot set both `release` and `channel`".into(),
+                    ));
+                }
+                (None, None) => {
+                    return Err(ConfigError::Message(
+                        "[binary] requires either `release` (pinned) or `channel` + `trust_root`"
+                            .into(),
+                    ));
+                }
+            }
+            if let Some(root) = &source.trust_root
+                && root.as_os_str().is_empty()
             {
                 return Err(ConfigError::Message(
-                    "[binary] requires a repository name and a lowercase SHA-256 release ID".into(),
+                    "[binary].trust_root must not be empty".into(),
                 ));
             }
             if !Path::new(&source.base).is_absolute()
@@ -678,7 +783,8 @@ impl GlobalConfig {
             normalized_paths.push((repo.name.clone(), norm));
 
             if let Some(sync) = &repo.sync {
-                if sync.url.trim().is_empty() {
+                let url = sync.url.trim();
+                if url.is_empty() {
                     return Err(ConfigError::Message(format!(
                         "repos['{}'].sync.url must not be empty",
                         repo.name
@@ -687,6 +793,43 @@ impl GlobalConfig {
                 if sync.git_ref.trim().is_empty() {
                     return Err(ConfigError::Message(format!(
                         "repos['{}'].sync.ref must not be empty",
+                        repo.name
+                    )));
+                }
+                if sync.require_https && sync.allow_insecure_transport {
+                    return Err(ConfigError::Message(format!(
+                        "repos['{}'].sync cannot set both require_https and allow_insecure_transport",
+                        repo.name
+                    )));
+                }
+                if sync.require_https && !url.starts_with("https://") {
+                    return Err(ConfigError::Message(format!(
+                        "repos['{}'].sync.url must use https:// when require_https is enabled",
+                        repo.name
+                    )));
+                }
+                if (url.starts_with("http://") || url.starts_with("git://"))
+                    && !sync.allow_insecure_transport
+                {
+                    return Err(ConfigError::Message(format!(
+                        "repos['{}'].sync.url uses insecure plaintext transport; use https:// or ssh:// (or set allow_insecure_transport = true)",
+                        repo.name
+                    )));
+                }
+                if sync.verify_signatures
+                    && sync.allowed_signers.is_empty()
+                    && sync.allowed_signers_file.is_none()
+                {
+                    return Err(ConfigError::Message(format!(
+                        "repos['{}'].sync.verify_signatures requires allowed_signers or allowed_signers_file",
+                        repo.name
+                    )));
+                }
+                if let Some(file) = &sync.allowed_signers_file
+                    && file.as_os_str().is_empty()
+                {
+                    return Err(ConfigError::Message(format!(
+                        "repos['{}'].sync.allowed_signers_file must not be empty",
                         repo.name
                     )));
                 }

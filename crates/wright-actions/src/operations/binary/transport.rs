@@ -156,6 +156,57 @@ pub(super) async fn fetch(
     Ok(())
 }
 
+/// Fetch a bounded metadata object (HTTPS without redirects, or local `openat2` beneath `base`).
+/// Returns `Ok(None)` strictly when missing (404 / ENOENT) and `allow_missing` is true.
+pub(super) async fn fetch_optional_bytes(
+    network: &crate::config::NetworkConfig,
+    base: &str,
+    relative: &str,
+    limit: u64,
+    allow_missing: bool,
+) -> Result<Option<Vec<u8>>> {
+    if !safe_path(relative) {
+        return Err(invalid("unsafe binary repository object name"));
+    }
+    if Path::new(base).is_absolute() {
+        match local_object(base, relative) {
+            Ok(file) => {
+                let mut file = tokio::fs::File::from_std(file);
+                if file.metadata().await?.len() > limit {
+                    return Err(invalid(format!(
+                        "repository object {relative} exceeds {limit} bytes"
+                    )));
+                }
+                let mut out = Vec::new();
+                let mut buf = [0u8; 32 * 1024];
+                loop {
+                    let n = file.read(&mut buf).await?;
+                    if n == 0 {
+                        break;
+                    }
+                    if (out.len() as u64).saturating_add(n as u64) > limit {
+                        return Err(invalid(format!(
+                            "repository object {relative} exceeds {limit} bytes"
+                        )));
+                    }
+                    out.extend_from_slice(&buf[..n]);
+                }
+                Ok(Some(out))
+            }
+            Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(WrightError::context(
+                format!("cannot open repository object {relative}"),
+                e,
+            )),
+        }
+    } else {
+        let url = https_url(base, relative)?;
+        Downloader::for_repository(network, &url, limit)?
+            .fetch_optional_bytes(&url, limit, allow_missing)
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

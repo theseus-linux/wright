@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+- Support native `theseus-tuf-v1` Ed25519 trust roots, M-of-N root rotation, signed binary channel discovery (`wright sync --binary`), release revocation, anti-freeze expiry enforcement, and crash-durable local anti-rollback state (ADR-0088).
+- Add native pure-Rust OpenSSH `SSHSIG` (Ed25519) Git commit signature verification (`verify_signatures`, `allowed_signers`, `allowed_signers_file`), `require_https`, and `require_fast_forward` rollback protection for `wright sync` (ADR-0087).
+- Audit binary trust roots, channel expiry, minimum sequence floors, and release revocations in `wright doctor`.
+
+### Changed
+- Reject plaintext `http://` and `git://` plan repository sync URLs by default unless `allow_insecure_transport = true` is explicitly configured (ADR-0087).
+- Persist destination parent directories immediately after cross-mount staged file replacements (`fs_tx::staged_copy_blocking`) for improved crash durability on FAT32 EFI partitions.
+
 ## [5.12.0] - 2026-12-28
 
 ### Added

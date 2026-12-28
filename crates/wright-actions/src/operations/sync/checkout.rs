@@ -483,10 +483,8 @@ mod tests {
     fn launch_metadata_is_independent_of_the_build_directory_and_host_clock() {
         let temp = tempfile::tempdir().unwrap();
         let sync = RepoSyncConfig {
-            kind: wright_config::RepoSyncKind::Git,
             url: "https://example.invalid/plans.git".into(),
-            git_ref: "main".into(),
-            depth: 1,
+            ..Default::default()
         };
         let snapshot = |name: &str| {
             let path = temp.path().join(name);

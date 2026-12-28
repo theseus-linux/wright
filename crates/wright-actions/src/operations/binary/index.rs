@@ -75,17 +75,18 @@ fn index_digest(sums: &str) -> Result<&str> {
 impl Catalog {
     pub async fn load(
         source: &BinaryRepository,
+        release: &str,
         network: &NetworkConfig,
         arch: &str,
         dir: &Path,
     ) -> Result<Self> {
-        let prefix = format!("releases/{}", source.release);
+        let prefix = format!("releases/{release}");
         let sums = dir.join("SHA256SUMS");
         fetch(
             network,
             &source.base,
             &format!("{prefix}/SHA256SUMS"),
-            &source.release,
+            release,
             1 << 20,
             &sums,
         )
@@ -183,13 +184,14 @@ impl Package {
     pub async fn stage(
         &self,
         source: &BinaryRepository,
+        release: &str,
         network: &NetworkConfig,
         arch: &str,
         dir: &Path,
     ) -> Result<(PathBuf, Vec<String>)> {
         let name = format!("{}.wright.tar.zst", self.sha256);
         let path = dir.join(&name);
-        let remote = format!("releases/{}/parts/{name}", source.release);
+        let remote = format!("releases/{release}/parts/{name}");
         fetch(
             network,
             &source.base,

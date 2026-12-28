@@ -57,6 +57,7 @@ wright-registry = { path = "crates/wright-registry" }
 wright-sandbox = { path = "crates/wright-sandbox" }
 
 [dev-dependencies]
+aws-lc-rs = "1.19"
 libc = "0.2"
 rusqlite = { version = "0.41", features = ["bundled"] }
 serde_json = "1"

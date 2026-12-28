@@ -360,3 +360,349 @@ fn binary_recovery_error_blocks_changes_but_not_inspection() {
     fs::remove_file(rollback).unwrap();
     repo.run("upgrade", "demo", "-y", true);
 }
+
+mod tuf_channel_tests {
+    use super::*;
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+
+    fn hex_lower(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn key_id(kp: &Ed25519KeyPair) -> (String, String) {
+        let pub_hex = hex_lower(kp.public_key().as_ref());
+        let kid = sha256_bytes(format!("ed25519:{pub_hex}").as_bytes());
+        (kid, pub_hex)
+    }
+
+    fn canonical(value: &Value) -> Vec<u8> {
+        let mut out = Vec::new();
+        fn write(v: &Value, out: &mut Vec<u8>) {
+            match v {
+                Value::Null => out.extend_from_slice(b"null"),
+                Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+                Value::Number(n) => out.extend_from_slice(n.to_string().as_bytes()),
+                Value::String(s) => out.extend_from_slice(serde_json::to_string(s).unwrap().as_bytes()),
+                Value::Array(items) => {
+                    out.push(b'[');
+                    for (i, item) in items.iter().enumerate() {
+                        if i > 0 {
+                            out.push(b',');
+                        }
+                        write(item, out);
+                    }
+                    out.push(b']');
+                }
+                Value::Object(map) => {
+                    out.push(b'{');
+                    let mut keys: Vec<_> = map.keys().collect();
+                    keys.sort();
+                    for (i, k) in keys.iter().enumerate() {
+                        if i > 0 {
+                            out.push(b',');
+                        }
+                        out.extend_from_slice(serde_json::to_string(k).unwrap().as_bytes());
+                        out.push(b':');
+                        write(&map[*k], out);
+                    }
+                    out.push(b'}');
+                }
+            }
+        }
+        write(value, &mut out);
+        out
+    }
+
+    fn sign_envelope(kind: &str, signed: Value, keys: &[&Ed25519KeyPair]) -> Value {
+        let mut msg = format!("theseus-tuf-v1\n{kind}\n").into_bytes();
+        msg.extend_from_slice(&canonical(&signed));
+        let mut sigs = Vec::new();
+        for kp in keys {
+            let (kid, _) = key_id(kp);
+            let sig = hex_lower(kp.sign(&msg).as_ref());
+            sigs.push(json!({"key_id": kid, "sig": sig}));
+        }
+        json!({"signed": signed, "signatures": sigs})
+    }
+
+    fn write_json(path: &std::path::Path, value: &Value) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut bytes = canonical(value);
+        bytes.push(b'\n');
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[tokio::test]
+    async fn tuf_channel_sync_root_rotation_rollback_revocation_and_doctor() {
+        let repo = Mirror::new();
+        let base = repo.test.dir.path().join("tuf-mirror");
+        let mirror_url = "https://mirror.example.invalid/theseus";
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+
+        let root1 = Ed25519KeyPair::generate().unwrap();
+        let root2 = Ed25519KeyPair::generate().unwrap();
+        let rel_kp = Ed25519KeyPair::generate().unwrap();
+        let app1 = Ed25519KeyPair::generate().unwrap();
+        let app2 = Ed25519KeyPair::generate().unwrap();
+
+        let (r1_id, r1_pub) = key_id(&root1);
+        let (r2_id, r2_pub) = key_id(&root2);
+        let (rel_id, rel_pub) = key_id(&rel_kp);
+        let (a1_id, a1_pub) = key_id(&app1);
+        let (a2_id, a2_pub) = key_id(&app2);
+
+        // Root v1
+        let root_v1_signed = json!({
+            "format": 1, "kind": "root", "version": 1,
+            "repo": "theseus-core", "arch": "x86_64", "mirror": mirror_url,
+            "issued": now - 60, "expires": now + 86400 * 30, "max_channel_ttl": 14 * 86400,
+            "keys": {
+                r1_id.clone(): {"type": "ed25519", "public": r1_pub},
+                rel_id.clone(): {"type": "ed25519", "public": rel_pub},
+                a1_id.clone(): {"type": "ed25519", "public": a1_pub},
+            },
+            "roles": {
+                "root": {"threshold": 1, "key_ids": [r1_id.clone()]},
+                "release": {"threshold": 1, "key_ids": [rel_id.clone()]},
+                "approval": {"threshold": 1, "key_ids": [a1_id.clone()]},
+            },
+            "revoked_releases": [],
+            "min_channel_seq": {}
+        });
+        let root_v1 = sign_envelope("root", root_v1_signed, &[&root1]);
+        let anchor_path = repo.test.dir.path().join("anchor-root.v1.json");
+        write_json(&anchor_path, &root_v1);
+        write_json(&base.join("trust/root.v1.json"), &root_v1);
+        write_json(&base.join("trust/root.json"), &root_v1);
+
+        let publish_release = |packages: &[Value],
+                               seq: u64,
+                               prev: Option<&str>,
+                               root_ver: u64,
+                               app_kp: &Ed25519KeyPair,
+                               issued: i64,
+                               expires: i64|
+         -> (String, String, Value) {
+            let index = serde_json::to_vec(&json!({
+                "format": 2, "repo": "theseus-core", "arch": "x86_64", "packages": packages
+            }))
+            .unwrap();
+            let sums = format!("{}  binary-index.json\n", sha256_bytes(&index));
+            let release_id = sha256_bytes(sums.as_bytes());
+            let rdir = base.join("releases").join(&release_id);
+            fs::create_dir_all(rdir.join("parts")).unwrap();
+            fs::write(rdir.join("SHA256SUMS"), &sums).unwrap();
+            fs::write(rdir.join("binary-index.json"), &index).unwrap();
+            for p in packages {
+                let h = p["sha256"].as_str().unwrap();
+                fs::copy(
+                    repo.test.dir.path().join(h),
+                    rdir.join(format!("parts/{h}.wright.tar.zst")),
+                )
+                .unwrap();
+            }
+            let rel_sig = sign_envelope(
+                "release",
+                json!({"format": 1, "kind": "release", "repo": "theseus-core", "arch": "x86_64", "release": release_id}),
+                &[&rel_kp],
+            );
+            write_json(&rdir.join("release.sig.json"), &rel_sig);
+
+            let app_signed = json!({
+                "format": 1, "kind": "approval", "repo": "theseus-core", "arch": "x86_64",
+                "mirror": mirror_url, "channel": "stable", "seq": seq, "previous": prev,
+                "issued": issued, "expires": expires, "release": release_id,
+                "release_signers": [rel_id.clone()],
+                "report": {"format": 1, "repo": "theseus-core", "arch": "x86_64", "status": "PASS",
+                           "release": release_id, "profiles": {"minimal": 1, "core": 1, "desktop": 1},
+                           "upgrade_from": null},
+                "reproduced_by": 2
+            });
+            let aid = sha256_bytes(&canonical(&app_signed));
+            let app_env = sign_envelope("approval", app_signed, &[app_kp]);
+            write_json(&base.join(format!("approvals/{aid}/approval.json")), &app_env);
+
+            let ch_signed = json!({
+                "format": 1, "kind": "channel", "repo": "theseus-core", "arch": "x86_64",
+                "mirror": mirror_url, "channel": "stable", "root_version": root_ver,
+                "seq": seq, "approval_id": aid, "release": release_id,
+                "issued": issued, "expires": expires
+            });
+            let ch_env = sign_envelope("channel", ch_signed, &[app_kp]);
+            write_json(&base.join("channels/stable.json"), &ch_env);
+            (release_id, aid, ch_env)
+        };
+
+        // Configure Wright in Channel Discovery Mode!
+        fs::write(
+            &repo.test.config,
+            format!(
+                "{}\n[binary]\nrepo = \"theseus-core\"\nbase = {:?}\nchannel = \"stable\"\ntrust_root = {:?}\n",
+                repo.config, base, anchor_path
+            ),
+        )
+        .unwrap();
+
+        let pkg1 = repo.package("demo", 1, &[], "v1");
+        let (rel1, aid1, ch1_env) = publish_release(&[pkg1], 1, None, 1, &app1, now - 60, now + 86400);
+
+        // 1. Before `wright sync --binary`, install MUST fail closed (No Magic Behavior!).
+        repo.run("install", "demo", "-y", false);
+
+        // 2. Dry-run sync validates without persisting state.
+        let dry = repo.test.run_ok(&[
+            "--root",
+            repo.test.root.to_str().unwrap(),
+            "sync",
+            "--binary",
+            "-n",
+            "--json",
+        ]);
+        let dry_json: Value = serde_json::from_slice(&dry.stdout).unwrap();
+        assert_eq!(dry_json["status"], "would-update");
+        assert_eq!(dry_json["seq"], 1);
+        assert_eq!(dry_json["release"], rel1);
+        repo.run("install", "demo", "-y", false);
+
+        // 3. Real `wright sync --binary` persists verified state; then `install --binary` works!
+        let sync1 = repo.test.run_ok(&[
+            "--root",
+            repo.test.root.to_str().unwrap(),
+            "sync",
+            "--binary",
+            "--json",
+        ]);
+        let sync1_json: Value = serde_json::from_slice(&sync1.stdout).unwrap();
+        assert_eq!(sync1_json["status"], "updated");
+        assert_eq!(sync1_json["reproduced_by"], 2);
+        repo.run("install", "demo", "-y", true);
+        repo.check("demo", Origin::Manual, "v1").await;
+
+        // 4. Rotate Root v1 -> v2 (new root2 + new approval key app2) and publish seq=2!
+        let root_v2_signed = json!({
+            "format": 1, "kind": "root", "version": 2,
+            "repo": "theseus-core", "arch": "x86_64", "mirror": mirror_url,
+            "issued": now - 30, "expires": now + 86400 * 30, "max_channel_ttl": 14 * 86400,
+            "keys": {
+                r2_id.clone(): {"type": "ed25519", "public": r2_pub},
+                rel_id.clone(): {"type": "ed25519", "public": rel_pub},
+                a2_id.clone(): {"type": "ed25519", "public": a2_pub},
+            },
+            "roles": {
+                "root": {"threshold": 1, "key_ids": [r2_id.clone()]},
+                "release": {"threshold": 1, "key_ids": [rel_id.clone()]},
+                "approval": {"threshold": 1, "key_ids": [a2_id.clone()]},
+            },
+            "revoked_releases": [],
+            "min_channel_seq": {}
+        });
+        let root_v2 = sign_envelope("root", root_v2_signed, &[&root1, &root2]);
+        write_json(&base.join("trust/root.v2.json"), &root_v2);
+        write_json(&base.join("trust/root.json"), &root_v2);
+
+        let pkg2 = repo.package("demo", 2, &[], "v2");
+        let (rel2, _aid2, ch2_env) =
+            publish_release(&[pkg2], 2, Some(&aid1), 2, &app2, now - 30, now + 86400);
+
+        let sync2 = repo.test.run_ok(&[
+            "--root",
+            repo.test.root.to_str().unwrap(),
+            "sync",
+            "--binary",
+            "--json",
+        ]);
+        let sync2_json: Value = serde_json::from_slice(&sync2.stdout).unwrap();
+        assert_eq!(sync2_json["root_version"], 2);
+        assert_eq!(sync2_json["seq"], 2);
+        assert_eq!(sync2_json["release"], rel2);
+
+        repo.run("upgrade", "all", "-y", true);
+        repo.check("demo", Origin::Manual, "v2").await;
+
+        // 5. Rollback attack: compromised mirror restores valid seq=1 signed by app2 -> REJECTED!
+        let (_, _, rollback_ch1) = publish_release(
+            &[repo.package("demo", 1, &[], "v1")],
+            1,
+            None,
+            2,
+            &app2,
+            now - 10,
+            now + 86400,
+        );
+        let _ = ch1_env;
+        write_json(&base.join("channels/stable.json"), &rollback_ch1);
+        let res = repo.test.run(&[
+            "--root",
+            repo.test.root.to_str().unwrap(),
+            "sync",
+            "--binary",
+        ]);
+        assert!(!res.status.success(), "rollback to seq=1 must be rejected");
+        assert!(String::from_utf8_lossy(&res.stderr).contains("rollback"));
+
+        // 6. Staging marker rejection!
+        write_json(&base.join("channels/stable.json"), &ch2_env);
+        fs::write(base.join(".staging-only"), "staging-only\n").unwrap();
+        let res = repo.test.run(&[
+            "--root",
+            repo.test.root.to_str().unwrap(),
+            "sync",
+            "--binary",
+        ]);
+        assert!(!res.status.success());
+        assert!(String::from_utf8_lossy(&res.stderr).contains("staging-only"));
+        fs::remove_file(base.join(".staging-only")).unwrap();
+
+        // 7. Root v3 revokes rel2 -> sync rejects AND pinned mode with trust_root rejects!
+        let root_v3_signed = json!({
+            "format": 1, "kind": "root", "version": 3,
+            "repo": "theseus-core", "arch": "x86_64", "mirror": mirror_url,
+            "issued": now - 10, "expires": now + 86400 * 30, "max_channel_ttl": 14 * 86400,
+            "keys": {
+                r2_id.clone(): {"type": "ed25519", "public": r2_pub},
+                rel_id.clone(): {"type": "ed25519", "public": rel_pub},
+                a2_id.clone(): {"type": "ed25519", "public": a2_pub},
+            },
+            "roles": {
+                "root": {"threshold": 1, "key_ids": [r2_id.clone()]},
+                "release": {"threshold": 1, "key_ids": [rel_id.clone()]},
+                "approval": {"threshold": 1, "key_ids": [a2_id.clone()]},
+            },
+            "revoked_releases": [rel2.clone()],
+            "min_channel_seq": {}
+        });
+        let root_v3 = sign_envelope("root", root_v3_signed, &[&root2]);
+        write_json(&base.join("trust/root.v3.json"), &root_v3);
+        write_json(&base.join("trust/root.json"), &root_v3);
+        let res = repo.test.run(&[
+            "--root",
+            repo.test.root.to_str().unwrap(),
+            "sync",
+            "--binary",
+        ]);
+        assert!(!res.status.success(), "revoked release must be rejected");
+        assert!(String::from_utf8_lossy(&res.stderr).contains("revoked"));
+
+        // Static pinned mode with updated trust_root v3 also blocks revoked release & doctor flags it!
+        let v3_anchor = repo.test.dir.path().join("anchor-root.v3.json");
+        write_json(&v3_anchor, &root_v3);
+        fs::write(
+            &repo.test.config,
+            format!(
+                "{}\n[binary]\nrepo = \"theseus-core\"\nbase = {:?}\nrelease = \"{rel2}\"\ntrust_root = {:?}\n",
+                repo.config, base, v3_anchor
+            ),
+        )
+        .unwrap();
+        repo.run("upgrade", "all", "--dry-run", false);
+        let doc = repo.test.run(&[
+            "--root",
+            repo.test.root.to_str().unwrap(),
+            "doctor",
+        ]);
+        assert!(!doc.status.success(), "doctor must fail when pinned release is revoked");
+    }
+}

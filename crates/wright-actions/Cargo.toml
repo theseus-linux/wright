@@ -8,6 +8,8 @@ license.workspace = true
 description = "Action execution handlers and operational workflows for Wright (ADR-0048)"
 
 [dependencies]
+aws-lc-rs = "1.19"
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3.32"
 gix = { version = "0.77", default-features = false, features = [

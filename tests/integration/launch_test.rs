@@ -1775,10 +1775,8 @@ script = "printf '%s|%s\n' \"$CC\" \"$LDFLAGS\" > \"$WORKDIR/env.txt\" && instal
         name: "theseus-core".to_string(),
         path: core_repo,
         sync: Some(wright::config::RepoSyncConfig {
-            kind: wright::config::RepoSyncKind::Git,
             url: temp.path().join("upstream.git").display().to_string(),
-            git_ref: "main".to_string(),
-            depth: 1,
+            ..Default::default()
         }),
     }];
     config

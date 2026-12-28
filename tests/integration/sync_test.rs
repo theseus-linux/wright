@@ -1,8 +1,9 @@
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use tempfile::TempDir;
-use wright::config::{GlobalConfig, RepoConfig, RepoSyncConfig, RepoSyncKind};
+use wright::config::{GlobalConfig, RepoConfig, RepoSyncConfig};
 use wright::operations::sync::{SyncOptions, SyncStatus, execute_sync};
 use wright::resolve::plan_search_dirs;
 use wright_plan::discovery::PlanIndex;
@@ -88,10 +89,8 @@ async fn sync_clones_updates_is_idempotent_and_skips_local_repos() {
                 name: "official".into(),
                 path: official_dir.clone(),
                 sync: Some(RepoSyncConfig {
-                    kind: RepoSyncKind::Git,
                     url: bare.to_str().unwrap().to_string(),
-                    git_ref: "main".into(),
-                    depth: 1,
+                    ..Default::default()
                 }),
             },
         ],
@@ -224,10 +223,8 @@ async fn sync_refuses_non_empty_non_git_directory_even_with_force() {
             name: "official".into(),
             path: unmanaged.clone(),
             sync: Some(RepoSyncConfig {
-                kind: RepoSyncKind::Git,
                 url: bare.to_str().unwrap().to_string(),
-                git_ref: "main".into(),
-                depth: 1,
+                ..Default::default()
             }),
         }],
     );
@@ -495,10 +492,8 @@ fn managed_config(tmp: &Path, bare: &Path) -> GlobalConfig {
             name: "official".into(),
             path: tmp.join("official"),
             sync: Some(RepoSyncConfig {
-                kind: RepoSyncKind::Git,
                 url: bare.to_str().unwrap().to_string(),
-                git_ref: "main".into(),
-                depth: 1,
+                ..Default::default()
             }),
         }],
     )
@@ -889,4 +884,214 @@ depth = 1
     assert!(root.join("refused").exists());
     assert_eq!(run_git(&path, &["rev-parse", "HEAD"]), target);
     assert_eq!(refs(), before);
+}
+
+#[test]
+fn sync_transport_policy_rejects_plaintext_by_default_and_enforces_require_https() {
+    let tmp = tempfile::tempdir().unwrap();
+    let check = |sync: RepoSyncConfig| {
+        make_config(
+            tmp.path(),
+            vec![RepoConfig {
+                name: "official".into(),
+                path: tmp.path().join("official"),
+                sync: Some(sync),
+            }],
+        )
+        .validate_repos()
+    };
+
+    // Plaintext http:// and git:// rejected by default
+    for bad in ["http://mirror.example.invalid/repo.git", "git://mirror.example.invalid/repo.git"] {
+        assert!(
+            check(RepoSyncConfig {
+                url: bad.into(),
+                ..Default::default()
+            })
+            .is_err(),
+            "expected plaintext rejection for {bad}"
+        );
+        // Explicit opt-in allows plaintext
+        assert!(
+            check(RepoSyncConfig {
+                url: bad.into(),
+                allow_insecure_transport: true,
+                ..Default::default()
+            })
+            .is_ok()
+        );
+    }
+
+    // require_https rejects everything except https://
+    for non_https in [
+        "ssh://git@example.invalid/repo.git",
+        "file:///tmp/repo.git",
+        "/tmp/local-repo",
+        "http://example.invalid/repo.git",
+    ] {
+        assert!(
+            check(RepoSyncConfig {
+                url: non_https.into(),
+                require_https: true,
+                ..Default::default()
+            })
+            .is_err(),
+            "expected require_https rejection for {non_https}"
+        );
+    }
+    assert!(
+        check(RepoSyncConfig {
+            url: "https://example.invalid/repo.git".into(),
+            require_https: true,
+            ..Default::default()
+        })
+        .is_ok()
+    );
+
+    // verify_signatures without signers fails closed
+    assert!(
+        check(RepoSyncConfig {
+            url: "https://example.invalid/repo.git".into(),
+            verify_signatures: true,
+            ..Default::default()
+        })
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn sync_verifies_real_git_sshsig_commits_and_enforces_fast_forward() {
+    // Requires ssh-keygen + git 2.34+ with gpg.format=ssh support.
+    let tmp = tempfile::tempdir().unwrap();
+    let key1 = tmp.path().join("maintainer1");
+    let key2 = tmp.path().join("maintainer2");
+    for k in [&key1, &key2] {
+        let status = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(k)
+            .status()
+            .expect("ssh-keygen must be available");
+        assert!(status.success());
+    }
+    let pub1 = fs::read_to_string(key1.with_extension("pub")).unwrap().trim().to_string();
+    let pub2 = fs::read_to_string(key2.with_extension("pub")).unwrap().trim().to_string();
+    let signers_file = tmp.path().join("allowed_signers");
+    fs::write(&signers_file, format!("# Official maintainers\nmaintainer@example.invalid {pub1}\n")).unwrap();
+
+    let (bare, seed) = create_upstream_repo(tmp.path());
+    let dest = tmp.path().join("official");
+
+    // 1. Explicitly unsigned commit is rejected when verify_signatures / allowed_signers is set.
+    fs::write(seed.join("plans/hello/note"), "unsigned").unwrap();
+    run_git(&seed, &["add", "."]);
+    run_git(&seed, &["-c", "commit.gpgsign=false", "commit", "-m", "unsigned commit"]);
+    run_git(&seed, &["push", "origin", "main"]);
+    let cfg_signed = make_config(
+        tmp.path(),
+        vec![RepoConfig {
+            name: "official".into(),
+            path: dest.clone(),
+            sync: Some(RepoSyncConfig {
+                url: bare.to_str().unwrap().to_string(),
+                verify_signatures: true,
+                allowed_signers_file: Some(signers_file.clone()),
+                require_fast_forward: true,
+                ..Default::default()
+            }),
+        }],
+    );
+    let err = execute_sync(SyncOptions::default(), &cfg_signed).await.unwrap_err();
+    assert!(err.to_string().contains("unsigned"), "unexpected error: {err}");
+    assert!(!dest.exists());
+
+    // 2. Commit signed by unauthorized key2 is rejected.
+    fs::write(seed.join("plans/hello/note"), "by key2").unwrap();
+    run_git(&seed, &["add", "."]);
+    run_git(
+        &seed,
+        &[
+            "-c",
+            "gpg.format=ssh",
+            "-c",
+            &format!("user.signingkey={}", key2.display()),
+            "commit",
+            "-S",
+            "-m",
+            "signed by unauthorized key",
+        ],
+    );
+    run_git(&seed, &["push", "origin", "main"]);
+    let err = execute_sync(SyncOptions::default(), &cfg_signed).await.unwrap_err();
+    assert!(err.to_string().contains("authorized"), "unexpected error: {err}");
+    assert!(!dest.exists());
+
+    // 3. Commit signed by authorized key1 succeeds!
+    fs::write(seed.join("plans/hello/note"), "by key1 v1").unwrap();
+    run_git(&seed, &["add", "."]);
+    run_git(
+        &seed,
+        &[
+            "-c",
+            "gpg.format=ssh",
+            "-c",
+            &format!("user.signingkey={}", key1.display()),
+            "commit",
+            "-S",
+            "-m",
+            "signed by maintainer1 v1",
+        ],
+    );
+    run_git(&seed, &["push", "origin", "main"]);
+    let commit_v1 = run_git(&seed, &["rev-parse", "HEAD"]);
+    let report = execute_sync(SyncOptions::default(), &cfg_signed).await.unwrap();
+    assert_eq!(report.repos[0].status, SyncStatus::Cloned);
+    assert_eq!(report.repos[0].commit.as_deref(), Some(commit_v1.as_str()));
+
+    // 4. Fast-forward signed commit v2 succeeds.
+    fs::write(seed.join("plans/hello/note"), "by key1 v2").unwrap();
+    run_git(&seed, &["add", "."]);
+    run_git(
+        &seed,
+        &[
+            "-c",
+            "gpg.format=ssh",
+            "-c",
+            &format!("user.signingkey={}", key1.display()),
+            "commit",
+            "-S",
+            "-m",
+            "signed by maintainer1 v2",
+        ],
+    );
+    run_git(&seed, &["push", "origin", "main"]);
+    let commit_v2 = run_git(&seed, &["rev-parse", "HEAD"]);
+    let report = execute_sync(SyncOptions::default(), &cfg_signed).await.unwrap();
+    assert_eq!(report.repos[0].status, SyncStatus::Updated);
+    assert_eq!(report.repos[0].commit.as_deref(), Some(commit_v2.as_str()));
+
+    // 5. Force-pushing upstream back to signed v1 (remote rollback!) is REJECTED by require_fast_forward!
+    run_git(&seed, &["reset", "--hard", &commit_v1]);
+    run_git(&seed, &["push", "--force", "origin", "main"]);
+    let err = execute_sync(SyncOptions::default(), &cfg_signed).await.unwrap_err();
+    assert!(
+        err.to_string().contains("not a fast-forward"),
+        "expected rollback rejection, got: {err}"
+    );
+    assert_eq!(run_git(&dest, &["rev-parse", "HEAD"]), commit_v2);
+
+    // 6. Inline allowed_signers also works directly.
+    let cfg_inline = make_config(
+        tmp.path(),
+        vec![RepoConfig {
+            name: "official2".into(),
+            path: tmp.path().join("official2"),
+            sync: Some(RepoSyncConfig {
+                url: bare.to_str().unwrap().to_string(),
+                allowed_signers: vec![pub1, pub2],
+                ..Default::default()
+            }),
+        }],
+    );
+    let report = execute_sync(SyncOptions::default(), &cfg_inline).await.unwrap();
+    assert_eq!(report.repos[0].status, SyncStatus::Cloned);
 }

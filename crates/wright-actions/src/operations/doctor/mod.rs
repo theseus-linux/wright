@@ -33,6 +33,11 @@ pub async fn execute_doctor(db: &ReadOnlyDb, root_dir: &Path, config: &GlobalCon
     let closure_issues = check_parts_dir_closure(config).await?;
     total_issues += closure_issues;
     total_issues += check_boot_contract(root_dir);
+    let binary_issues = crate::operations::binary::doctor_check(config, root_dir);
+    for issue in &binary_issues {
+        crate::cli_warn!("{issue}");
+    }
+    total_issues += binary_issues.len();
 
     // Advisory only (ADR-0023): drift means "rebuild to converge", not a
     // health failure, so it is reported without contributing to the issue

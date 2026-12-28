@@ -544,7 +544,10 @@ fn staged_copy_blocking(src: &Path, dst: &Path) -> std::io::Result<()> {
     } else {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    std::fs::rename(file, dst)
+    std::fs::rename(file, dst)?;
+    // Persist the destination directory entry on cross-mount copies (such as
+    // FAT32 EFI partitions) immediately after atomic replacement.
+    std::fs::File::open(parent)?.sync_all()
 }
 
 async fn staged_copy(src: &Path, dst: &Path) -> std::io::Result<()> {

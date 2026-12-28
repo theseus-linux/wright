@@ -23,6 +23,7 @@ use crate::foundry::charge::git::{
 use crate::util::progress;
 
 mod checkout;
+mod verify;
 pub(super) use checkout::seed_launch;
 
 const SYNC_STATE_FILE: &str = "wright-sync-state.json";
@@ -223,20 +224,27 @@ fn prepare(
     let target = if options.rollback {
         checkout::rollback_target(&repo, before.as_ref())?
     } else {
-        // The first sync of an existing checkout must prove ancestry.
-        // A shallow boundary at the candidate would hide its parents.
-        let adopting = before.as_ref().is_some_and(|old| old.state.is_none());
-        let depth = (!adopting && sync.depth > 0).then_some(sync.depth);
+        // Adopting an existing checkout or enforcing fast-forward on a managed
+        // checkout must prove ancestry, so fetch without a shallow depth limit.
+        let need_ancestry = before
+            .as_ref()
+            .is_some_and(|old| old.state.is_none() || sync.require_fast_forward);
+        let depth = (!need_ancestry && sync.depth > 0).then_some(sync.depth);
         fetch_target_commit(&repo, &report.name, sync, depth, timeout)?
     };
     report.url = Some(sync.url.clone());
     report.git_ref = Some(sync.git_ref.clone());
     report.commit = Some(target.to_string());
+    if sync.requires_signature_verification() {
+        let signers = verify::load_allowed_signers(sync)?;
+        verify::verify_commit_signature(&repo, target, &signers)?;
+    }
     if let Some(old) = &before {
         report.previous_commit = Some(old.head.to_string());
-        if old.state.is_none() && !is_ancestor(&repo, old.head, target) {
+        let must_ff = old.state.is_none() || (!options.rollback && sync.require_fast_forward);
+        if must_ff && !is_ancestor(&repo, old.head, target) {
             return Err(WrightError::ValidationError(format!(
-                "checkout diverged from {} ({} -> {} is not a fast-forward); use a separate managed directory",
+                "checkout diverged from {} ({} -> {} is not a fast-forward); refusing rollback or force-pushed history",
                 sync.git_ref, old.head, target
             )));
         }

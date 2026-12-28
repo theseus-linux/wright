@@ -21,7 +21,19 @@ type = "git"
 url = "https://example.org/distribution/plans.git"
 ref = "stable"
 depth = 1
+require_https = true
+verify_signatures = true
+allowed_signers_file = "/etc/wright/trust/git-signers"
+require_fast_forward = true
 ```
+
+Plaintext `http://` and `git://` remotes are rejected by default (override only
+for local testing with `allow_insecure_transport = true`). When
+`allowed_signers` or `allowed_signers_file` is set, Wright verifies each target
+commit's OpenSSH `SSHSIG` (Ed25519) signature natively in Rust without calling
+external `gpg` or `ssh-keygen` binaries ([ADR-0087](../adr/0087-signed-git-sync-and-transport-policy.md)).
+Enable `require_fast_forward = true` on release branches so a compromised remote
+cannot roll back a managed checkout to an older signed revision.
 
 Start with a new directory. To keep a local checkout ahead of this source,
 declare it in `10-local.toml` with only `name` and `path`. Adding any

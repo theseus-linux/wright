@@ -280,7 +280,10 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
             let ctx = ctx_default(top_db, config, verbose, quiet).await;
             clean::run(args, &ctx).await
         }
-        Commands::Local(LocalCommands::Sync(args)) => sync::run(args, config).await,
+        Commands::Local(LocalCommands::Sync(args)) => {
+            let ctx = ctx_with_root(root, top_db, config, verbose, quiet, RootMode::Host);
+            sync::run(args, &ctx).await
+        }
 
         // ── Inspect & Diagnostics (Read class: strictly read-only) ──
         Commands::Inspect(InspectCommands::List(args)) => {

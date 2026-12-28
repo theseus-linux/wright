@@ -201,6 +201,49 @@ impl Downloader {
         Err(last_err.expect("max_attempts >= 1"))
     }
 
+    /// Fetch a small bounded HTTPS resource into memory without following redirects.
+    /// Returns `Ok(None)` strictly on HTTP 404 when `allow_not_found` is true.
+    pub(crate) async fn fetch_optional_bytes(
+        &self,
+        url: &str,
+        max_bytes: u64,
+        allow_not_found: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        if crate::cancellation::is_cancelled() {
+            return Err(WrightError::Cancelled);
+        }
+        let label = progress::source_label(url);
+        let (parsed_target, path) = Target::from_url(url).map_err(|error| {
+            WrightError::diagnostic_with_source(
+                fetch_diagnostic(&label).note(format!("invalid URL `{url}`")),
+                error,
+            )
+        })?;
+        let target = parsed_target.with_protocol(HttpProtocol::Auto);
+        let client = self.client_for_url(url, &label)?;
+
+        let max_attempts = self.inner.max_attempts;
+        let mut last_err: Option<WrightError> = None;
+        for attempt in 1..=max_attempts {
+            if crate::cancellation::is_cancelled() {
+                return Err(WrightError::Cancelled);
+            }
+            match try_fetch_bytes(&client, &target, &path, url, max_bytes, allow_not_found).await {
+                Ok(data) => return Ok(data),
+                Err(Attempt::Fatal(e)) => return Err(e),
+                Err(Attempt::Transient { error, retry_after }) => {
+                    if attempt < max_attempts {
+                        let delay =
+                            compute_retry_delay(self.inner.base_retry_delay, attempt, retry_after);
+                        sleep_cancellable(delay).await?;
+                    }
+                    last_err = Some(error);
+                }
+            }
+        }
+        Err(last_err.expect("max_attempts >= 1"))
+    }
+
     fn client_for_url(&self, url: &str, label: &str) -> Result<Client> {
         let Some(proxy_url) = self.inner.proxy_env.proxy_for_url(url) else {
             return Ok(self.inner.direct_client.clone());
@@ -304,6 +347,108 @@ enum Attempt {
     },
     /// Permanent (4xx, redirect page, TLS/config error, cancellation, local disk error) — retrying cannot help.
     Fatal(WrightError),
+}
+
+async fn try_fetch_bytes(
+    client: &Client,
+    target: &Target,
+    path: &str,
+    url: &str,
+    max_bytes: u64,
+    allow_not_found: bool,
+) -> std::result::Result<Option<Vec<u8>>, Attempt> {
+    let label = progress::source_label(url);
+    let head = RequestHead::new(Method::GET, path);
+    let mut response = match client.request(target, head, None).await {
+        Ok(resp) => resp,
+        Err(error) => {
+            let retryable = error.is_retryable();
+            let wrapped = WrightError::diagnostic_with_source(
+                fetch_diagnostic(&label).note(format!("cannot reach {url}")),
+                error,
+            );
+            return Err(if retryable {
+                Attempt::Transient {
+                    error: wrapped,
+                    retry_after: None,
+                }
+            } else {
+                Attempt::Fatal(wrapped)
+            });
+        }
+    };
+    let status = response.head.status;
+    if allow_not_found && status == StatusCode::NOT_FOUND {
+        response.body.abandon();
+        return Ok(None);
+    }
+    if status != StatusCode::OK {
+        let retry_after = parse_retry_after(response.head.headers.get(header::RETRY_AFTER));
+        response.body.abandon();
+        let message = WrightError::diagnostic(
+            fetch_diagnostic(&label).note(format!("HTTP {status} for {url}")),
+        );
+        return Err(
+            if status.is_server_error()
+                || status == StatusCode::REQUEST_TIMEOUT
+                || status == StatusCode::TOO_MANY_REQUESTS
+            {
+                Attempt::Transient {
+                    error: message,
+                    retry_after,
+                }
+            } else {
+                Attempt::Fatal(message)
+            },
+        );
+    }
+    if let Some(len) = response
+        .head
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        && len > max_bytes
+    {
+        response.body.abandon();
+        return Err(Attempt::Fatal(WrightError::ValidationError(format!(
+            "response for {url} exceeds {max_bytes} bytes"
+        ))));
+    }
+    let mut buf = Vec::new();
+    loop {
+        if crate::cancellation::is_cancelled() {
+            response.body.abandon();
+            return Err(Attempt::Fatal(WrightError::Cancelled));
+        }
+        match response.body.next_chunk().await {
+            Ok(Some(chunk)) => {
+                if (buf.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
+                    response.body.abandon();
+                    return Err(Attempt::Fatal(WrightError::ValidationError(format!(
+                        "response for {url} exceeds {max_bytes} bytes"
+                    ))));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Ok(None) => return Ok(Some(buf)),
+            Err(error) => {
+                let retryable = error.is_retryable();
+                let wrapped = WrightError::diagnostic_with_source(
+                    fetch_diagnostic(&label).note(format!("stream interrupted for {url}")),
+                    error,
+                );
+                return Err(if retryable {
+                    Attempt::Transient {
+                        error: wrapped,
+                        retry_after: None,
+                    }
+                } else {
+                    Attempt::Fatal(wrapped)
+                });
+            }
+        }
+    }
 }
 
 async fn try_download_http(

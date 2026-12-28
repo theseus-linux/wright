@@ -1,15 +1,20 @@
-//! Explicit, pinned binary installs and upgrades. No source or part-store fallback.
+//! Explicit pinned or TUF-v1 signed-channel binary installs and upgrades (ADR-0084, ADR-0088).
 mod esp;
 mod index;
 mod transport;
+mod trust;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::io::IsTerminal;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::Duration;
 
-use crate::config::GlobalConfig;
+use serde::Serialize;
+use wright_config::{BinaryRepository, GlobalConfig};
+use wright_lock::{LockIdentity, LockMode, acquire_lock_with_timeout};
+
 use crate::error::{Result, WrightError};
 use crate::operations::install::archive::deploy_archives;
 pub(crate) use esp::check_esp;
@@ -234,6 +239,473 @@ async fn local_changes(root: &Path, db: &ReadOnlyDb, part: &PartWithPlan) -> Res
     Ok(edits)
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct BinarySyncOptions {
+    pub dry_run: bool,
+    pub json: bool,
+    pub approval_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BinarySyncReport {
+    pub dry_run: bool,
+    pub repo: String,
+    pub channel: String,
+    pub root_version: u64,
+    pub previous_root_version: u64,
+    pub seq: u64,
+    pub previous_seq: Option<u64>,
+    pub approval_id: String,
+    pub release: String,
+    pub previous_release: Option<String>,
+    pub expires: i64,
+    pub packages: usize,
+    pub reproduced_by: u64,
+    pub status: &'static str,
+}
+
+fn check_root_matches_source(
+    root: &trust::TrustRoot,
+    source: &BinaryRepository,
+    arch: &str,
+) -> Result<()> {
+    if root.repo != source.repo || root.arch != arch {
+        return Err(invalid(format!(
+            "trust root ({}/{}) does not match configured binary repository ({}/{arch})",
+            root.repo, root.arch, source.repo
+        )));
+    }
+    if source.base.starts_with("https://")
+        && root.mirror != source.base.trim_end_matches('/')
+    {
+        return Err(invalid(format!(
+            "trust root mirror `{}` differs from configured binary.base `{}`",
+            root.mirror, source.base
+        )));
+    }
+    Ok(())
+}
+
+/// Explicitly synchronize and verify a TUF-v1 signed binary channel (ADR-0088).
+///
+/// Walks `trust/root.v<N>.json` rotations, verifies single-file Ed25519 channel and
+/// approval envelopes, enforces anti-rollback (`seq`), anti-equivocation, anti-freeze
+/// (`expires` / `max_channel_ttl`), release revocations, release threshold signatures,
+/// and catalog integrity before atomically persisting verified state.
+pub async fn sync_binary(
+    options: BinarySyncOptions,
+    config: &GlobalConfig,
+    db_path: &Path,
+    root_dir: &Path,
+) -> Result<BinarySyncReport> {
+    let result = sync_binary_inner(&options, config, db_path, root_dir).await;
+    match &result {
+        Ok(report) if options.json => super::print_json(report)?,
+        Ok(report) => {
+            crate::cli_action!(
+                report.status,
+                "{}:{}  root=v{}  seq={}  release={}",
+                report.repo,
+                report.channel,
+                report.root_version,
+                report.seq,
+                &report.release[..12]
+            );
+        }
+        Err(error) if options.json => super::print_json(&serde_json::json!({
+            "dry_run": options.dry_run,
+            "error": error.to_string(),
+        }))?,
+        Err(_) => {}
+    }
+    result
+}
+
+async fn sync_binary_inner(
+    options: &BinarySyncOptions,
+    config: &GlobalConfig,
+    db_path: &Path,
+    root_dir: &Path,
+) -> Result<BinarySyncReport> {
+    config.validate_repos()?;
+    let source = config
+        .binary
+        .as_ref()
+        .ok_or_else(|| invalid("configure [binary] before using `wright sync --binary`"))?;
+    let trust_root_path = source.trust_root.as_ref().ok_or_else(|| {
+        invalid("configure [binary].trust_root before using `wright sync --binary`")
+    })?;
+    if source.channel.is_none() && options.approval_id.is_none() {
+        return Err(invalid(
+            "configure [binary].channel or pass --approval-id to `wright sync --binary`",
+        ));
+    }
+
+    let _lock = if options.dry_run {
+        None
+    } else {
+        let lock_dir = wright_lock::lock_dir_from_db(db_path);
+        let key = format!("binary-{}", source.repo);
+        Some(
+            acquire_lock_with_timeout(
+                &lock_dir,
+                LockIdentity::Sync(&key),
+                LockMode::Exclusive,
+                Duration::from_secs(30),
+            )
+            .map_err(|e| WrightError::context("failed to acquire binary sync lock", e))?,
+        )
+    };
+
+    // Reject staging-only mirrors unconditionally in production channel sync.
+    if transport::fetch_optional_bytes(&config.network, &source.base, ".staging-only", 1024, true)
+        .await?
+        .is_some()
+    {
+        return Err(invalid(
+            "refusing to synchronize binary trust metadata from a staging-only mirror",
+        ));
+    }
+
+    let anchor_env = trust::read_root_file(trust_root_path)?;
+    let mut current_root = trust::verify_initial_root(&anchor_env, None)?;
+    let prev_state = trust::load_trust_state(root_dir, &source.repo)?;
+    if let Some(saved) = &prev_state {
+        let saved_root = trust::verify_initial_root(&saved.root, None)?;
+        if saved_root.version > current_root.version {
+            current_root = saved_root;
+        }
+    }
+    let previous_root_version = current_root.version;
+    check_root_matches_source(&current_root, source, &config.general.arch)?;
+
+    // Walk trust/root.v(N+1).json until missing, verifying BOTH old and new thresholds.
+    for _ in 0..trust::MAX_ROOT_STEPS {
+        let next_ver = current_root.version + 1;
+        let rel = format!("trust/root.v{next_ver}.json");
+        let Some(raw) = transport::fetch_optional_bytes(
+            &config.network,
+            &source.base,
+            &rel,
+            trust::MAX_METADATA_BYTES,
+            true,
+        )
+        .await?
+        else {
+            break;
+        };
+        let next_env = trust::parse_strict_json(&raw)?;
+        current_root = trust::verify_root_transition(&current_root, &next_env)?;
+        check_root_matches_source(&current_root, source, &config.general.arch)?;
+    }
+
+    let now = trust::now_unix();
+    if !(current_root.issued <= now && now < current_root.expires) {
+        return Err(invalid(format!(
+            "trust root v{} is expired or not yet valid",
+            current_root.version
+        )));
+    }
+
+    let (selected_channel, approval_id, verified_channel) = if let Some(explicit_id) =
+        &options.approval_id
+    {
+        (source.channel.clone(), explicit_id.clone(), None)
+    } else {
+        let ch_name = source
+            .channel
+            .as_ref()
+            .expect("validated channel presence")
+            .clone();
+        let raw = transport::fetch_optional_bytes(
+            &config.network,
+            &source.base,
+            &format!("channels/{ch_name}.json"),
+            trust::MAX_METADATA_BYTES,
+            false,
+        )
+        .await?
+        .ok_or_else(|| invalid(format!("missing channel metadata for `{ch_name}`")))?;
+        let env = trust::parse_strict_json(&raw)?;
+        let ch = trust::authenticate_channel(&current_root, &env, &ch_name, now)?;
+        (Some(ch_name), ch.approval_id.clone(), Some(ch))
+    };
+
+    let app_raw = transport::fetch_optional_bytes(
+        &config.network,
+        &source.base,
+        &format!("approvals/{approval_id}/approval.json"),
+        trust::MAX_METADATA_BYTES,
+        false,
+    )
+    .await?
+    .ok_or_else(|| invalid(format!("missing approval metadata for `{approval_id}`")))?;
+    let app_env = trust::parse_strict_json(&app_raw)?;
+    let approval = trust::authenticate_approval(&current_root, &app_env, &approval_id, now)?;
+
+    if let Some(ch_name) = &selected_channel
+        && approval.channel != *ch_name
+    {
+        return Err(invalid(format!(
+            "approval belongs to channel `{}`, expected `{ch_name}`",
+            approval.channel
+        )));
+    }
+    if let Some(ch) = &verified_channel
+        && (ch.seq != approval.seq
+            || ch.release != approval.release
+            || ch.issued != approval.issued
+            || ch.expires != approval.expires)
+    {
+        return Err(invalid("approval metadata does not match signed channel head"));
+    }
+
+    // Anti-rollback & anti-equivocation against local durable high-water mark.
+    let prev_ch = prev_state
+        .as_ref()
+        .and_then(|s| s.channels.get(&approval.channel));
+    let previous_seq = prev_ch.map(|c| c.seq);
+    let previous_release = prev_ch.map(|c| c.release.clone());
+    if let Some(prev) = prev_ch {
+        if approval.seq < prev.seq {
+            return Err(invalid(format!(
+                "rollback rejected on channel `{}`: seq {} < local high-water mark {}",
+                approval.channel, approval.seq, prev.seq
+            )));
+        }
+        if approval.seq == prev.seq && approval.approval_id != prev.approval_id {
+            return Err(invalid(format!(
+                "equivocation rejected on channel `{}`: conflicting approval at seq {}",
+                approval.channel, approval.seq
+            )));
+        }
+    }
+
+    // Verify release.sig.json threshold + signers match approval + catalog integrity.
+    let rel_sig_raw = transport::fetch_optional_bytes(
+        &config.network,
+        &source.base,
+        &format!("releases/{}/release.sig.json", approval.release),
+        trust::MAX_METADATA_BYTES,
+        false,
+    )
+    .await?
+    .ok_or_else(|| invalid("missing release.sig.json for approved release"))?;
+    let rel_sig_env = trust::parse_strict_json(&rel_sig_raw)?;
+    let rel_signers =
+        trust::verify_release_envelope(&current_root, &rel_sig_env, &approval.release)?;
+    if rel_signers != approval.release_signers {
+        return Err(invalid(
+            "release.sig.json signers differ from approved release_signers",
+        ));
+    }
+
+    let stage = tempfile::Builder::new()
+        .prefix("wright-binary-sync-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let catalog = Catalog::load(
+        source,
+        &approval.release,
+        &config.network,
+        &config.general.arch,
+        stage.path(),
+    )
+    .await?;
+
+    let unchanged = previous_seq == Some(approval.seq)
+        && previous_root_version == current_root.version
+        && prev_ch.is_some_and(|c| c.expires == approval.expires);
+    let status = match (options.dry_run, unchanged) {
+        (true, true) => "up-to-date",
+        (true, false) => "would-update",
+        (false, true) => "up-to-date",
+        (false, false) => "updated",
+    };
+
+    if !options.dry_run {
+        let mut channels = prev_state.map(|s| s.channels).unwrap_or_default();
+        channels.insert(
+            approval.channel.clone(),
+            trust::ChannelHeadState {
+                seq: approval.seq,
+                approval_id: approval.approval_id.clone(),
+                release: approval.release.clone(),
+                issued: approval.issued,
+                expires: approval.expires,
+            },
+        );
+        let new_state = trust::BinaryTrustState {
+            format: 1,
+            root: current_root.raw_envelope.clone(),
+            channels,
+        };
+        trust::save_trust_state(root_dir, &source.repo, &new_state)?;
+    }
+
+    Ok(BinarySyncReport {
+        dry_run: options.dry_run,
+        repo: source.repo.clone(),
+        channel: approval.channel,
+        root_version: current_root.version,
+        previous_root_version,
+        seq: approval.seq,
+        previous_seq,
+        approval_id: approval.approval_id,
+        release: approval.release,
+        previous_release,
+        expires: approval.expires,
+        packages: catalog.packages.len(),
+        reproduced_by: approval.reproduced_by,
+        status,
+    })
+}
+
+fn load_best_local_root(
+    source: &BinaryRepository,
+    root_dir: &Path,
+    arch: &str,
+) -> Result<Option<(trust::TrustRoot, Option<trust::BinaryTrustState>)>> {
+    let state = trust::load_trust_state(root_dir, &source.repo)?;
+    let mut best: Option<trust::TrustRoot> = None;
+    if let Some(path) = &source.trust_root {
+        let env = trust::read_root_file(path)?;
+        best = Some(trust::verify_initial_root(&env, None)?);
+    }
+    if let Some(saved) = &state {
+        let saved_root = trust::verify_initial_root(&saved.root, None)?;
+        if best.as_ref().is_none_or(|b| saved_root.version >= b.version) {
+            best = Some(saved_root);
+        }
+    }
+    if let Some(r) = &best {
+        check_root_matches_source(r, source, arch)?;
+    }
+    Ok(best.map(|r| (r, state)))
+}
+
+fn resolve_active_release(
+    source: &BinaryRepository,
+    root_dir: &Path,
+    arch: &str,
+) -> Result<String> {
+    let now = trust::now_unix();
+    if let Some(pinned) = &source.release {
+        // Even in static pinned mode, if a local trust root/state exists, enforce revocations!
+        if let Some((root, _)) = load_best_local_root(source, root_dir, arch)?
+            && root.revoked_releases.contains(pinned)
+        {
+            return Err(invalid(format!(
+                "pinned release {pinned} has been revoked by trust root v{}",
+                root.version
+            )));
+        }
+        return Ok(pinned.clone());
+    }
+
+    let channel = source
+        .channel
+        .as_deref()
+        .ok_or_else(|| invalid("[binary] requires `release` or `channel` + `trust_root`"))?;
+    let Some((root, Some(state))) = load_best_local_root(source, root_dir, arch)? else {
+        return Err(invalid(format!(
+            "binary channel `{channel}` has not been synchronized; run `wright sync --binary` first"
+        )));
+    };
+    if !(root.issued <= now && now < root.expires) {
+        return Err(invalid(format!(
+            "verified trust root v{} expired; run `wright sync --binary` to refresh",
+            root.version
+        )));
+    }
+    let head = state.channels.get(channel).ok_or_else(|| {
+        invalid(format!(
+            "binary channel `{channel}` has no verified state; run `wright sync --binary` first"
+        ))
+    })?;
+    let min_seq = root.min_channel_seq.get(channel).copied().unwrap_or(1);
+    if head.seq < min_seq {
+        return Err(invalid(format!(
+            "synced channel `{channel}` seq {} is below trust root minimum {min_seq}; run `wright sync --binary`",
+            head.seq
+        )));
+    }
+    if root.revoked_releases.contains(&head.release) {
+        return Err(invalid(format!(
+            "synced release {} on channel `{channel}` was revoked by trust root v{}; run `wright sync --binary`",
+            head.release, root.version
+        )));
+    }
+    if !(head.issued <= now && now < head.expires) {
+        return Err(invalid(format!(
+            "synced metadata for channel `{channel}` expired; run `wright sync --binary` to refresh"
+        )));
+    }
+    Ok(head.release.clone())
+}
+
+/// Read-only audit of configured binary trust root, channel freshness, and revocations for `wright doctor`.
+pub(crate) fn doctor_check(config: &GlobalConfig, root_dir: &Path) -> Vec<String> {
+    let Some(source) = &config.binary else {
+        return Vec::new();
+    };
+    let mut issues = Vec::new();
+    let now = trust::now_unix();
+    let best = match load_best_local_root(source, root_dir, &config.general.arch) {
+        Ok(val) => val,
+        Err(e) => {
+            issues.push(format!("binary trust state invalid for `{}`: {e}", source.repo));
+            return issues;
+        }
+    };
+    if let Some((root, state)) = best {
+        if !(root.issued <= now && now < root.expires) {
+            issues.push(format!(
+                "binary trust root v{} for `{}` is expired or not yet valid",
+                root.version, source.repo
+            ));
+        }
+        if let Some(pinned) = &source.release
+            && root.revoked_releases.contains(pinned)
+        {
+            issues.push(format!(
+                "pinned binary release {pinned} is revoked by trust root v{}",
+                root.version
+            ));
+        }
+        if let Some(channel) = &source.channel {
+            match state.and_then(|s| s.channels.get(channel).cloned()) {
+                None => issues.push(format!(
+                    "binary channel `{}:{channel}` has not been synced yet (run `wright sync --binary`)",
+                    source.repo
+                )),
+                Some(head) => {
+                    let min_seq = root.min_channel_seq.get(channel).copied().unwrap_or(1);
+                    if head.seq < min_seq {
+                        issues.push(format!(
+                            "binary channel `{}:{channel}` seq {} is below trust root minimum {min_seq}",
+                            source.repo, head.seq
+                        ));
+                    }
+                    if root.revoked_releases.contains(&head.release) {
+                        issues.push(format!(
+                            "binary channel `{}:{channel}` active release {} is revoked by trust root v{}",
+                            source.repo, head.release, root.version
+                        ));
+                    }
+                    if !(head.issued <= now && now < head.expires) {
+                        issues.push(format!(
+                            "binary channel `{}:{channel}` metadata expired (run `wright sync --binary`)",
+                            source.repo
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    issues
+}
+
 pub async fn execute(
     action: Action,
     targets: Vec<String>,
@@ -259,14 +731,15 @@ pub async fn execute(
             "expected binary package names or upgrade --binary all",
         ));
     }
+    let release = resolve_active_release(source, root, &config.general.arch)?;
     let stage = tempfile::Builder::new()
         .prefix("wright-binary-")
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let arch = &config.general.arch;
-    let catalog = Catalog::load(source, &config.network, arch, stage.path()).await?;
+    let catalog = Catalog::load(source, &release, &config.network, arch, stage.path()).await?;
     let selection = resolve(&catalog, config, root, db_path, action, &targets).await?;
-    crate::cli_action!("binary", "{}  {}", source.repo, source.release);
+    crate::cli_action!("binary", "{}  {}", source.repo, release);
     for (name, label) in &selection.changes {
         let pkg = &catalog.packages[name];
         crate::cli_action!(
@@ -298,7 +771,7 @@ pub async fn execute(
     let mut paths = Vec::new();
     for name in selection.changes.keys() {
         let (path, backups) = catalog.packages[name]
-            .stage(source, &config.network, arch, stage.path())
+            .stage(source, &release, &config.network, arch, stage.path())
             .await?;
         if let Some(edits) = selection.modified.get(name) {
             for file in edits {
@@ -324,7 +797,7 @@ pub async fn execute(
         "{verb} --binary {} [{}@{}]",
         targets.join(" "),
         source.repo,
-        source.release
+        release
     );
     deploy_archives(
         config,

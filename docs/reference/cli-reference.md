@@ -339,15 +339,20 @@ wright sync
 wright sync official
 wright sync --dry-run
 wright sync --rollback official
+wright sync --binary
+wright sync --binary --dry-run --json
+wright sync --binary --approval-id <SHA256>
 wright sync --json
 ```
 
 | Flag | Description |
 |------|-------------|
-| `REPO` | Specific repository name(s) from `[[repos]]` to synchronize (all if omitted) |
-| `-n`, `--dry-run` | Resolve and validate in temporary storage without activating changes |
-| `--rollback` | Restore the previous commit offline for exactly one named remote repository. Supports preview. Conflicts with `--force`. |
-| `-f`, `--force` | Allow resetting managed repositories with uncommitted edits or diverged `HEAD` |
+| `REPO` | Specific repository name(s) from `[[repos]]` to synchronize (all if omitted; conflicts with `--binary`) |
+| `--binary` | Synchronize and cryptographically verify the configured TUF-v1 `[binary]` channel ([ADR-0088](../adr/0088-tuf-binary-channels-and-trust-roots.md)) |
+| `--approval-id <SHA256>` | With `--binary`, verify and select one exact approval ID instead of the channel head |
+| `-n`, `--dry-run` | Resolve and validate in temporary storage without activating changes or updating binary state |
+| `--rollback` | Restore the previous commit offline for exactly one named remote repository. Supports preview. Conflicts with `--force` and `--binary`. |
+| `-f`, `--force` | Allow resetting managed repositories with uncommitted edits or diverged `HEAD` (conflicts with `--binary`) |
 | `--json` | Emit a structured JSON synchronization report |
 
 A successful sync report contains `dry_run` and `repos`. Each entry carries

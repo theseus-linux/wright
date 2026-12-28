@@ -9,9 +9,49 @@ release is.
 
 ## Configure Theseus Core
 
-Create `/etc/wright/conf.d/90-binary.toml` with these settings. Replace
-the example base URL and the release placeholder. Use an absolute local
-directory containing `releases/` for an offline mirror. A standalone
+Create `/etc/wright/conf.d/90-binary.toml`. Choose either **signed channel
+discovery mode** ([ADR-0088](../adr/0088-tuf-binary-channels-and-trust-roots.md))
+for routine updates with automatic root rotation, revocation, anti-freeze, and
+anti-rollback protection, or **pinned mode** ([ADR-0084](../adr/0084-pinned-binary-repositories.md))
+for deterministic offline or CI deployments.
+
+### Signed channel discovery (recommended for installed systems)
+
+Provision the initial verified `theseus-tuf-v1` Ed25519 trust anchor (e.g.
+`/etc/wright/trust/theseus-core.root.json`) from your distribution:
+
+```toml
+[binary]
+repo = "theseus-core"
+base = "https://mirror.example.org/theseus"
+channel = "stable"
+trust_root = "/etc/wright/trust/theseus-core.root.json"
+require_plan = "theseus-target-base"
+```
+
+Explicitly synchronize and verify the channel before installing or upgrading:
+
+```sh
+wright sync --binary --dry-run
+wright sync --binary
+wright upgrade --binary all --dry-run
+wright upgrade --binary all
+```
+
+`wright sync --binary` walks `trust/root.v<N>.json` threshold rotations,
+rejects staging mirrors, checks channel expiry and monotonic `seq` against
+durable local state (`/var/lib/wright/binary-state/<repo>.json`), verifies the
+approval and `release.sig.json` signatures, and validates `binary-index.json`.
+`install --binary` and `upgrade --binary` consume only that verified state and
+fail closed if metadata has expired or the release has been revoked. Pass
+`wright sync --binary --approval-id <SHA256>` to verify and pin one exact
+approval explicitly.
+
+### Static pinned release (CI / offline / frozen hosts)
+
+Replace the example base URL and the release placeholder. Use an absolute local
+directory containing `releases/` for an offline mirror. Optionally keep
+`trust_root` set to enforce `revoked_releases` checks locally. A standalone
 `--config` file must contain the same table itself.
 
 ```toml
@@ -19,6 +59,7 @@ directory containing `releases/` for an offline mirror. A standalone
 repo = "theseus-core"
 base = "https://mirror.example.org/theseus"
 release = "<approved 64-character lowercase SHA-256>"
+trust_root = "/etc/wright/trust/theseus-core.root.json"
 require_plan = "theseus-target-base"
 ```
 
