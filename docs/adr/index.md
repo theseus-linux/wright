@@ -87,3 +87,4 @@
 | [ADR-0083](0083-private-sandbox-devices.md) | Give isolated stages a private device directory | Proposed |
 | [ADR-0084](0084-pinned-binary-repositories.md) | Deploy binary packages from a pinned release | Proposed |
 | [ADR-0085](0085-system-upgrade-recovery.md) | Resume pinned system upgrades at a package boundary | Proposed |
+| [ADR-0086](0086-counted-uki-upgrades.md) | Retain one boot generation across counted UKI upgrades | Proposed |

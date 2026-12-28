@@ -1,8 +1,10 @@
+mod boot;
 mod context;
 mod deploy;
 mod fs;
 mod fs_tx;
 mod hooks;
+mod modules;
 mod remove;
 mod upgrade;
 mod verify;

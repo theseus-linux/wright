@@ -92,7 +92,16 @@ pub async fn upgrade_part(
     }
 
     let (hooks_content, hooks) = read_hooks(temp_dir.path());
-    let new_entries = collect_file_entries(temp_dir.path(), &partinfo)?;
+    let mut new_entries = collect_file_entries(temp_dir.path(), &partinfo)?;
+    let existing_files = db.get_files(installed_part.id).await?;
+    let activation =
+        super::boot::Activation::prepare(root_dir, temp_dir.path(), &existing_files, &new_entries)?;
+    if let Some(boot) = &activation {
+        new_entries = collect_file_entries(temp_dir.path(), &partinfo)?;
+        boot.order(&mut new_entries);
+    }
+    let retained =
+        super::modules::retain(root_dir, temp_dir.path(), &existing_files, &new_entries)?;
 
     let incoming_ver_rel = if partinfo.plan.version.is_empty() {
         partinfo.plan.release.to_string()
@@ -189,9 +198,6 @@ pub async fn upgrade_part(
     )
     .await?;
 
-    let existing_files = db.get_files(installed_part.id).await?;
-    let new_paths: HashSet<&str> = new_entries.iter().map(|e| e.path.as_str()).collect();
-
     // Hooks and other processes still need the old executables and loader.
     // Journal each replacement at publication time in copy_entries_to_root.
     if run_hooks && let Some(ref script) = hooks.pre_install {
@@ -207,8 +213,9 @@ pub async fn upgrade_part(
         .filter_map(|f| f.file_hash.as_ref().map(|h| (f.path.clone(), h.clone())))
         .collect();
 
+    let staged = new_entries.len() - usize::from(activation.is_some());
     let preserved_configs = match copy_entries_to_root(
-        &new_entries,
+        &new_entries[..staged],
         temp_dir.path(),
         root_dir,
         tx.fs(),
@@ -226,6 +233,9 @@ pub async fn upgrade_part(
         }
     };
 
+    if let Some(boot) = activation {
+        boot.activate(root_dir, temp_dir.path(), tx.fs()).await?;
+    }
     for path in preserved_configs {
         warn!(
             event = "upgrade.config_preserved",
@@ -236,6 +246,10 @@ pub async fn upgrade_part(
         );
     }
 
+    // Retained files stay in place. Their existing ownership and checksums
+    // join the new inventory in the same registry commit as the upgrade.
+    new_entries.extend(retained);
+    let new_paths: HashSet<&str> = new_entries.iter().map(|e| e.path.as_str()).collect();
     let to_delete_paths: Vec<&str> = existing_files
         .iter()
         .filter(|f| !new_paths.contains(f.path.as_str()) && !f.is_config)

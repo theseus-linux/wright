@@ -103,7 +103,7 @@ impl Catalog {
         .await?;
         let index: Index = serde_json::from_slice(&std::fs::read(index)?)
             .map_err(|e| WrightError::context("parse binary-index.json", e))?;
-        if index.format != 1
+        if !matches!(index.format, 1 | 2)
             || index.arch != arch
             || index.repo != source.repo
             || index.packages.is_empty()

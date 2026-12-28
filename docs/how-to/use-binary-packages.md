@@ -85,3 +85,19 @@ mount or I/O error and retry. Preserve the journal. Check that the final
 preview has no remaining changes and verify the upgraded files with
 `wright --root /mnt/target doctor --integrity-only` before reboot.
 Changing the pin back alone does not undo an upgrade.
+
+## Counted kernel upgrades
+
+Use Wright 5.12.0 or newer for format 2 releases. When updating an older
+machine, use the newer client from a verified Live environment. Preview
+and apply `upgrade --binary all` against one approved release. Keep
+the writable EFI partition mounted through completion. For distributions
+using [counted UKIs](../adr/0086-counted-uki-upgrades.md), the next three
+attempts can try the new image. A successful boot confirms the new entry.
+The previous image and modules remain available for one generation.
+
+After an unsuccessful boot, inspect the selected entry, remaining attempts
+and health check on the installed system. A hung kernel can require a
+manual restart. Do not remove the previous entry or the retained modules.
+Further kernel rotation is blocked while the trial is unconfirmed.
+Booting the previous image continues to use the updated root filesystem.

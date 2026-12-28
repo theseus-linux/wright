@@ -119,7 +119,7 @@ async fn remove_obsolete_wnew(dest_path: &Path, tx: &mut FsTransaction) -> Resul
 
 /// Replacements have one undo record. A FileCreated record here would
 /// unlink the live name during rollback before the old inode is restored.
-async fn publish(
+pub(super) async fn publish(
     tx: &mut FsTransaction,
     src: &Path,
     dst: &Path,

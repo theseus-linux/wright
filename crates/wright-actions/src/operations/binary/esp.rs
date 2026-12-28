@@ -2,6 +2,7 @@
 //! Check the installed files during resolution and the actual incoming tar
 //! members after authentication, before the first package commits.
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -90,12 +91,32 @@ pub(crate) fn check_esp(root: &Path) -> Result<()> {
 pub(super) fn check_incoming(root: &Path, packages: &[PathBuf]) -> Result<()> {
     let mut stats = None;
     let mut required = 0_u64;
+    let mut kernel = None;
+    let mut uki = None;
+    let mut previous_size = 0;
     for package in packages {
         let mut archive = tar::Archive::new(zstd::Decoder::new(fs::File::open(package)?)?);
         for entry in archive.entries()? {
-            let entry = entry?;
+            let mut entry = entry?;
             let path = entry.path()?;
             let path = path.strip_prefix(".").unwrap_or(&path);
+            let marker = match path.to_str() {
+                Some("usr/lib/wright/boot/kernel") => Some(&mut kernel),
+                Some("usr/lib/wright/boot/uki") => Some(&mut uki),
+                _ => None,
+            };
+            if let Some(slot) = marker {
+                if !entry.header().entry_type().is_file()
+                    || !(2..=65).contains(&entry.size())
+                    || slot.is_some()
+                {
+                    return Err(invalid("invalid boot marker"));
+                }
+                let mut bytes = String::new();
+                entry.read_to_string(&mut bytes)?;
+                *slot = Some(bytes);
+                continue;
+            }
             if !path.starts_with("boot/efi") {
                 continue;
             }
@@ -107,12 +128,39 @@ pub(super) fn check_incoming(root: &Path, packages: &[PathBuf]) -> Result<()> {
             if !kind.is_file() && !kind.is_dir() {
                 return Err(invalid("unsupported entry on the EFI system partition"));
             }
+            if kind.is_file()
+                && path.parent() == Some(Path::new("boot/efi/EFI/Linux"))
+                && path.extension().is_some_and(|ext| ext == "efi")
+            {
+                let current = root.join(path);
+                if current.try_exists()? {
+                    previous_size = current.symlink_metadata()?.len();
+                }
+            }
             // Staged replacements coexist with old files until publication.
             // Round each file separately and allow a cluster per directory.
             let block = fs.fragment_size().max(1);
             required = required.saturating_add(entry.size().max(1).div_ceil(block));
             if required > fs.blocks_available() {
                 return Err(invalid("insufficient space on the EFI system partition"));
+            }
+        }
+    }
+    if kernel.is_some() && kernel != uki {
+        return Err(invalid(
+            "kernel update requires a matching UKI in the same selection",
+        ));
+    }
+    if uki.is_some() {
+        let stats = stats.ok_or_else(|| invalid("missing EFI payload for counted boot"))?;
+        if previous_size > 0 {
+            // Also reserve space for the last confirmed image, two entry
+            // files and the fallback directory. FAT rounds each separately.
+            let extra = previous_size.div_ceil(stats.fragment_size().max(1)) + 3;
+            if required.saturating_add(extra) > stats.blocks_available() {
+                return Err(invalid(
+                    "insufficient space on the EFI system partition for fallback",
+                ));
             }
         }
     }

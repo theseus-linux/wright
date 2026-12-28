@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [5.12.0] - 2026-12-28
+
+### Added
+- Read binary index format 2 and retain one previous boot generation for packages that opt in to counted systemd-boot UKI upgrades (ADR-0086).
+- Require a matching UKI for binary kernel updates, reserve EFI space for the previous image and refuse to prune an unconfirmed fallback.
+
 ## [5.11.1] - 2026-12-28
 
 ### Fixed
