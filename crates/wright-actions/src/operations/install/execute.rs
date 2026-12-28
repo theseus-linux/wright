@@ -346,16 +346,27 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     // purge (ADR-0057).
     let foundry = Arc::new(Foundry::new(config.clone()));
     let build_cache = BuildCache::new(config.general.store_dir.clone());
-    let precomputed_fps = if no_cache {
-        None
-    } else {
-        Some(PlanFingerprints::compute(&plan, &foundry)?)
-    };
     let use_prebuilt = no_build || (!prebuilt_dirs.is_empty() && !force && !no_cache);
     let prebuilt_matches = if use_prebuilt {
         resolve_prebuilt_matches(&plan, &prebuilt_dirs, part_store, no_build).await?
     } else {
         HashMap::new()
+    };
+    // A complete offline pool is authoritative. Computing CAS keys here
+    // would require the builder's executors and original source files on
+    // the installation medium. Partial pools still need the full closure
+    // fingerprint to authenticate any fallback to a local build cache.
+    let offline_pool =
+        no_build
+            && plan.batches().iter().flatten().all(|task| {
+                prebuilt_matches.contains_key(BuildExecutionPlan::task_base_name(task))
+            });
+    let precomputed_fps = if offline_pool {
+        Some(PlanFingerprints::default())
+    } else if no_cache {
+        None
+    } else {
+        Some(PlanFingerprints::compute(&plan, &foundry)?)
     };
     let mut display_cached: HashSet<String> = match (&precomputed_fps, force || no_cache) {
         (Some(fps), false) => compute_cas_hits(&plan, fps, &build_cache),
@@ -797,6 +808,12 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 continue;
             }
 
+            if no_build {
+                // A CAS entry can disappear between preview and execution.
+                return Err(WrightError::PartNotFound(format!(
+                    "--no-build lost the cached archive for {base}"
+                )));
+            }
             let plan = Arc::clone(&plan);
             let foundry = Arc::clone(&foundry);
             let build_opts = build_opts.clone();

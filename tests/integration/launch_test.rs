@@ -1432,7 +1432,7 @@ async fn retry_reuses_successful_peer_after_batch_rollback() {
 #[tokio::test]
 async fn launches_offline_from_prebuilt_archives_without_forging() {
     let temp = tempfile::tempdir().unwrap();
-    let config = test_config(temp.path());
+    let mut config = test_config(temp.path());
     let repo = temp.path().join("target-repo");
     fs::create_dir_all(repo.join("folios")).unwrap();
     fs::write(
@@ -1441,8 +1441,20 @@ async fn launches_offline_from_prebuilt_archives_without_forging() {
     )
     .unwrap();
 
-    // Use the built-in POSIX `sh` executor and a marker file to prove offline
-    // deployment never invokes the forge pipeline.
+    // This build-only executor is deliberately absent from the Live CLI
+    // configuration below. A prebuilt deployment needs neither the executor
+    // nor a matching source build cache on the installation medium.
+    config.general.executors_dir = temp.path().join("executors");
+    fs::create_dir_all(&config.general.executors_dir).unwrap();
+    fs::write(
+        config.general.executors_dir.join("app.toml"),
+        r#"[executor]
+name = "app"
+command = "/bin/sh"
+args = ["-eu"]
+"#,
+    )
+    .unwrap();
     let forge_marker = temp.path().join("forged.count");
     let plan_dir = repo.join("plans/co/core-pkg");
     fs::create_dir_all(&plan_dir).unwrap();
@@ -1458,7 +1470,7 @@ license = "MIT"
 arch = "x86_64"
 
 [pipeline.staging]
-executor = "sh"
+executor = "app"
 isolation = "none"
 script = "echo forged >> {} && install -Dm644 /dev/null ${{STAGING_DIR}}/usr/share/core-pkg"
 "#,

@@ -11,6 +11,7 @@
 - Support `SOURCE_DATE_EPOCH` for normalized source timestamps, sealed parts, system manifests and SquashFS exports with a reproducible registry snapshot (ADR-0078).
 
 ### Fixed
+- Deploy complete offline pools with `--no-build` even when build-only executors are absent. Stop if a cached archive disappears before deployment.
 - Follow the logger’s UTC rotation when choosing the daily log file for CLI hints and file permissions.
 - Keep existing files and symlinks available during upgrade and rollback by replacing each path atomically. This closes a gap that could prevent new SSH sessions from starting during a glibc upgrade (ADR-0081).
 - Seed remote repositories during launch so the first sync recognizes the generated offline mirror.

@@ -20,6 +20,7 @@ use wright_plan::manifest::PlanManifest;
 /// invalidates the closure — and a plan whose sources are not
 /// content-addressable is recorded as `volatile` and denied cache reuse
 /// entirely.
+#[derive(Default)]
 pub(super) struct PlanFingerprints {
     /// plan_name -> closure fingerprint
     fingerprints: HashMap<String, String>,
