@@ -69,7 +69,21 @@ impl DeploymentSession {
             .as_ref()
             .and_then(|p| p.plan_checksum.clone());
         let mut source = if let Some(binary) = &self.binary {
-            binary.clone()
+            // The selected release authenticated these archive bytes. Keep
+            // the relative locator only for that release's own repository.
+            // Never obtain the update authority from a package.
+            let mut verified = binary.clone();
+            if let Some(recipe) = &info.provenance
+                && recipe.recipe_repo.is_some()
+                && recipe.recipe_repo == binary.repo
+                && let Some(path) = &recipe.recipe_path
+                && !path.chars().any(char::is_control)
+                && path.split('/').all(|c| !matches!(c, "" | "." | ".."))
+                && path.rsplit('/').next() == Some("plan.toml")
+            {
+                verified.path = Some(path.clone());
+            }
+            verified
         } else if let Some(source) = self.sources.get(&info.plan.name) {
             if source.kind == wright_registry::database::SourceKind::Archive && recorded.is_none() {
                 // Legacy unbound pools may still deploy but cannot

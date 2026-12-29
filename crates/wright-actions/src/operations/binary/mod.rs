@@ -192,6 +192,10 @@ async fn resolve(
                 && (follow_consumers || current.part_hash.as_ref() != Some(&pkg.sha256))
                 && previous.is_some_and(|s| s.kind != SourceKind::Binary);
             let same_version = compare(pkg, current, arch, transfer)? == Ordering::Equal;
+            // A legacy row can adopt a verified, identical part explicitly.
+            // Keep compare's byte check for any unknown same-version build.
+            let adopt = action == Action::Switch && follow_consumers && previous.is_none();
+            let transfer = transfer || adopt;
             let equal = same_version && !transfer;
             if let Some(repo) = previous.and_then(|s| s.repo.as_deref())
                 && !config.binary.as_ref().is_some_and(|b| b.repo == repo)

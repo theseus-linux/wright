@@ -66,8 +66,8 @@ script = "exit 1"
                 arch: "x86_64".into(),
             },
             provenance: Provenance {
-                recipe_repo: None,
-                recipe_path: None,
+                recipe_repo: Some("theseus-repo".into()),
+                recipe_path: Some(format!("plans/{name}/plan.toml")),
                 plan_checksum: Some(checksum.clone()),
                 source_checksums: vec![],
                 wright_version: env!("CARGO_PKG_VERSION").into(),
@@ -780,6 +780,7 @@ fn source_is_bound_to_authenticated_metadata_and_survives_offline() {
     assert_eq!(source["kind"], "binary");
     assert_eq!(source["arch"], "x86_64");
     assert_eq!(source["repo"], "theseus-repo");
+    assert_eq!(source["path"], "plans/demo/plan.toml");
     assert_eq!(source["revision"], "b".repeat(40));
     assert_eq!(source["snapshot"], "c".repeat(64));
     assert_eq!(source["release"], release);
@@ -955,4 +956,33 @@ async fn switch_retry_reconciles_a_consumer_after_a_failed_build() {
     repo.run("switch", "demo", "-y", true);
     repo.check("libdemo", Origin::Dependency, "lib").await;
     repo.check("demo", Origin::Manual, "official").await;
+}
+
+#[test]
+fn legacy_part_can_explicitly_adopt_only_matching_binary_bytes_at_same_version() {
+    let repo = Mirror::new();
+    let pkg = repo.package("demo", 1, &[], "old");
+    repo.publish(std::slice::from_ref(&pkg));
+    repo.run("install", "demo", "-y", true);
+    let db = repo.test.root.join("var/lib/wright/wright.db");
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute("UPDATE parts SET part_source=NULL", [])
+        .unwrap();
+    repo.publish(&[repo.package("demo", 1, &[], "changed")]);
+    repo.run("switch", "demo", "-y", false);
+    repo.publish(&[pkg]);
+    repo.run("switch", "demo", "-y", true);
+    let output = repo.test.run_ok(&[
+        "--root",
+        repo.test.root.to_str().unwrap(),
+        "info",
+        "demo",
+        "--source",
+        "--json",
+    ]);
+    let source: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(source["kind"], "binary");
+    assert_eq!(source["repo"], "theseus-repo");
+    assert_eq!(source["path"], "plans/demo/plan.toml");
 }
