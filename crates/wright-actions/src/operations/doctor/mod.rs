@@ -13,6 +13,15 @@ use wright_part::archive::read_archive_meta;
 use wright_part::system::SystemManifest;
 use wright_registry::database::ReadOnlyDb;
 
+/// Read-only audit outcome split into hard health failures (`issues`, which
+/// fail `wright doctor`) and advisory notices (`notes`, such as uninitialized
+/// remote sources on a fresh offline installation).
+#[derive(Debug, Default)]
+pub(crate) struct DoctorCheck {
+    pub issues: Vec<String>,
+    pub notes: Vec<String>,
+}
+
 /// Run comprehensive system health checks.
 ///
 /// Delegates to `health::run_standard_checks` (integrity + files + deps + ELF)
@@ -33,11 +42,23 @@ pub async fn execute_doctor(db: &ReadOnlyDb, root_dir: &Path, config: &GlobalCon
     let closure_issues = check_parts_dir_closure(config).await?;
     total_issues += closure_issues;
     total_issues += check_boot_contract(root_dir);
-    let binary_issues = crate::operations::binary::doctor_check(config, root_dir);
-    for issue in &binary_issues {
+    let binary_check = crate::operations::binary::doctor_check(config, root_dir);
+    for note in &binary_check.notes {
+        crate::cli_warn!("{note}");
+    }
+    for issue in &binary_check.issues {
         crate::cli_warn!("{issue}");
     }
-    total_issues += binary_issues.len();
+    total_issues += binary_check.issues.len();
+
+    let sync_check = crate::operations::sync::doctor_check(config);
+    for note in &sync_check.notes {
+        crate::cli_warn!("{note}");
+    }
+    for issue in &sync_check.issues {
+        crate::cli_warn!("{issue}");
+    }
+    total_issues += sync_check.issues.len();
 
     // Advisory only (ADR-0023): drift means "rebuild to converge", not a
     // health failure, so it is reported without contributing to the issue

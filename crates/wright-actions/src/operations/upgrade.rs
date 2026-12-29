@@ -4,7 +4,10 @@ use std::path::Path;
 use crate::config::GlobalConfig;
 use crate::error::{Diagnostic, Result, WrightError};
 use crate::operations::install::{InstallRequest, execute_install, manifest_part_names};
-use crate::resolve::{DepDomain, MatchPolicy, ResolveOptions, plan_search_dirs, resolve_build_set};
+use crate::resolve::{
+    DepDomain, MatchPolicy, ResolveOptions, format_missing_target, plan_search_dirs,
+    resolve_build_set,
+};
 use wright_model::version::Version;
 use wright_part::store::LocalPartStore;
 use wright_plan::discovery::PlanIndex;
@@ -240,7 +243,8 @@ async fn validate_upgrade_targets(
             Some(p) => p,
             None => {
                 return Err(WrightError::ValidationError(format!(
-                    "Target not found: {target}"
+                    "Target not found: {}",
+                    format_missing_target(target, config)
                 )));
             }
         };
@@ -286,7 +290,8 @@ async fn filter_outdated_targets(
             Some(p) => p,
             None => {
                 return Err(WrightError::ValidationError(format!(
-                    "Target not found: {target}"
+                    "Target not found: {}",
+                    format_missing_target(target, config)
                 )));
             }
         };

@@ -10,7 +10,7 @@
 # Prebuilt binary `parts` (`[binary]` in `/etc/wright/conf.d/`) remain optional.
 
 name = "official"
-path = "/var/lib/wright/repo"
+path = "/var/lib/wright/repos/official"
 
 [sync]
 type = "git"

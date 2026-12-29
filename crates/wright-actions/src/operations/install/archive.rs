@@ -5,7 +5,9 @@ use crate::error::{Diagnostic, Result, WrightError};
 
 use crate::config::GlobalConfig;
 use crate::identify::Identifier;
-use crate::resolve::{plan_search_dirs, resolve_targets};
+use crate::resolve::{
+    enrich_target_not_found, format_missing_target, plan_search_dirs, resolve_targets,
+};
 use crate::util::stdin::collect_stdin_args;
 use wright_part::store::{LocalPartStore, pick_latest};
 use wright_plan::manifest::PlanManifest;
@@ -90,11 +92,12 @@ async fn resolve_plan_outputs(
     } else {
         let plan_dirs = plan_search_dirs(config);
         let index = wright_plan::discovery::PlanIndex::discover(&plan_dirs)?;
-        let resolved = resolve_targets(&[arg.to_string()], &index, &plan_dirs)?;
+        let resolved = resolve_targets(&[arg.to_string()], &index, &plan_dirs)
+            .map_err(|e| enrich_target_not_found(e, config))?;
         let Some(plan_path) = resolved.into_iter().next() else {
             return Err(WrightError::PartNotFound(format!(
                 "target not found: {}",
-                arg
+                format_missing_target(arg, config)
             )));
         };
         PlanManifest::from_file_for_arch(&plan_path, &config.general.arch)

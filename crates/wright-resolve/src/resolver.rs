@@ -11,6 +11,50 @@ pub fn plan_search_dirs(config: &GlobalConfig) -> Vec<PathBuf> {
     config.plan_dirs()
 }
 
+/// Remote-backed `[[repos]]` entries whose local checkout directory is missing
+/// or empty (meaning `wright sync` has not materialized them yet).
+pub fn unsynced_remote_repos(config: &GlobalConfig) -> Vec<&str> {
+    config
+        .repos
+        .iter()
+        .filter(|repo| repo.sync.is_some())
+        .filter(|repo| {
+            std::fs::read_dir(&repo.path)
+                .ok()
+                .and_then(|mut entries| entries.next())
+                .is_none()
+        })
+        .map(|repo| repo.name.as_str())
+        .collect()
+}
+
+/// Append an actionable `wright sync` hint when a missing target may live in
+/// one or more configured remote repositories that have not been synced yet.
+pub fn format_missing_target(target: &str, config: &GlobalConfig) -> String {
+    let unsynced = unsynced_remote_repos(config);
+    if unsynced.is_empty() {
+        return target.to_string();
+    }
+    let label = if unsynced.len() == 1 {
+        "unsynced remote repository"
+    } else {
+        "unsynced remote repositories"
+    };
+    format!(
+        "{target} ({label}: {}; run `wright sync`)",
+        unsynced.join(", ")
+    )
+}
+
+pub fn enrich_target_not_found(err: ResolveError, config: &GlobalConfig) -> ResolveError {
+    match err {
+        ResolveError::TargetNotFound(target) => {
+            ResolveError::TargetNotFound(format_missing_target(&target, config))
+        }
+        other => other,
+    }
+}
+
 /// Folio search directories: `<root>/folios` of every plan root, in plan
 /// root precedence order (ADR-0067).
 pub fn folio_search_dirs(config: &GlobalConfig) -> Vec<PathBuf> {
@@ -65,10 +109,7 @@ pub fn resolve_targets(
                     }
                 }
                 if !found {
-                    return Err(ResolveError::TargetNotFound(format!(
-                        "Target not found: {}",
-                        clean_target
-                    )));
+                    return Err(ResolveError::TargetNotFound(clean_target.to_string()));
                 }
             }
         }

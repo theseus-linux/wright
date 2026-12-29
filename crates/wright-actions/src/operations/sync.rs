@@ -93,6 +93,68 @@ struct SyncState {
     commit: String,
     #[serde(default)]
     previous: Option<String>,
+    /// True when `commit` is a deterministic offline baseline created by
+    /// `wright launch` (`seed_launch`) rather than a fetched upstream commit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    seeded: bool,
+    /// True when `previous` (retained under `refs/wright-rollback/previous`)
+    /// is a synthetic `wright launch` baseline.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    previous_seeded: bool,
+}
+
+/// Read-only audit of configured remote plan repositories for `wright doctor`.
+///
+/// Missing or empty directories and offline launch baselines are reported as
+/// advisory notes so offline installation verification succeeds cleanly, while
+/// invalid signer configurations, interrupted syncs, or non-Git blocking
+/// directories fail health checks.
+pub(crate) fn doctor_check(config: &GlobalConfig) -> crate::operations::doctor::DoctorCheck {
+    let mut check = crate::operations::doctor::DoctorCheck::default();
+    for repo in &config.repos {
+        let Some(sync) = &repo.sync else {
+            continue;
+        };
+        if sync.requires_signature_verification()
+            && let Err(e) = verify::load_allowed_signers(sync)
+        {
+            check.issues.push(format!(
+                "remote plan repository `{}` signer configuration invalid: {e}",
+                repo.name
+            ));
+        }
+        match checkout::inspect(&repo.path, false) {
+            Ok(None) => check.notes.push(format!(
+                "remote plan repository `{}` at {} has not been synced yet (run `wright sync {}`)",
+                repo.name,
+                repo.path.display(),
+                repo.name
+            )),
+            Ok(Some(current)) => {
+                if current.interrupted {
+                    check.issues.push(format!(
+                        "remote plan repository `{}` at {} has an interrupted sync (run `wright sync {}`)",
+                        repo.name,
+                        repo.path.display(),
+                        repo.name
+                    ));
+                } else if current.state.as_ref().is_some_and(|s| s.seeded) {
+                    check.notes.push(format!(
+                        "remote plan repository `{}` at {} is still on its offline launch baseline (run `wright sync {}` when online)",
+                        repo.name,
+                        repo.path.display(),
+                        repo.name
+                    ));
+                }
+            }
+            Err(e) => check.issues.push(format!(
+                "remote plan repository `{}` at {} is not ready for sync: {e}",
+                repo.name,
+                repo.path.display()
+            )),
+        }
+    }
+    check
 }
 
 /// Synchronize configured repositories. All selected checkouts are prepared
@@ -247,32 +309,61 @@ fn prepare(
 ) -> Result<Option<Candidate>> {
     let path = &report.path;
     let before = checkout::inspect(path, options.force)?;
+    let prev_state = before.as_ref().and_then(|b| b.state.as_ref());
+    let fast_forward_base = if options.rollback {
+        None
+    } else if let Some(old) = &before {
+        if old.state.is_none() {
+            // Adopting an existing unmanaged Git checkout always proves ancestry (ADR-0079).
+            Some(old.head)
+        } else if !sync.require_fast_forward {
+            None
+        } else if prev_state.is_some_and(|s| s.seeded) {
+            // A synthetic `wright launch` baseline has no upstream ancestry.
+            // If the user rolled back to that baseline from a real upstream
+            // commit, enforce fast-forward against that recorded upstream commit
+            // so rollback-to-seed cannot weaken anti-rollback protection (ADR-0090).
+            match prev_state
+                .filter(|s| !s.previous_seeded)
+                .and_then(|s| s.previous.as_deref())
+            {
+                Some(hex) => Some(
+                    gix::ObjectId::from_hex(hex.as_bytes())
+                        .map_err(|e| WrightError::context("invalid saved previous commit", e))?,
+                ),
+                None => None,
+            }
+        } else {
+            Some(old.head)
+        }
+    } else {
+        None
+    };
     let (tmp, repo) = checkout::stage(path, before.is_some(), options.dry_run)?;
     let target = if options.rollback {
         checkout::rollback_target(&repo, before.as_ref())?
     } else {
-        // Adopting an existing checkout or enforcing fast-forward on a managed
-        // checkout must prove ancestry, so fetch without a shallow depth limit.
-        let need_ancestry = before
-            .as_ref()
-            .is_some_and(|old| old.state.is_none() || sync.require_fast_forward);
-        let depth = (!need_ancestry && sync.depth > 0).then_some(sync.depth);
+        // Proving ancestry requires full history; fresh clones and initial
+        // transitions off a synthetic launch baseline retain configured depth.
+        let depth = (fast_forward_base.is_none() && sync.depth > 0).then_some(sync.depth);
         fetch_target_commit(&repo, &report.name, sync, depth, timeout)?
     };
     report.url = Some(sync.url.clone());
     report.git_ref = Some(sync.git_ref.clone());
     report.commit = Some(target.to_string());
-    if sync.requires_signature_verification() {
+    let rolling_back_to_seed = options.rollback && prev_state.is_some_and(|s| s.previous_seeded);
+    if sync.requires_signature_verification() && !rolling_back_to_seed {
         let signers = verify::load_allowed_signers(sync)?;
         verify::verify_commit_signature(&repo, target, &signers)?;
     }
     if let Some(old) = &before {
         report.previous_commit = Some(old.head.to_string());
-        let must_ff = old.state.is_none() || (!options.rollback && sync.require_fast_forward);
-        if must_ff && !is_ancestor(&repo, old.head, target) {
+        if let Some(base) = fast_forward_base
+            && !is_ancestor(&repo, base, target)
+        {
             return Err(WrightError::ValidationError(format!(
                 "checkout diverged from {} ({} -> {} is not a fast-forward); refusing rollback or force-pushed history",
-                sync.git_ref, old.head, target
+                sync.git_ref, base, target
             )));
         }
         if old.head == target && !options.force && !old.interrupted && old.state.is_some() {
@@ -287,7 +378,7 @@ fn prepare(
         .map_err(|e| WrightError::context("failed to load candidate tree", e))?
         .detach();
     checkout_tree_into_empty_dir(&repo, tree, tmp.path())?;
-    checkout::record(&repo, sync, before.as_ref(), target)?;
+    checkout::record(&repo, sync, before.as_ref(), target, rolling_back_to_seed)?;
     checkout::inspect(tmp.path(), false)?;
     let index = wright_plan::PlanIndex::discover(&[tmp.path().to_owned()])?;
     let catalog = index.catalog()?;

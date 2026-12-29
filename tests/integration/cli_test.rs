@@ -406,3 +406,156 @@ chmod 755 "${STAGING_DIR}/usr/bin/hello-arch"
     ]);
     assert!(target_root.join("usr/bin/hello-arch").is_file());
 }
+
+#[tokio::test]
+async fn unsynced_remote_repo_gives_sync_hint_and_doctor_separates_advisory_from_issues() {
+    let temp = tempfile::tempdir().unwrap();
+    let target_root = temp.path().join("root");
+    let parts_dir = temp.path().join("parts");
+    let store_dir = temp.path().join("store");
+    let source_dir = temp.path().join("sources");
+    let logs_dir = temp.path().join("logs");
+    let forge_dir = temp.path().join("forge");
+    let db_path = temp.path().join("wright.db");
+    let remote_dir = temp.path().join("repos/official");
+    for d in [
+        &target_root,
+        &parts_dir,
+        &store_dir,
+        &source_dir,
+        &logs_dir,
+        &forge_dir,
+    ] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    wright::registry::InstalledDb::open(&db_path).await.unwrap();
+
+    let signers = temp.path().join("allowed_signers");
+    std::fs::write(
+        &signers,
+        "release@example.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n",
+    )
+    .unwrap();
+
+    let write_cfg = |name: &str, signers_path: &std::path::Path, extra: &str| {
+        let cfg = temp.path().join(name);
+        std::fs::write(
+            &cfg,
+            format!(
+                "[general]\nplans_dir = \"{}\"\nparts_dir = \"{}\"\nstore_dir = \"{}\"\nsource_dir = \"{}\"\ndb_path = \"{}\"\nlogs_dir = \"{}\"\n\n[build]\nforge_dir = \"{}\"\n\n[[repos]]\nname = \"official\"\npath = \"{}\"\n[repos.sync]\ntype = \"git\"\nurl = \"https://git.example.org/official.git\"\nrequire_https = true\nverify_signatures = true\nallowed_signers_file = \"{}\"\nrequire_fast_forward = true\n{extra}",
+                temp.path().join("repo").display(),
+                parts_dir.display(),
+                store_dir.display(),
+                source_dir.display(),
+                db_path.display(),
+                logs_dir.display(),
+                forge_dir.display(),
+                remote_dir.display(),
+                signers_path.display(),
+            ),
+        )
+        .unwrap();
+        cfg
+    };
+
+    let remote_cfg = write_cfg("remote.toml", &signers, "");
+    let run_with = |cfg: &std::path::Path, args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_wright"))
+            .arg("--config")
+            .arg(cfg)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // 1. Missing target on an unsynced remote repo includes an actionable `wright sync` hint.
+    let target_root_arg = target_root.to_str().unwrap();
+    let install = run_with(
+        &remote_cfg,
+        &["install", "--root", target_root_arg, "nonexistent-pkg"],
+    );
+    assert!(!install.status.success());
+    let stderr = String::from_utf8_lossy(&install.stderr);
+    assert!(
+        stderr.contains("unsynced remote repository: official") && stderr.contains("wright sync"),
+        "expected sync hint on unsynced remote repo, got: {stderr}"
+    );
+    assert!(
+        !stderr.contains("Target not found: Target not found:"),
+        "error must not duplicate Target not found prefix: {stderr}"
+    );
+
+    let upgrade = run_with(
+        &remote_cfg,
+        &["upgrade", "--root", target_root_arg, "nonexistent-pkg"],
+    );
+    assert!(!upgrade.status.success());
+    let up_err = String::from_utf8_lossy(&upgrade.stderr);
+    assert!(
+        up_err.contains("unsynced remote repository: official") && up_err.contains("wright sync"),
+        "expected sync hint on upgrade with unsynced remote repo, got: {up_err}"
+    );
+
+    // 2. `wright doctor` reports an advisory note for an unsynced remote repo without failing.
+    let doc_ok = run_with(&remote_cfg, &["doctor"]);
+    let doc_err = String::from_utf8_lossy(&doc_ok.stderr);
+    assert!(
+        doc_ok.status.success(),
+        "unsynced remote repo should be advisory in doctor, got: {doc_err}"
+    );
+    assert!(
+        doc_err.contains("has not been synced yet") && doc_err.contains("wright sync official"),
+        "expected advisory note in doctor output, got: {doc_err}"
+    );
+
+    // 3. A missing allowed_signers_file IS a hard health failure in `wright doctor`.
+    let broken_signers_cfg = write_cfg(
+        "broken-signers.toml",
+        &temp.path().join("missing_signers"),
+        "",
+    );
+    let doc_bad_signers = run_with(&broken_signers_cfg, &["doctor"]);
+    let bad_signers_err = String::from_utf8_lossy(&doc_bad_signers.stderr);
+    assert!(
+        !doc_bad_signers.status.success(),
+        "missing allowed_signers_file must fail doctor: {bad_signers_err}"
+    );
+    assert!(
+        bad_signers_err.contains("signer configuration invalid"),
+        "unexpected doctor output: {bad_signers_err}"
+    );
+
+    // 4. A missing [binary] trust_root IS a hard health failure in `wright doctor`.
+    let bad_bin_cfg = write_cfg(
+        "broken-bin.toml",
+        &signers,
+        &format!(
+            "\n[binary]\nrepo = \"official\"\nbase = \"https://packages.example.org\"\nchannel = \"stable\"\ntrust_root = \"{}\"\n",
+            temp.path().join("missing-root.json").display()
+        ),
+    );
+    let doc_bad_bin = run_with(&bad_bin_cfg, &["doctor"]);
+    let bad_bin_err = String::from_utf8_lossy(&doc_bad_bin.stderr);
+    assert!(
+        !doc_bad_bin.status.success(),
+        "missing binary trust_root must fail doctor: {bad_bin_err}"
+    );
+    assert!(
+        bad_bin_err.contains("binary trust state invalid"),
+        "unexpected doctor output: {bad_bin_err}"
+    );
+
+    // 5. A non-empty non-Git directory blocking sync IS a hard health failure in `wright doctor`.
+    std::fs::create_dir_all(&remote_dir).unwrap();
+    std::fs::write(remote_dir.join("stray.txt"), "not a git checkout\n").unwrap();
+    let doc_blocked = run_with(&remote_cfg, &["doctor"]);
+    let blocked_err = String::from_utf8_lossy(&doc_blocked.stderr);
+    assert!(
+        !doc_blocked.status.success(),
+        "non-Git directory blocking remote sync must fail doctor: {blocked_err}"
+    );
+    assert!(
+        blocked_err.contains("not ready for sync") && blocked_err.contains("not a git repository"),
+        "unexpected doctor output: {blocked_err}"
+    );
+}

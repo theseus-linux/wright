@@ -303,8 +303,10 @@ pub(super) fn record(
     sync: &RepoSyncConfig,
     current: Option<&Current>,
     commit: gix::ObjectId,
+    seeded: bool,
 ) -> Result<()> {
     let mut previous = None;
+    let mut previous_seeded = false;
     if let Some(old) = current {
         let saved = if let Some(state) = &old.state {
             gix::ObjectId::from_hex(state.commit.as_bytes())
@@ -323,8 +325,10 @@ pub(super) fn record(
             )
             .map_err(|e| WrightError::context("cannot retain previous commit", e))?;
             previous = Some(saved.to_string());
+            previous_seeded = old.state.as_ref().is_some_and(|s| s.seeded);
         } else if let Some(state) = &old.state {
             previous.clone_from(&state.previous);
+            previous_seeded = state.previous_seeded;
         }
     }
     update_head(repo, commit)?;
@@ -335,6 +339,8 @@ pub(super) fn record(
             git_ref: sync.git_ref.clone(),
             commit: commit.to_string(),
             previous,
+            seeded,
+            previous_seeded,
         },
     )
 }
@@ -412,7 +418,7 @@ pub(in crate::operations) fn seed_launch(
         .map_err(|e| WrightError::context("cannot index launch mirror", e))?
         .write(Default::default())
         .map_err(|e| WrightError::context("cannot write launch index", e))?;
-    record(&repo, sync, current.as_ref(), commit)?;
+    record(&repo, sync, current.as_ref(), commit, true)?;
     inspect(tmp.path(), false)?;
     if inspect(path, false)? != current {
         return Err(invalid(

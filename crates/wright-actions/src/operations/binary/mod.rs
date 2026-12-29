@@ -716,25 +716,28 @@ fn resolve_active_release(
 }
 
 /// Read-only audit of configured binary trust root, channel freshness, and revocations for `wright doctor`.
-pub(crate) fn doctor_check(config: &GlobalConfig, root_dir: &Path) -> Vec<String> {
+pub(crate) fn doctor_check(
+    config: &GlobalConfig,
+    root_dir: &Path,
+) -> crate::operations::doctor::DoctorCheck {
+    let mut check = crate::operations::doctor::DoctorCheck::default();
     let Some(source) = &config.binary else {
-        return Vec::new();
+        return check;
     };
-    let mut issues = Vec::new();
     let now = trust::now_unix();
     let best = match load_best_local_root(source, root_dir, &config.general.arch) {
         Ok(val) => val,
         Err(e) => {
-            issues.push(format!(
+            check.issues.push(format!(
                 "binary trust state invalid for `{}`: {e}",
                 source.repo
             ));
-            return issues;
+            return check;
         }
     };
     if let Some((root, state)) = best {
         if !(root.issued <= now && now < root.expires) {
-            issues.push(format!(
+            check.issues.push(format!(
                 "binary trust root v{} for `{}` is expired or not yet valid",
                 root.version, source.repo
             ));
@@ -742,33 +745,33 @@ pub(crate) fn doctor_check(config: &GlobalConfig, root_dir: &Path) -> Vec<String
         if let Some(pinned) = &source.release
             && root.revoked_releases.contains(pinned)
         {
-            issues.push(format!(
+            check.issues.push(format!(
                 "pinned binary release {pinned} is revoked by trust root v{}",
                 root.version
             ));
         }
         if let Some(channel) = &source.channel {
             match state.and_then(|s| s.channels.get(channel).cloned()) {
-                None => issues.push(format!(
+                None => check.notes.push(format!(
                     "binary channel `{}:{channel}` has not been synced yet (run `wright sync --binary`)",
                     source.repo
                 )),
                 Some(head) => {
                     let min_seq = root.min_channel_seq.get(channel).copied().unwrap_or(1);
                     if head.seq < min_seq {
-                        issues.push(format!(
+                        check.issues.push(format!(
                             "binary channel `{}:{channel}` seq {} is below trust root minimum {min_seq}",
                             source.repo, head.seq
                         ));
                     }
                     if root.revoked_releases.contains(&head.release) {
-                        issues.push(format!(
+                        check.issues.push(format!(
                             "binary channel `{}:{channel}` active release {} is revoked by trust root v{}",
                             source.repo, head.release, root.version
                         ));
                     }
                     if !(head.issued <= now && now < head.expires) {
-                        issues.push(format!(
+                        check.issues.push(format!(
                             "binary channel `{}:{channel}` metadata expired (run `wright sync --binary`)",
                             source.repo
                         ));
@@ -777,7 +780,7 @@ pub(crate) fn doctor_check(config: &GlobalConfig, root_dir: &Path) -> Vec<String
             }
         }
     }
-    issues
+    check
 }
 
 /// An authenticated absence is distinct from any failed verification, fetch,
@@ -828,8 +831,9 @@ pub async fn execute(
         if !catalog.packages.contains_key(name) {
             let index = wright_plan::discovery::PlanIndex::discover(&config.plan_dirs())?;
             let path = index.path_for(name)?.ok_or_else(|| {
+                let missing = crate::resolve::format_missing_target(name, config);
                 invalid(format!(
-                    "{name} is absent from both the binary release and plan repositories"
+                    "{missing} is absent from both the binary release and plan repositories"
                 ))
             })?;
             if super::provenance::plan_repo(config, &path)?.as_ref() != Some(&source.repo) {

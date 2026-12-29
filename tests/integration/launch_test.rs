@@ -1895,6 +1895,267 @@ script = "printf '%s|%s\n' \"$CC\" \"$LDFLAGS\" > \"$WORKDIR/env.txt\" && instal
 }
 
 #[tokio::test]
+async fn seeded_launch_transitions_under_sshsig_and_fast_forward_and_blocks_downgrade() {
+    use std::process::Command;
+    use wright::operations::sync::{SyncOptions, SyncStatus, execute_sync};
+
+    if Command::new("ssh-keygen").arg("-?").output().is_err() {
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = test_config(temp.path());
+    let key = temp.path().join("release_ed25519");
+    let keygen = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(keygen.status.success(), "ssh-keygen failed");
+    let pubkey = fs::read_to_string(key.with_extension("pub"))
+        .unwrap()
+        .trim()
+        .to_string();
+    let signers_file = temp.path().join("allowed_signers");
+    fs::write(&signers_file, format!("release@example.org {pubkey}\n")).unwrap();
+
+    let bare = temp.path().join("signed-upstream.git");
+    let core_repo = temp.path().join("core-repo");
+    fs::create_dir_all(core_repo.join("plans/se/seed-app")).unwrap();
+    fs::write(
+        core_repo.join("repo.toml"),
+        "name = \"theseus-repo\"\nlayout = \"sharded-v1\"\n",
+    )
+    .unwrap();
+    fs::write(
+        core_repo.join("plans/se/seed-app/plan.toml"),
+        r#"
+name = "seed-app"
+version = "1.0.0"
+release = 1
+description = "seeded launch test"
+license = "MIT"
+arch = "x86_64"
+
+[pipeline.staging]
+executor = "sh"
+isolation = "none"
+script = "install -dm755 \"${STAGING_DIR}/usr/share\" && echo seed > \"${STAGING_DIR}/usr/share/seed-app\""
+"#,
+    )
+    .unwrap();
+
+    config.repos = vec![wright::config::RepoConfig {
+        name: "theseus-repo".to_string(),
+        path: core_repo,
+        sync: Some(wright::config::RepoSyncConfig {
+            url: bare.display().to_string(),
+            verify_signatures: true,
+            allowed_signers_file: Some(signers_file.clone()),
+            require_fast_forward: true,
+            ..Default::default()
+        }),
+    }];
+
+    let root = temp.path().join("seeded-root");
+    let db_path = root.join("var/lib/wright/wright.db");
+    launch::execute_launch(
+        LaunchRequest {
+            source: LaunchSource::Targets {
+                plans_dirs: Vec::new(),
+                isolated_plans: false,
+                targets: vec!["seed-app".to_string()],
+            },
+            dry_run: false,
+            force: false,
+            fresh: false,
+            no_cache: false,
+            allow_directory: true,
+            allow_nonempty: true,
+            min_free_mib: 0,
+            exact: false,
+            prune: false,
+            prebuilt_dirs: Vec::new(),
+            no_build: false,
+            sysroot: None,
+            cross_sysroot: false,
+        },
+        &config,
+        &db_path,
+        &root,
+        0,
+        true,
+    )
+    .await
+    .unwrap();
+
+    let run_git = |dir: &std::path::Path, args: &[&str]| -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "tester@example.org")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "tester@example.org")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    // Create a signed upstream repository after offline launch.
+    let work = temp.path().join("upstream-work");
+    fs::create_dir_all(&bare).unwrap();
+    fs::create_dir_all(work.join("plans/se/seed-app")).unwrap();
+    run_git(&bare, &["init", "--bare", "--initial-branch=main"]);
+    run_git(&work, &["init", "--initial-branch=main"]);
+    run_git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    fs::write(
+        work.join("repo.toml"),
+        "name = \"theseus-repo\"\nlayout = \"sharded-v1\"\n",
+    )
+    .unwrap();
+    fs::write(
+        work.join("plans/se/seed-app/plan.toml"),
+        r#"
+name = "seed-app"
+version = "1.0.1"
+release = 1
+description = "signed v0"
+license = "MIT"
+arch = "x86_64"
+
+[pipeline.staging]
+executor = "sh"
+isolation = "none"
+script = "install -dm755 \"${STAGING_DIR}/usr/share\" && echo v0 > \"${STAGING_DIR}/usr/share/seed-app\""
+"#,
+    )
+    .unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(
+        &work,
+        &[
+            "-c",
+            "gpg.format=ssh",
+            "-c",
+            &format!("user.signingkey={}", key.display()),
+            "commit",
+            "-S",
+            "-m",
+            "signed v0",
+        ],
+    );
+    let c0 = run_git(&work, &["rev-parse", "HEAD"]);
+
+    fs::write(work.join("plans/se/seed-app/note"), "v1").unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(
+        &work,
+        &[
+            "-c",
+            "gpg.format=ssh",
+            "-c",
+            &format!("user.signingkey={}", key.display()),
+            "commit",
+            "-S",
+            "-m",
+            "signed v1",
+        ],
+    );
+    let c1 = run_git(&work, &["rev-parse", "HEAD"]);
+    run_git(&work, &["push", "origin", "main"]);
+
+    let repo_dropin =
+        fs::read_to_string(root.join("etc/wright/repos.d/10-theseus-repo.toml")).unwrap();
+    let relocated = temp.path().join("seeded-guest.toml");
+    fs::write(
+        &relocated,
+        format!(
+            "[[repos]]\n{}",
+            repo_dropin.replace("[sync]", "[repos.sync]")
+        ),
+    )
+    .unwrap();
+    let mut guest = GlobalConfig::load(Some(&relocated)).unwrap();
+    guest.general.db_path = db_path;
+    guest.repos[0].path = root.join(guest.repos[0].path.strip_prefix("/").unwrap());
+    let active = guest.repos[0].path.clone();
+    let seeded_baseline = fs::read(active.join("plans/se/seed-app/plan.toml")).unwrap();
+
+    // 1. First sync from synthetic seeded launch baseline MUST succeed under SSHSIG + require_fast_forward!
+    let report = execute_sync(SyncOptions::default(), &guest).await.unwrap();
+    assert_eq!(report.repos[0].status, SyncStatus::Updated);
+    assert_eq!(report.repos[0].commit.as_deref(), Some(c1.as_str()));
+    assert_eq!(
+        fs::read_to_string(active.join("plans/se/seed-app/note")).unwrap(),
+        "v1"
+    );
+
+    // 2. Offline rollback to the unsigned synthetic launch baseline MUST succeed even with verify_signatures = true!
+    let rolled = execute_sync(
+        SyncOptions {
+            repos: vec!["theseus-repo".into()],
+            rollback: true,
+            ..Default::default()
+        },
+        &guest,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rolled.repos[0].status, SyncStatus::RolledBack);
+    assert_eq!(
+        fs::read(active.join("plans/se/seed-app/plan.toml")).unwrap(),
+        seeded_baseline
+    );
+
+    // 3. Force-pushing upstream backward to older signed c0 while sitting on rolled-back seed MUST be rejected!
+    run_git(&work, &["reset", "--hard", &c0]);
+    run_git(&work, &["push", "--force", "origin", "main"]);
+    let err = execute_sync(SyncOptions::default(), &guest)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("not a fast-forward"),
+        "rollback-to-seed must not weaken fast-forward guard: {err}"
+    );
+
+    // 4. Fast-forwarding from c1 -> c2 and syncing forward from rolled-back seed MUST succeed!
+    run_git(&work, &["reset", "--hard", &c1]);
+    fs::write(work.join("plans/se/seed-app/note"), "v2").unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(
+        &work,
+        &[
+            "-c",
+            "gpg.format=ssh",
+            "-c",
+            &format!("user.signingkey={}", key.display()),
+            "commit",
+            "-S",
+            "-m",
+            "signed v2",
+        ],
+    );
+    let c2 = run_git(&work, &["rev-parse", "HEAD"]);
+    run_git(&work, &["push", "--force", "origin", "main"]);
+    let synced2 = execute_sync(SyncOptions::default(), &guest).await.unwrap();
+    assert_eq!(synced2.repos[0].status, SyncStatus::Updated);
+    assert_eq!(synced2.repos[0].commit.as_deref(), Some(c2.as_str()));
+    assert_eq!(
+        fs::read_to_string(active.join("plans/se/seed-app/note")).unwrap(),
+        "v2"
+    );
+}
+
+#[tokio::test]
 async fn cross_sysroot_exposes_wave1_outputs_read_only_to_wave2() {
     let temp = tempfile::tempdir().unwrap();
     let config = test_config(temp.path());

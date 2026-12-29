@@ -94,7 +94,7 @@ max_concurrent_downloads = 8
 #
 # [[repos]]
 # name = "official"
-# path = "/var/lib/wright/repo"
+# path = "/var/lib/wright/repos/official"
 # [repos.sync]
 # type                 = "git"
 # url                  = "https://example.org/distro/plans.git"

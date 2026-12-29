@@ -7,7 +7,8 @@ use wright_model::version;
 use wright_plan::{LintDiagnostic, LintLevel, PlanIndex, PlanManifest};
 
 use crate::{
-    DepDomain, Result, bootstrap, folio_search_dirs, graph, plan_search_dirs, resolve_targets,
+    DepDomain, Result, bootstrap, enrich_target_not_found, folio_search_dirs, graph,
+    plan_search_dirs, resolve_targets,
 };
 
 /// A plan is absent for repository-wide diagnostics.
@@ -113,7 +114,8 @@ pub fn lint_with_policy(
     let selected: HashSet<PathBuf> = if targets.is_empty() {
         index.catalog()?.paths().map(plan_path).collect()
     } else {
-        resolve_targets(&expanded.plans, &index, &plan_dirs)?
+        resolve_targets(&expanded.plans, &index, &plan_dirs)
+            .map_err(|e| enrich_target_not_found(e, config))?
             .iter()
             .map(|path| plan_path(path))
             .collect()

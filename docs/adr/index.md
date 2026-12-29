@@ -91,3 +91,4 @@
 | [ADR-0087](0087-signed-git-sync-and-transport-policy.md) | Default-encrypted Git sync with native Ed25519 SSHSIG commit verification | Accepted |
 | [ADR-0088](0088-tuf-binary-channels-and-trust-roots.md) | TUF-inspired Ed25519 trust roots, signed binary channels, and anti-rollback state | Accepted |
 | [ADR-0089](0089-repository-and-delivery.md) | Keep repository identity across build locations and targets | Accepted |
+| [ADR-0090](0090-remote-repo-paths-seeded-transitions-and-diagnostics.md) | Separate managed remote plan paths, seeded launch transitions, and read-only sync diagnostics | Accepted |

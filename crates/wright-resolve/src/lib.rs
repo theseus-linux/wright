@@ -16,7 +16,10 @@ mod resolver;
 pub(crate) use ResolveError as WrightError;
 pub use error::{ResolveError, Result, ResultExt};
 pub use lint::{LintFinding, LintReport, lint_dependency_graph_for_targets, lint_with_policy};
-pub use resolver::{folio_search_dirs, plan_search_dirs, resolve_targets, setup_part_store};
+pub use resolver::{
+    enrich_target_not_found, folio_search_dirs, format_missing_target, plan_search_dirs,
+    resolve_targets, setup_part_store, unsynced_remote_repos,
+};
 pub use wright_config::GlobalConfig;
 
 use std::collections::{HashMap, HashSet};
@@ -281,7 +284,8 @@ pub async fn resolve_build_set(
 ) -> Result<ResolvedBuildSet> {
     let plan_dirs = plan_search_dirs(config);
     let index = wright_plan::discovery::PlanIndex::discover(&plan_dirs)?;
-    let plans_to_build = resolve_targets(&targets, &index, &plan_dirs)?;
+    let plans_to_build = resolve_targets(&targets, &index, &plan_dirs)
+        .map_err(|e| enrich_target_not_found(e, config))?;
 
     if plans_to_build.is_empty() {
         return Err(ResolveError::TargetNotFound(
@@ -558,7 +562,8 @@ pub fn create_execution_plan(
 ) -> Result<BuildExecutionPlan> {
     let plan_dirs = plan_search_dirs(config);
     let index = wright_plan::discovery::PlanIndex::discover(&plan_dirs)?;
-    let plans_to_build = resolve_targets(&targets, &index, &plan_dirs)?;
+    let plans_to_build = resolve_targets(&targets, &index, &plan_dirs)
+        .map_err(|e| enrich_target_not_found(e, config))?;
 
     if plans_to_build.is_empty() {
         return Err(WrightError::ValidationError(

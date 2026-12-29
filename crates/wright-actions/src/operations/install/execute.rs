@@ -1816,6 +1816,7 @@ async fn validate_install_targets(
     let plan_dirs = resolve::plan_search_dirs(config);
     let index = wright_plan::discovery::PlanIndex::discover(&plan_dirs)?;
     let plan_paths = crate::resolve::resolve_targets(targets, &index, &plan_dirs)
+        .map_err(|e| crate::resolve::enrich_target_not_found(e, config))
         .map_err(|e| WrightError::context("failed to resolve install targets", e))?;
 
     let mut outdated = Vec::new();
