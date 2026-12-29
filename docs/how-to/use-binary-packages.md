@@ -24,14 +24,14 @@ for deterministic offline or CI deployments.
 ### Signed channel discovery (recommended for installed systems)
 
 Provision the initial verified `theseus-tuf-v1` Ed25519 trust anchor (e.g.
-`/etc/wright/trust/theseus-core.root.json`) from your distribution:
+`/etc/wright/trust/theseus-repo.root.json`) from your distribution:
 
 ```toml
 [binary]
-repo = "theseus-core"
+repo = "theseus-repo"
 base = "https://mirror.example.org/theseus"
 channel = "stable"
-trust_root = "/etc/wright/trust/theseus-core.root.json"
+trust_root = "/etc/wright/trust/theseus-repo.root.json"
 require_plan = "theseus-target-base"
 ```
 
@@ -46,7 +46,7 @@ wright upgrade --binary all
 
 `wright sync --binary` walks `trust/root.v<N>.json` threshold rotations,
 rejects staging mirrors, checks channel expiry and monotonic `seq` against
-durable local state (`/var/lib/wright/binary-state/<repo>.json`), verifies the
+durable local state (`/var/lib/wright/binary-state/<repo>@<arch>.json`), verifies the
 approval and `release.sig.json` signatures, and validates `binary-index.json`.
 `install --binary` and `upgrade --binary` consume only that verified state and
 fail closed if metadata has expired or the release has been revoked. Pass
@@ -62,10 +62,10 @@ directory containing `releases/` for an offline mirror. Optionally keep
 
 ```toml
 [binary]
-repo = "theseus-core"
+repo = "theseus-repo"
 base = "https://mirror.example.org/theseus"
 release = "<approved 64-character lowercase SHA-256>"
-trust_root = "/etc/wright/trust/theseus-core.root.json"
+trust_root = "/etc/wright/trust/theseus-repo.root.json"
 require_plan = "theseus-target-base"
 ```
 
@@ -97,9 +97,16 @@ wright upgrade --binary all
 
 A named upgrade such as `wright upgrade --binary curl` also reconciles
 dependencies and installed consumers affected by updated providers.
-`all` selects installed names present in the release. Existing installation
-origins are retained. Unrelated packages remain installed. A known
-consumer missing from the new release blocks the change.
+`all` follows binary installations and skips external and locally built
+packages. For installations with no recorded build mode, it considers names
+present in the release. A missing tracked package or required consumer stops
+the upgrade. Manual and dependency reasons are preserved.
+
+To change build mode, inspect `wright info --source curl` and preview
+`wright switch --source curl --dry-run` or `wright switch --binary curl --dry-run`.
+Review the affected consumers, then repeat without `--dry-run`. A switch can
+replace the same version when changing mode. It still refuses a downgrade
+or a different known repository.
 
 Wright rejects downgrades, a changed archive at the same revision and
 unprotected changes to locally edited package files in `/etc` and `/boot/efi`. Mount the writable FAT EFI system

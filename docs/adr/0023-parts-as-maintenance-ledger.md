@@ -1,7 +1,8 @@
 ---
 id: ADR-0023
 title: "Parts Are Maintenance-Ledger Artifacts, Not Distribution Products"
-status: accepted
+status: superseded
+superseded_by: ADR-0089
 date: 2026-06-10
 ---
 
@@ -9,7 +10,7 @@ date: 2026-06-10
 
 ## Status
 
-Accepted
+Superseded by [ADR-0089](0089-repository-and-delivery.md). The ledger and provenance remain in use.
 
 ## Context
 

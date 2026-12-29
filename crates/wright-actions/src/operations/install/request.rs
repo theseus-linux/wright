@@ -6,6 +6,8 @@ use wright_part::store::LocalPartStore;
 
 pub struct InstallRequest<'a> {
     pub targets: Vec<String>,
+    /// Explicit transfer to plans, including affected consumers.
+    pub switching: bool,
     /// Forward dependency domain to expand (empty = targets only).
     pub deps: DepDomain,
     /// Reverse-dependency (dependents) domain to expand for deployed parts

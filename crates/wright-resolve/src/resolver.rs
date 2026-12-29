@@ -18,7 +18,7 @@ pub fn folio_search_dirs(config: &GlobalConfig) -> Vec<PathBuf> {
 }
 
 pub fn setup_part_store(config: &GlobalConfig) -> Result<LocalPartStore> {
-    let mut store = LocalPartStore::new();
+    let mut store = LocalPartStore::for_arch(&config.general.arch);
     store.add_search_dir(config.general.parts_dir.clone());
     Ok(store)
 }

@@ -16,7 +16,7 @@ Every command belongs to **exactly one** class, with no mixed-privilege flags:
 
 | Class | Guarantee | Commands |
 |-------|-----------|----------|
-| **System** | Mutates the live/target root and/or the installed-state database; runs crash recovery and migrations (except dry runs). Requires privilege. | `install`, `upgrade`, `remove`, `launch`, `db` |
+| **System** | Mutates the live/target root and/or the installed-state database; runs crash recovery and migrations (except dry runs). Requires privilege. | `install`, `upgrade`, `switch`, `remove`, `launch`, `db` |
 | **Local** | Writes only local build workspaces, part archives, source/CAS caches, plan repositories, logs, or explicit image files. Never mutates live root or `wright.db`, runs no crash recovery. | `build`, `image`, `clean`, `sync` |
 | **Read** | Never writes. Opens the database strictly read-only, creates no files, takes no process lock, runs no migrations or crash recovery. Safe for unprivileged users and concurrent with builds. | `list`, `info`, `doctor`, `lint` |
 
@@ -39,7 +39,7 @@ All global options may appear before or after the subcommand. `-v` and
 
 `--root` semantics are explicit: `launch` populates a target root from host
 plan sources, while read commands (`list`, `info`, `doctor`) and `db` maintenance
-read that target's own plans, parts, and registry. `install`, `upgrade`, and
+read that target's own plans, parts, and registry. `install`, `upgrade`, `switch`, and
 `remove` root their deployment and registry while using host plan sources and
 part inventory unless `--config` overrides them.
 
@@ -94,6 +94,7 @@ wright install zlib --force
 |------|-------------|
 | `-d`, `--deps [link\|runtime\|build\|all]` | Forward dependency domain to expand; omitting the flag follows all domains |
 | `--deps-depth [N]` | Maximum depth for forward dependency expansion (`0` means unlimited; bare `--deps-depth` defaults to `0`) |
+| `--prefer-binary` | For one name, allow a build from the same repository if a verified release lacks that name. All verification and transport errors stop the install. |
 | `--binary` | Resolve package names and dependencies from the [pinned binary repository](../how-to/use-binary-packages.md) |
 | `--no-build` | Deploy pre-built archives from `parts_dir` without forging or expanding dependencies |
 | `--nodeps` | Skip runtime dependency warnings when deploying archives or using `--no-build` |
@@ -106,12 +107,11 @@ wright install zlib --force
 ### `wright upgrade <TARGET...>`
 
 Upgrade installed plans to the latest version along with reverse ABI
-dependents (unless `--no-rdeps` is passed). Use `all` to check every installed
-plan.
+dependents (unless `--no-rdeps` is passed). Use `all` for plans following the selected mode. Binary and source builds require separate upgrade passes.
 
 A plan counts as outdated when its version triple differs, `plan.toml` changed,
 or any bundled local source file changed by content address (ADR-0055). With
-`--no-cache`, `all` selects every installed plan for cold rebuild.
+`--no-cache`, `all` selects every eligible source plan for cold rebuild.
 
 ```bash
 wright upgrade zlib
@@ -136,6 +136,13 @@ wright upgrade --binary all --dry-run
 | `--no-rdeps` | Disable reverse dependency expansion and rebuilds |
 | `--rdeps-depth [N]` | Maximum reverse dependency depth (`0` = unlimited; bare defaults to `1`) |
 | `--no-inhibit-rebuild` | Disable physical ABI probe rebuild inhibition |
+
+### `wright switch (--source | --binary) <TARGET...>`
+
+Transfer installed plans and affected consumers to a configured build
+location. Accepts names or `all`, `-n/--dry-run` and `-y/--yes`. A switch
+preserves installation reasons and rejects known repository changes and
+downgrades. See [Maintaining a mixed system](../explanation/distribution-model.md#maintaining-a-mixed-system).
 
 ### `wright remove <TARGET...>`
 
@@ -403,6 +410,9 @@ overview (version, status, footprint, direct deps, and reverse dependents).
 wright info zlib                      # compact target overview
 wright info zlib --files              # files owned by zlib
 wright info zlib --plan               # recorded sealed plan.toml snapshot
+wright info zlib --source --json      # deployment source and checksums
+wright info ./zlib.wright.tar.zst --source --json  # builder-declared recipe location
+wright info ./zlib.wright.tar.zst --plan           # check and print embedded recipe
 wright info zlib --history            # transaction history for zlib
 wright info --history                 # global transaction history
 wright info /usr/lib/libz.so.1        # auto-detected file owner lookup
@@ -413,7 +423,8 @@ wright info openssl --rdeps=link      # reverse link dependents (one per line)
 | Flag | Description |
 |------|-------------|
 | `--files` | List files recorded as owned by the target |
-| `--plan` | Print the exact `plan.toml` snapshot recorded when sealed (ADR-0033) |
+| `--plan` | Resolve an installed output or plan and verify its saved `plan.toml` before printing it (ADR-0033) |
+| `--source` | Show recorded deployment details offline for one target. JSON returns an object for one part and an array for several. |
 | `--history` | Show transaction history (global when no target is passed) |
 | `--owner` | Explicitly treat arguments as file paths and look up owning parts |
 | `-d`, `--deps [link\|runtime\|build\|all]` | Expand forward dependencies (default output: one plan per line) |
@@ -423,6 +434,28 @@ wright info openssl --rdeps=link      # reverse link dependents (one per line)
 | `--deps-depth [N]` | Maximum forward dependency depth (`0` = unlimited) |
 | `--rdeps-depth [N]` | Maximum reverse dependency depth (`0` = unlimited; bare defaults to `1`) |
 | `--json` | Emit machine-readable JSON output |
+
+With `--source`, `kind` identifies how the output arrived. The separate
+`origin` in the overview records why it was installed.
+
+| Kind | Recorded details |
+|------|------------------|
+| `source` | Selected plan repository and relative path when known. A clean Git checkout also records the selected revision. |
+| `binary` | Repository, release inventory digest and channel when used. If the inventory includes `packages.json`, Wright verifies it against that inventory, repository, architecture and index before recording the source revision and snapshot digest. |
+| `archive` | Local archive or offline pool. An offline pool with a matching plan checksum can identify the selected recipe repository. This does not attest to the builder's Git revision. |
+| `unknown` | No delivery record, including installations predating schema v21. |
+
+An archive path works without a database or a checkout. When the sealing
+repository is known, `.PARTINFO` carries `recipe_repo` and `recipe_path` in
+`[provenance]`. Archive inspection returns those fields as `repo` and `path`
+with `declared: true`. They come from the builder, carry no authenticated
+revision and cannot select an update repository. For archive paths, `--plan`
+compares `.PLANSRC` with the embedded checksum, which checks internal
+consistency only.
+
+The snapshot returned by `--plan` contains only the original `plan.toml`.
+Rebuilding may also require local files, overlays and other inputs listed
+in the plan. A missing repository or revision stays unknown after a sync.
 
 ### `wright doctor [TARGET]`
 

@@ -130,10 +130,14 @@ pub async fn deploy_parts_with_explicit_targets(
     nodeps: bool,
     upcoming_outputs: Option<&HashSet<String>>,
     run_hooks: bool,
-    session: SessionContext,
+    session: impl Into<super::DeploymentSession>,
     ledger_dir: &Path,
 ) -> Result<BTreeMap<String, Deployment>> {
+    let session = session.into();
     let candidates = read_install_candidates(parts)?;
+    for candidate in &candidates {
+        part_store.check_arch(&candidate.partinfo.plan.arch)?;
+    }
     let mut batch = validate_plan_output_batches(db, &candidates, force).await?;
 
     for retired_name in &batch.retire {
@@ -144,7 +148,7 @@ pub async fn deploy_parts_with_explicit_targets(
                 "Retiring stale output '{}'",
                 retired_name
             );
-            remove_part(db, retired_name, root_dir, true, session.clone()).await?;
+            remove_part(db, retired_name, root_dir, true, session.history.clone()).await?;
         }
     }
 
@@ -649,9 +653,10 @@ pub async fn deploy_part_with_origin(
     force: bool,
     origin: Origin,
     run_hooks: bool,
-    session: SessionContext,
+    session: impl Into<super::DeploymentSession>,
     ledger_dir: &Path,
 ) -> Result<()> {
+    let session = session.into();
     let staging_dir = root_dir.join("var/lib/wright/staging");
     let _ = tokio::fs::create_dir_all(&staging_dir).await;
     let temp_dir = tempfile::tempdir_in(&staging_dir)
@@ -659,6 +664,7 @@ pub async fn deploy_part_with_origin(
         .map_err(|e| WrightError::context("failed to create temp dir", e))?;
 
     let (partinfo, part_hash) = archive::extract_part(part_path, temp_dir.path())?;
+    let source = session.source(&partinfo)?;
 
     for replaced_name in &partinfo.replaces {
         if db.get_part(replaced_name).await?.is_some() {
@@ -668,7 +674,7 @@ pub async fn deploy_part_with_origin(
                 new_part = partinfo.name,
                 "Replacing part"
             );
-            remove_part(db, replaced_name, root_dir, true, session.clone()).await?;
+            remove_part(db, replaced_name, root_dir, true, session.history.clone()).await?;
         }
     }
 
@@ -800,7 +806,7 @@ pub async fn deploy_part_with_origin(
         &partinfo.name,
         None,
         Some(&partinfo.plan.version),
-        session,
+        session.history,
         None,
         Some(&part_hash),
     )
@@ -846,13 +852,16 @@ pub async fn deploy_part_with_origin(
     let plan_source = archive::read_plan_source(temp_dir.path());
     let plan_id = ensure_plan_registered(db, &partinfo, plan_source.as_deref(), ledger_dir).await?;
     let part_id = db
-        .insert_part(NewPart {
-            name: &partinfo.name,
-            plan_id,
-            part_hash: Some(part_hash.as_str()),
-            deploy_scripts: hooks_content.as_deref(),
-            origin,
-        })
+        .insert_part_with_source(
+            NewPart {
+                name: &partinfo.name,
+                plan_id,
+                part_hash: Some(part_hash.as_str()),
+                deploy_scripts: hooks_content.as_deref(),
+                origin,
+            },
+            Some(&source),
+        )
         .await?;
 
     super::record_shadowed_files(db, part_id, &shadows, &divert_paths).await?;

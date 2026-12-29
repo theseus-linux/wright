@@ -11,7 +11,7 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-pub const CURRENT_DB_VERSION: u32 = 20;
+pub const CURRENT_DB_VERSION: u32 = 21;
 
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -113,6 +113,11 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 20,
         name: "020_file_ledger_plan_snapshots.sql",
         sql: include_str!("../../migrations/020_file_ledger_plan_snapshots.sql"),
+    },
+    Migration {
+        version: 21,
+        name: "021_part_source.sql",
+        sql: include_str!("../../migrations/021_part_source.sql"),
     },
 ];
 

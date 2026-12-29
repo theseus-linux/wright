@@ -12,7 +12,7 @@ Reference for every key, table, and field in a Wright plan manifest.
 | `epoch` | integer | no | `0` | Version epoch — overrides version comparison when upstream changes versioning scheme |
 | `description` | string | yes | — | Short description (must not be empty) |
 | `license` | string | yes | — | SPDX license identifier |
-| `arch` | string | yes | — | Target architecture (e.g. `x86_64`) |
+| `arch` | string or array of strings | yes | — | One target or a list such as `["x86_64", "aarch64"]`. Wright selects `general.arch` before building. |
 | `url` | string | no | — | Upstream project URL |
 | `maintainer` | string | no | — | Maintainer name and email |
 | `tier` | string | no | — | Dependency tier, checked against the repository's `[tiers]` policy by `wright lint` |
@@ -504,7 +504,7 @@ never moves the file.
 | `epoch` | Must be >= 0 (default 0) |
 | `description` | Must not be empty |
 | `license` | Must not be empty |
-| `arch` | Must not be empty |
+| `arch` | A concrete name or a nonempty list of distinct names. The scalar `"any"` denotes a legacy architecture-independent plan. |
 | `sha256` | Required on `type = "http"` entries (`"SKIP"` allowed during development); not used on `local` or `git` sources |
 
 ## Archive Filename Format

@@ -8,6 +8,8 @@ mod image;
 mod meta;
 mod migrations;
 mod parts;
+mod source;
+pub use source::{PartSource, SourceKind};
 mod plans;
 pub mod registry_query;
 mod reindex;

@@ -5,13 +5,15 @@ use crate::config::GlobalConfig;
 use crate::error::{Diagnostic, Result, WrightError};
 use crate::operations::install::{InstallRequest, execute_install, manifest_part_names};
 use crate::resolve::{DepDomain, MatchPolicy, ResolveOptions, plan_search_dirs, resolve_build_set};
+use wright_model::version::Version;
 use wright_part::store::LocalPartStore;
 use wright_plan::discovery::PlanIndex;
 use wright_plan::manifest::PlanManifest;
-use wright_registry::database::{InstalledDb, PlanRecord, ReadOnlyDb};
+use wright_registry::database::{Origin, PlanRecord, ReadOnlyDb, SourceKind};
 
 pub struct UpgradeRequest<'a> {
     pub targets: Vec<String>,
+    pub switching: bool,
     pub force: bool,
     pub fresh: bool,
     pub no_cache: bool,
@@ -32,6 +34,7 @@ pub struct UpgradeRequest<'a> {
 pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
     let UpgradeRequest {
         mut targets,
+        switching,
         force,
         fresh,
         no_cache,
@@ -49,53 +52,29 @@ pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
         part_store,
     } = request;
 
-    // Handle `all` — find every installed plan that has a newer version
-    // available. With `--no-cache`, `all` means every installed plan: a cold
-    // build must not be filtered down to "already outdated" (ADR-0057).
-    if targets.iter().any(|t| t == "all") {
-        targets = if no_cache {
-            all_installed_plans(config, db_path).await?
-        } else {
-            find_outdated_plans(config, db_path).await?
-        };
-        if targets.is_empty() {
-            if !quiet {
-                if no_cache {
-                    crate::cli_action!(
-                        if dry_run { "dry-run" } else { "done" },
-                        "no installed plans to rebuild"
-                    );
-                } else {
-                    crate::cli_action!(
-                        if dry_run { "dry-run" } else { "done" },
-                        "all plans are up to date"
-                    );
-                }
-            }
-            return Ok(());
-        }
-    } else {
-        // For explicit targets: validate that targets exist and are installed.
-        if force || no_cache {
-            validate_upgrade_targets(&targets, config, db_path).await?;
-        } else {
-            targets = filter_outdated_targets(&targets, config, db_path).await?;
-            if targets.is_empty() {
-                if !quiet {
-                    crate::cli_action!(
-                        if dry_run { "dry-run" } else { "done" },
-                        "specified plans are already up to date"
-                    );
-                }
-                return Ok(());
-            }
-        }
-    }
-
-    if targets.is_empty() {
-        return Err(WrightError::ForgeError(
-            "no targets specified (pass plan names or `all`)".into(),
+    if targets.is_empty() || targets.len() > 1 && targets.iter().any(|t| t == "all") {
+        return Err(WrightError::ValidationError(
+            "expected plan names or all".into(),
         ));
+    }
+    if targets == ["all"] {
+        targets = select_all(config, db_path, switching, no_cache || force).await?;
+    } else if !switching && !force && !no_cache {
+        targets = filter_outdated_targets(&targets, config, db_path).await?;
+    } else {
+        validate_upgrade_targets(&targets, config, db_path).await?;
+    }
+    if targets.is_empty() {
+        if !quiet {
+            crate::cli_action!(
+                if dry_run { "dry-run" } else { "done" },
+                "no source plans selected for update"
+            );
+        }
+        return Ok(());
+    }
+    if switching {
+        targets = installed_consumers(db_path, targets).await?;
     }
 
     // Resolve build set including link reverse-dependencies.
@@ -126,6 +105,27 @@ pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
         .await
         .map_err(|e| WrightError::context("resolve upgrade set", e))?;
 
+    if !switching && !rdeps.is_empty() {
+        // A consumer missing from the current checkout cannot participate in
+        // link expansion. Report it before changing its installed provider.
+        let db = ReadOnlyDb::open_read_only(db_path).await?;
+        let index = PlanIndex::discover(&plan_search_dirs(config))?;
+        for name in &build_set.names {
+            for part in db.get_parts_by_plan(name).await? {
+                for consumer in db.get_dependents(&part.name).await? {
+                    if let Some(owner) = db.get_part_with_plan(&consumer).await?
+                        && index.path_for(&owner.plan_name)?.is_none()
+                    {
+                        return Err(WrightError::ValidationError(format!(
+                            "missing plan for installed consumer {consumer} of {}",
+                            part.name
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
     if build_set.names.is_empty() {
         if !quiet {
             crate::cli_action!(
@@ -139,6 +139,7 @@ pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
     // Run the full install workflow (resolve → preview → forge → seal → deploy)
     // for the resolved set. `--dry-run` reuses the exact same flat preview.
     execute_install(InstallRequest {
+        switching,
         targets: build_set.names.clone(),
         deps: DepDomain::ALL,
         rdeps: DepDomain::empty(),
@@ -227,7 +228,7 @@ async fn validate_upgrade_targets(
     config: &GlobalConfig,
     db_path: &Path,
 ) -> Result<()> {
-    let db = InstalledDb::open(db_path)
+    let db = ReadOnlyDb::open_read_only(db_path)
         .await
         .map_err(|e| WrightError::context("open database", e))?;
 
@@ -244,7 +245,7 @@ async fn validate_upgrade_targets(
             }
         };
 
-        let manifest = match PlanManifest::from_file(&plan_path) {
+        let manifest = match PlanManifest::from_file_for_arch(&plan_path, &config.general.arch) {
             Ok(m) => m,
             Err(e) => {
                 return Err(WrightError::context(
@@ -272,7 +273,7 @@ async fn filter_outdated_targets(
     config: &GlobalConfig,
     db_path: &Path,
 ) -> Result<Vec<String>> {
-    let db = InstalledDb::open(db_path)
+    let db = ReadOnlyDb::open_read_only(db_path)
         .await
         .map_err(|e| WrightError::context("open database", e))?;
 
@@ -290,10 +291,7 @@ async fn filter_outdated_targets(
             }
         };
 
-        let manifest = match PlanManifest::from_file(&plan_path) {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
+        let manifest = PlanManifest::from_file_for_arch(&plan_path, &config.general.arch)?;
 
         // Look up the registered plan record (not a part). For multi-output
         // plans the output parts are named after their `[[output]]` entries
@@ -320,70 +318,150 @@ async fn filter_outdated_targets(
     Ok(outdated)
 }
 
-/// Every installed plan that still has a local `plan.toml`.
-///
-/// A cold `upgrade all` is not filtered by staleness: "all" means all of them
-/// (ADR-0057). Installed plans whose local manifest has disappeared are skipped
-/// — there is nothing to rebuild them from.
-async fn all_installed_plans(config: &GlobalConfig, db_path: &Path) -> Result<Vec<String>> {
-    let db = InstalledDb::open(db_path)
-        .await
-        .map_err(|e| WrightError::context("open database", e))?;
+/// The active checkout cannot describe an old consumer that was removed or
+/// renamed. Use the installed edges as well as the resolver's new link graph.
+async fn installed_consumers(db_path: &Path, mut targets: Vec<String>) -> Result<Vec<String>> {
+    let db = ReadOnlyDb::open_read_only(db_path).await?;
+    let owners: std::collections::HashMap<_, _> = db
+        .list_parts()
+        .await?
+        .into_iter()
+        .map(|p| (p.name, p.plan_name))
+        .collect();
+    let mut selected: HashSet<_> = targets.iter().cloned().collect();
+    let mut i = 0;
+    while i < targets.len() {
+        for part in db.get_parts_by_plan(&targets[i]).await? {
+            for dependent in db.get_dependents(&part.name).await? {
+                let owner = owners.get(&dependent).ok_or_else(|| {
+                    WrightError::ValidationError(format!(
+                        "unresolved installed consumer {dependent}"
+                    ))
+                })?;
+                if selected.insert(owner.clone()) {
+                    targets.push(owner.clone());
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(targets)
+}
 
-    let plans = db
-        .list_plans()
-        .await
-        .map_err(|e| WrightError::context("list plans", e))?;
-
-    let plan_dirs = plan_search_dirs(config);
-    let index = PlanIndex::discover(&plan_dirs)?;
-
+async fn select_all(
+    config: &GlobalConfig,
+    db_path: &Path,
+    switching: bool,
+    rebuild: bool,
+) -> Result<Vec<String>> {
+    let db = ReadOnlyDb::open_read_only(db_path).await?;
+    let index = PlanIndex::discover(&plan_search_dirs(config))?;
     let mut names = Vec::new();
-    for plan in plans {
-        if index.path_for(&plan.name)?.is_some() {
+    for plan in db.list_plans().await? {
+        let parts = db.get_parts_by_plan(&plan.name).await?;
+        if parts.iter().all(|p| p.origin == Origin::External) {
+            continue;
+        }
+        let mut binary = false;
+        let mut tracked = false;
+        for part in parts {
+            if let Some(source) = db.get_part_source(&part.name).await? {
+                binary |= source.kind == SourceKind::Binary;
+                tracked |= source.kind == SourceKind::Source;
+            }
+        }
+        if binary && !switching {
+            continue;
+        }
+        let Some(path) = index.path_for(&plan.name)? else {
+            if switching || tracked {
+                return Err(WrightError::ValidationError(format!(
+                    "missing plan for installed {}",
+                    plan.name
+                )));
+            }
+            tracing::warn!(plan_name = %plan.name, "skipping untracked package without local plan");
+            continue;
+        };
+        let manifest = PlanManifest::from_file_for_arch(&path, &config.general.arch)?;
+        if rebuild || plan_is_outdated(&db, &manifest, &plan).await? {
             names.push(plan.name);
-        } else {
-            tracing::warn!(
-                event = "upgrade.no_local_plan",
-                plan_name = %plan.name,
-                "Skipping installed plan with no local plan.toml in a cold upgrade"
-            );
         }
     }
     Ok(names)
 }
 
-/// Scan every installed plan, compare the deployed record with the current
-/// plan manifest, and return the names of plans that are outdated.
-async fn find_outdated_plans(config: &GlobalConfig, db_path: &Path) -> Result<Vec<String>> {
-    let db = InstalledDb::open(db_path)
-        .await
-        .map_err(|e| WrightError::context("open database", e))?;
-
-    let plans = db
-        .list_plans()
-        .await
-        .map_err(|e| WrightError::context("list plans", e))?;
-
-    let plan_dirs = plan_search_dirs(config);
-    let index = PlanIndex::discover(&plan_dirs)?;
-
-    let mut outdated = Vec::new();
-    for plan in plans {
-        let Some(plan_path) = index.path_for(&plan.name)? else {
-            continue; // no local plan for this installed plan
-        };
-
-        let manifest = match PlanManifest::from_file(&plan_path) {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-
-        if plan_is_outdated(&db, &manifest, &plan).await? {
-            outdated.push(plan.name.clone());
+/// Apply the same checks to explicit targets and every implicit rebuild before
+/// any build or deployment. A plan snapshot embedded in a part is never executed.
+pub(crate) async fn check_candidate(
+    db: &ReadOnlyDb,
+    config: &GlobalConfig,
+    path: &Path,
+    switching: bool,
+) -> Result<()> {
+    let arch = &config.general.arch;
+    let manifest = PlanManifest::from_file_for_arch(path, arch)?;
+    let meta = &manifest.metadata;
+    let name = &meta.name;
+    if switching {
+        crate::operations::doctor::plan_drift::current_source_provenance(&manifest)
+            .map_err(|err| WrightError::context(format!("check source inputs for {name}"), err))?;
+    }
+    let outputs = manifest_part_names(&manifest);
+    if switching {
+        for output in &outputs {
+            if let Some(owner) = db.get_part_with_plan(output).await?
+                && owner.plan_name != *name
+            {
+                return Err(WrightError::ValidationError(format!(
+                    "cannot transfer {name}: output {output} belongs to {}",
+                    owner.plan_name
+                )));
+            }
         }
     }
-    Ok(outdated)
+    let Some(current) = db.get_plan(name).await? else {
+        return Ok(());
+    };
+    let fail = |reason: &str| WrightError::ValidationError(format!("{name}: {reason}"));
+    if current.arch != *arch {
+        return Err(fail("installed architecture differs from build target"));
+    }
+    let version = meta.version.as_deref().unwrap_or("");
+    let order = i64::from(meta.epoch).cmp(&current.epoch);
+    if order.is_lt()
+        || (order.is_eq()
+            && if version == current.version {
+                i64::from(meta.release) < current.release
+            } else {
+                (Version::parse(version)?, i64::from(meta.release))
+                    < (Version::parse(&current.version)?, current.release)
+            })
+    {
+        return Err(fail("refusing to downgrade installed plan"));
+    }
+    let repo_id = super::provenance::plan_repo(config, path)?;
+    for part in db.get_parts_by_plan(name).await? {
+        if part.origin == Origin::External {
+            return Err(fail("cannot take over an external package"));
+        }
+        if switching && !outputs.contains(&part.name) {
+            return Err(fail(&format!("missing installed output {}", part.name)));
+        }
+        if let Some(previous) = db.get_part_source(&part.name).await? {
+            if previous.kind == SourceKind::Binary && !switching {
+                return Err(fail("tracks binary releases; use wright switch --source"));
+            }
+            if let Some(repo) = previous.repo
+                && repo_id.as_ref() != Some(&repo)
+            {
+                return Err(fail(&format!(
+                    "expected plan repository {repo}, refusing repository change"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -832,6 +910,7 @@ arch = "x86_64"
             run_hooks: false,
             dry_run: true,
             assume_yes: true,
+            switching: false,
             resolved_build_set: None,
             inhibit_rebuild: false,
             reject_outdated_targets: true,

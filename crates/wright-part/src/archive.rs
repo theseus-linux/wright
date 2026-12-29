@@ -29,6 +29,10 @@ pub struct PlanMetadata {
 /// source. Parts sealed before ADR-0023 do not carry the section.
 #[derive(Debug, Clone)]
 pub struct Provenance {
+    /// Recipe repository and relative path as declared by the builder.
+    /// Descriptive only. Never use an archive to choose an update source.
+    pub recipe_repo: Option<String>,
+    pub recipe_path: Option<String>,
     /// SHA-256 of the raw plan.toml that produced the part.
     pub plan_checksum: Option<String>,
     /// One line per `[[sources]]` entry: kind, expanded locator, and the
@@ -552,6 +556,14 @@ fn generate_provenance_toml(provenance: &Provenance) -> String {
     if let Some(ref sum) = provenance.plan_checksum {
         toml.push_str(&format!("plan_checksum = \"{}\"\n", sum));
     }
+    for (key, value) in [
+        ("recipe_repo", &provenance.recipe_repo),
+        ("recipe_path", &provenance.recipe_path),
+    ] {
+        if let Some(value) = value {
+            toml.push_str(&format!("{key} = {}\n", toml::Value::String(value.clone())));
+        }
+    }
     if !provenance.source_checksums.is_empty() {
         toml.push_str("source_checksums = [\n");
         for source in &provenance.source_checksums {
@@ -647,6 +659,8 @@ fn parse_partinfo_str(content: &str, source: &str) -> Result<PartInfo> {
 
     #[derive(serde::Deserialize)]
     struct PartInfoProvenance {
+        recipe_repo: Option<String>,
+        recipe_path: Option<String>,
         #[serde(default)]
         plan_checksum: Option<String>,
         #[serde(default)]
@@ -717,6 +731,8 @@ fn parse_partinfo_str(content: &str, source: &str) -> Result<PartInfo> {
             arch: plan_section.arch,
         },
         provenance: parsed.provenance.map(|p| Provenance {
+            recipe_repo: p.recipe_repo,
+            recipe_path: p.recipe_path,
             plan_checksum: p.plan_checksum,
             source_checksums: p.source_checksums,
             wright_version: p.wright_version,
@@ -747,6 +763,8 @@ mod tests {
                 arch: "x86_64".to_string(),
             },
             provenance: Provenance {
+                recipe_repo: None,
+                recipe_path: None,
                 plan_checksum: Some("deadbeef".to_string()),
                 source_checksums: vec![
                     "http https://example.org/demo-1.2.3.tar.gz sha256=abc123".to_string(),

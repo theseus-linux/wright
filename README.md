@@ -1,21 +1,17 @@
 # wright
 
-A from-source package manager for Linux.
+A source-first package manager for Linux.
 
-Wright uses a ship-maintenance metaphor: `plan.toml` defines how to manufacture
-one replacement **part**, the finished `.wright.tar.zst` is that installable
-**part**, and the live machine is the ship that keeps sailing while parts are
-replaced.
+A repository maintains plans. A plan describes how to build one or more
+installable parts. Wright can build them locally or obtain them from a
+verified binary release. Both paths use the same installed registry,
+file ownership checks and recovery machinery.
 
-Wright is **plans-first**: the primary distribution model for packaged
-installations and ordinary users is a signed **remote Git `plans` repository**
-configured under `/etc/wright/repos.d/*.toml` (`wright sync` + local sandboxed
-builds). Built `.wright.tar.zst` parts remain local inventory, rollback, and
-audit artifacts by default, while optional prebuilt binary channels (`--binary`,
-ADR-0084 / ADR-0088) are retained as an opt-in capability when a distribution
-chooses to publish prebuilt parts in the future.
-See [Distribution Model](docs/explanation/distribution-model.md) and
-[Synchronize a plan repository](docs/how-to/sync-repositories.md).
+Use `wright info NAME --source` to see where an installed part came from.
+Preview a change of build location with `wright switch --source NAME -n`
+or `wright switch --binary NAME -n`. See the
+[distribution model](docs/explanation/distribution-model.md) and
+[repository setup](docs/how-to/sync-repositories.md).
 
 ## Features
 

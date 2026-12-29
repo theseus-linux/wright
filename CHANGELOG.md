@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [5.14.0] - 2026-12-29
+
+- Inspect per-output delivery and recipe evidence with `info --source` (registry v21).
+- Transfer installed software with `switch --source` and `switch --binary`. Ordinary upgrades preserve build location and installation reasons.
+- Allow single-name `install --prefer-binary` after a verified catalog miss.
+
+- Select a target from a shared plan’s `arch` array, check archive and installed architectures, isolate signed channel state per target, and expand EFI boot paths at launch.
+
 ## [5.13.0] - 2026-12-29
 
 ### Added

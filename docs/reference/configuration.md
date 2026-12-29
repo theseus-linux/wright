@@ -104,6 +104,10 @@ not configuration and are never read as overrides.
 
 ## Main Config
 
+- `general.arch` selects a single target architecture for a system root. Its default is the architecture of the Wright executable. Set it explicitly for a cross build.
+- `${ARCH}` in `[build.env]` or a plan’s `[options.env]` expands to the selected architecture before stage execution. For example, `TARGET_TRIPLE = "${ARCH}-unknown-linux-musl"` yields `aarch64-unknown-linux-musl` on an AArch64 target.
+- The selected architecture must match the plan, installed registry, local archives, binary index and trust root. Archives marked `any` are accepted by the local store. See [How to build for multiple architectures](../how-to/build-for-multiple-architectures.md).
+
 ```toml
 [general]
 arch = "x86_64"
@@ -243,7 +247,9 @@ It is independent of Git synchronization and local plan directories.
 In channel mode, `wright sync --binary` verifies the `trust/root.v<N>.json`
 chain, `channels/<channel>.json`, `approvals/<id>/approval.json`,
 `releases/<release>/release.sig.json`, and `binary-index.json`, and persists
-durable anti-rollback state in `/var/lib/wright/binary-state/<repo>.json`.
+durable anti-rollback state in `/var/lib/wright/binary-state/<repo>@<arch>.json`.
+Wright reads a legacy `<repo>.json` only for the target in its signed root.
+The next successful sync migrates that state, preserving channel sequence numbers.
 `install --binary` and `upgrade --binary` consume that verified local state
 without contacting the channel pointer implicitly.
 

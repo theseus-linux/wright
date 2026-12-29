@@ -9,6 +9,7 @@ pub mod install;
 pub mod launch;
 pub mod lint;
 pub mod list;
+pub mod provenance;
 pub mod remove;
 pub mod sync;
 pub mod upgrade;

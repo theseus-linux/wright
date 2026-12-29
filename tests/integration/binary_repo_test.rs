@@ -66,6 +66,8 @@ script = "exit 1"
                 arch: "x86_64".into(),
             },
             provenance: Provenance {
+                recipe_repo: None,
+                recipe_path: None,
                 plan_checksum: Some(checksum.clone()),
                 source_checksums: vec![],
                 wright_version: env!("CARGO_PKG_VERSION").into(),
@@ -87,7 +89,7 @@ script = "exit 1"
 
     fn publish(&self, packages: &[Value]) -> PathBuf {
         let index = serde_json::to_vec(&json!({
-            "format": 1, "repo": "theseus-core", "arch": "x86_64", "packages": packages
+            "format": 1, "repo": "theseus-repo", "arch": "x86_64", "packages": packages
         }))
         .unwrap();
         let sums = format!("{}  binary-index.json\n", sha256_bytes(&index));
@@ -108,7 +110,7 @@ script = "exit 1"
         fs::write(
             &self.test.config,
             format!(
-                "{}\n[binary]\nrepo = \"theseus-core\"\nbase = {:?}\nrelease = \"{release}\"\n",
+                "{}\n[binary]\nrepo = \"theseus-repo\"\nbase = {:?}\nrelease = \"{release}\"\n",
                 self.config, base,
             ),
         )
@@ -264,6 +266,18 @@ fn binary_requires_matching_installed_system_when_configured() {
     .unwrap();
     repo.run("install", "demo", "-y", false);
     assert!(!repo.test.root.join("usr/share/demo").exists());
+    local_recipe(&repo, "extra", 1, &[]);
+    let res = repo.test.run(&[
+        "--root",
+        repo.test.root.to_str().unwrap(),
+        "install",
+        "--prefer-binary",
+        "extra",
+        "-y",
+    ]);
+    assert!(!res.status.success());
+    assert!(String::from_utf8_lossy(&res.stderr).contains("installed base plan target-base"));
+    assert!(!repo.test.root.join("usr/share/extra").exists());
 }
 
 #[test]
@@ -382,7 +396,9 @@ mod tuf_channel_tests {
                 Value::Null => out.extend_from_slice(b"null"),
                 Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
                 Value::Number(n) => out.extend_from_slice(n.to_string().as_bytes()),
-                Value::String(s) => out.extend_from_slice(serde_json::to_string(s).unwrap().as_bytes()),
+                Value::String(s) => {
+                    out.extend_from_slice(serde_json::to_string(s).unwrap().as_bytes())
+                }
                 Value::Array(items) => {
                     out.push(b'[');
                     for (i, item) in items.iter().enumerate() {
@@ -457,7 +473,7 @@ mod tuf_channel_tests {
         // Root v1
         let root_v1_signed = json!({
             "format": 1, "kind": "root", "version": 1,
-            "repo": "theseus-core", "arch": "x86_64", "mirror": mirror_url,
+            "repo": "theseus-repo", "arch": "x86_64", "mirror": mirror_url,
             "issued": now - 60, "expires": now + 86400 * 30, "max_channel_ttl": 14 * 86400,
             "keys": {
                 r1_id.clone(): {"type": "ed25519", "public": r1_pub},
@@ -487,7 +503,7 @@ mod tuf_channel_tests {
                                expires: i64|
          -> (String, String, Value) {
             let index = serde_json::to_vec(&json!({
-                "format": 2, "repo": "theseus-core", "arch": "x86_64", "packages": packages
+                "format": 2, "repo": "theseus-repo", "arch": "x86_64", "packages": packages
             }))
             .unwrap();
             let sums = format!("{}  binary-index.json\n", sha256_bytes(&index));
@@ -506,27 +522,30 @@ mod tuf_channel_tests {
             }
             let rel_sig = sign_envelope(
                 "release",
-                json!({"format": 1, "kind": "release", "repo": "theseus-core", "arch": "x86_64", "release": release_id}),
+                json!({"format": 1, "kind": "release", "repo": "theseus-repo", "arch": "x86_64", "release": release_id}),
                 &[&rel_kp],
             );
             write_json(&rdir.join("release.sig.json"), &rel_sig);
 
             let app_signed = json!({
-                "format": 1, "kind": "approval", "repo": "theseus-core", "arch": "x86_64",
+                "format": 1, "kind": "approval", "repo": "theseus-repo", "arch": "x86_64",
                 "mirror": mirror_url, "channel": "stable", "seq": seq, "previous": prev,
                 "issued": issued, "expires": expires, "release": release_id,
                 "release_signers": [rel_id.clone()],
-                "report": {"format": 1, "repo": "theseus-core", "arch": "x86_64", "status": "PASS",
+                "report": {"format": 1, "repo": "theseus-repo", "arch": "x86_64", "status": "PASS",
                            "release": release_id, "profiles": {"minimal": 1, "core": 1, "desktop": 1},
                            "upgrade_from": null},
                 "reproduced_by": 2
             });
             let aid = sha256_bytes(&canonical(&app_signed));
             let app_env = sign_envelope("approval", app_signed, &[app_kp]);
-            write_json(&base.join(format!("approvals/{aid}/approval.json")), &app_env);
+            write_json(
+                &base.join(format!("approvals/{aid}/approval.json")),
+                &app_env,
+            );
 
             let ch_signed = json!({
-                "format": 1, "kind": "channel", "repo": "theseus-core", "arch": "x86_64",
+                "format": 1, "kind": "channel", "repo": "theseus-repo", "arch": "x86_64",
                 "mirror": mirror_url, "channel": "stable", "root_version": root_ver,
                 "seq": seq, "approval_id": aid, "release": release_id,
                 "issued": issued, "expires": expires
@@ -540,14 +559,15 @@ mod tuf_channel_tests {
         fs::write(
             &repo.test.config,
             format!(
-                "{}\n[binary]\nrepo = \"theseus-core\"\nbase = {:?}\nchannel = \"stable\"\ntrust_root = {:?}\n",
+                "{}\n[binary]\nrepo = \"theseus-repo\"\nbase = {:?}\nchannel = \"stable\"\ntrust_root = {:?}\n",
                 repo.config, base, anchor_path
             ),
         )
         .unwrap();
 
         let pkg1 = repo.package("demo", 1, &[], "v1");
-        let (rel1, aid1, ch1_env) = publish_release(&[pkg1], 1, None, 1, &app1, now - 60, now + 86400);
+        let (rel1, aid1, ch1_env) =
+            publish_release(&[pkg1], 1, None, 1, &app1, now - 60, now + 86400);
 
         // 1. Before `wright sync --binary`, install MUST fail closed (No Magic Behavior!).
         repo.run("install", "demo", "-y", false);
@@ -578,13 +598,18 @@ mod tuf_channel_tests {
         let sync1_json: Value = serde_json::from_slice(&sync1.stdout).unwrap();
         assert_eq!(sync1_json["status"], "updated");
         assert_eq!(sync1_json["reproduced_by"], 2);
+        // Simulate the unqualified state path written by older clients.
+        let states = repo.test.root.join("var/lib/wright/binary-state");
+        let state = states.join("theseus-repo@x86_64.json");
+        let legacy = states.join("theseus-repo.json");
+        fs::rename(&state, &legacy).unwrap();
         repo.run("install", "demo", "-y", true);
         repo.check("demo", Origin::Manual, "v1").await;
 
         // 4. Rotate Root v1 -> v2 (new root2 + new approval key app2) and publish seq=2!
         let root_v2_signed = json!({
             "format": 1, "kind": "root", "version": 2,
-            "repo": "theseus-core", "arch": "x86_64", "mirror": mirror_url,
+            "repo": "theseus-repo", "arch": "x86_64", "mirror": mirror_url,
             "issued": now - 30, "expires": now + 86400 * 30, "max_channel_ttl": 14 * 86400,
             "keys": {
                 r2_id.clone(): {"type": "ed25519", "public": r2_pub},
@@ -617,6 +642,9 @@ mod tuf_channel_tests {
         let sync2_json: Value = serde_json::from_slice(&sync2.stdout).unwrap();
         assert_eq!(sync2_json["root_version"], 2);
         assert_eq!(sync2_json["seq"], 2);
+        assert_eq!(sync2_json["previous_seq"], 1);
+        assert!(state.is_file());
+        assert!(!legacy.exists());
         assert_eq!(sync2_json["release"], rel2);
 
         repo.run("upgrade", "all", "-y", true);
@@ -659,7 +687,7 @@ mod tuf_channel_tests {
         // 7. Root v3 revokes rel2 -> sync rejects AND pinned mode with trust_root rejects!
         let root_v3_signed = json!({
             "format": 1, "kind": "root", "version": 3,
-            "repo": "theseus-core", "arch": "x86_64", "mirror": mirror_url,
+            "repo": "theseus-repo", "arch": "x86_64", "mirror": mirror_url,
             "issued": now - 10, "expires": now + 86400 * 30, "max_channel_ttl": 14 * 86400,
             "keys": {
                 r2_id.clone(): {"type": "ed25519", "public": r2_pub},
@@ -692,17 +720,239 @@ mod tuf_channel_tests {
         fs::write(
             &repo.test.config,
             format!(
-                "{}\n[binary]\nrepo = \"theseus-core\"\nbase = {:?}\nrelease = \"{rel2}\"\ntrust_root = {:?}\n",
+                "{}\n[binary]\nrepo = \"theseus-repo\"\nbase = {:?}\nrelease = \"{rel2}\"\ntrust_root = {:?}\n",
                 repo.config, base, v3_anchor
             ),
         )
         .unwrap();
         repo.run("upgrade", "all", "--dry-run", false);
-        let doc = repo.test.run(&[
-            "--root",
-            repo.test.root.to_str().unwrap(),
-            "doctor",
-        ]);
-        assert!(!doc.status.success(), "doctor must fail when pinned release is revoked");
+        let doc = repo
+            .test
+            .run(&["--root", repo.test.root.to_str().unwrap(), "doctor"]);
+        assert!(
+            !doc.status.success(),
+            "doctor must fail when pinned release is revoked"
+        );
     }
+}
+
+#[test]
+fn source_is_bound_to_authenticated_metadata_and_survives_offline() {
+    let repo = Mirror::new();
+    let app = repo.package("demo", 1, &[], "v1");
+    let dir = repo.publish(std::slice::from_ref(&app));
+    let old = dir.file_name().unwrap().to_str().unwrap().to_owned();
+    let index_hash = sha256_file(&dir.join("binary-index.json")).unwrap();
+    let metadata = serde_json::to_vec(&json!({
+        "format": 1, "repo": "theseus-repo", "arch": "x86_64",
+        "index_sha256": index_hash,
+        "inputs": {"core": {"revision": "b".repeat(40), "sha256": "c".repeat(64)}}
+    }))
+    .unwrap();
+    let sums = format!(
+        "{index_hash}  binary-index.json\n{}  packages.json\n",
+        sha256_bytes(&metadata)
+    );
+    fs::write(dir.join("SHA256SUMS"), &sums).unwrap();
+    let release = sha256_bytes(sums.as_bytes());
+    let new = dir.with_file_name(&release);
+    fs::rename(&dir, &new).unwrap();
+    let config = fs::read_to_string(&repo.test.config).unwrap();
+    fs::write(&repo.test.config, config.replace(&old, &release)).unwrap();
+    // An advertised descriptor cannot be missing or corrupted, even when
+    // every archive still matches the index.
+    repo.run("install", "demo", "-y", false);
+    fs::write(new.join("packages.json"), b"{}").unwrap();
+    repo.run("install", "demo", "-y", false);
+    assert!(!repo.test.root.join("usr/share/demo").exists());
+    fs::write(new.join("packages.json"), metadata).unwrap();
+    repo.run("install", "demo", "-y", true);
+    fs::remove_dir_all(new).unwrap();
+    fs::write(&repo.test.config, &repo.config).unwrap();
+    let root = repo.test.root.to_str().unwrap();
+    let info = |flag| {
+        let output = repo
+            .test
+            .run_ok(&["--root", root, "info", "demo", flag, "--json"]);
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let source = info("--source");
+    assert_eq!(source["kind"], "binary");
+    assert_eq!(source["arch"], "x86_64");
+    assert_eq!(source["repo"], "theseus-repo");
+    assert_eq!(source["revision"], "b".repeat(40));
+    assert_eq!(source["snapshot"], "c".repeat(64));
+    assert_eq!(source["release"], release);
+    assert_eq!(source["part_hash"], app["sha256"]);
+    assert_eq!(source["plan_checksum"], app["plan_checksum"]);
+    let plan = info("--plan");
+    assert_eq!(plan["checksum"], app["plan_checksum"]);
+    assert_eq!(plan["plan"], "demo");
+    assert!(plan["source"].as_str().unwrap().contains("name = \"demo\""));
+}
+
+#[test]
+fn bare_archive_does_not_inherit_configured_repository() {
+    let repo = Mirror::new();
+    let pkg = repo.package("demo", 1, &[], "manual");
+    let dir = repo.publish(std::slice::from_ref(&pkg));
+    let archive = dir.join("parts").join(format!(
+        "{}.wright.tar.zst",
+        pkg["sha256"].as_str().unwrap()
+    ));
+    let root = repo.test.root.to_str().unwrap();
+    repo.test
+        .run_ok(&["--root", root, "install", archive.to_str().unwrap()]);
+    let output = repo
+        .test
+        .run_ok(&["--root", root, "info", "demo", "--source", "--json"]);
+    let source: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(source["kind"], "archive");
+    assert!(source["repo"].is_null());
+    assert!(source["revision"].is_null());
+    assert!(source["release"].is_null());
+}
+
+fn local_recipe(repo: &Mirror, name: &str, release: u32, deps: &[&str]) {
+    let base = repo.test.dir.path().join("plans");
+    fs::write(base.join("repo.toml"), "name = \"theseus-repo\"\n").unwrap();
+    let dir = base.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("plan.toml"),
+        format!(
+            r#"
+name = "{name}"
+version = "1.0"
+release = {release}
+arch = ["x86_64", "aarch64"]
+description = "Local build"
+license = "MIT"
+
+[[output]]
+name = "{name}"
+runtime_deps = {deps:?}
+
+[pipeline.staging]
+executor = "sh"
+isolation = "none"
+script = "mkdir -p $STAGING_DIR/usr/share && echo local > $STAGING_DIR/usr/share/{name}"
+"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        repo.test.dir.path().join("executors/sh.toml"),
+        "[executor]\nname = \"sh\"\ncommand = \"/bin/sh\"\nargs = [\"-eu\"]\n",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn switch_round_trip_includes_installed_consumers_and_preserves_reasons() {
+    let repo = Mirror::new();
+    let root = repo.test.root.to_str().unwrap();
+    repo.publish(&[
+        repo.package("demo", 1, &["libdemo"], "official"),
+        repo.package("libdemo", 1, &[], "lib"),
+    ]);
+    repo.run("install", "demo", "-y", true);
+    local_recipe(&repo, "libdemo", 1, &[]);
+    // An installed consumer whose recipe has vanished must block even the preview.
+    let preview = ["--root", root, "switch", "--source", "libdemo", "-n"];
+    assert!(!repo.test.run(&preview).status.success());
+    local_recipe(&repo, "demo", 1, &["libdemo"]);
+    repo.test.run_ok(&preview);
+    repo.check("libdemo", Origin::Dependency, "lib").await;
+    repo.test.run_ok(&["--root", root, "upgrade", "all", "-y"]);
+    repo.check("demo", Origin::Manual, "official").await;
+    repo.test
+        .run_ok(&["--root", root, "switch", "--source", "libdemo", "-y"]);
+    repo.check("libdemo", Origin::Dependency, "local\n").await;
+    repo.check("demo", Origin::Manual, "local\n").await;
+    repo.run("upgrade", "all", "-y", true);
+    repo.check("demo", Origin::Manual, "local\n").await;
+    repo.run("switch", "all", "--dry-run", true);
+    repo.check("demo", Origin::Manual, "local\n").await;
+    repo.run("switch", "libdemo", "-y", true);
+    repo.check("libdemo", Origin::Dependency, "lib").await;
+    repo.check("demo", Origin::Manual, "official").await;
+}
+
+#[tokio::test]
+async fn switch_preflight_rejects_downgrade_shadow_and_missing_build_inputs() {
+    let repo = Mirror::new();
+    let root = repo.test.root.to_str().unwrap();
+    repo.publish(&[repo.package("demo", 2, &[], "official")]);
+    repo.run("install", "demo", "-y", true);
+    let preview = ["--root", root, "switch", "--source", "all", "-n"];
+    local_recipe(&repo, "demo", 1, &[]);
+    let plans = repo.test.dir.path().join("plans");
+    assert!(!repo.test.run(&preview).status.success());
+    local_recipe(&repo, "demo", 2, &[]);
+    repo.test.run_ok(&preview);
+    fs::write(plans.join("repo.toml"), "name = \"other\"\n").unwrap();
+    assert!(!repo.test.run(&preview).status.success());
+    local_recipe(&repo, "demo", 2, &[]);
+    let plan = plans.join("demo/plan.toml");
+    fs::write(
+        &plan,
+        fs::read_to_string(&plan).unwrap()
+            + "\n[[sources]]\ntype = \"local\"\npath = \"missing.patch\"\n",
+    )
+    .unwrap();
+    assert!(!repo.test.run(&preview).status.success());
+    repo.check("demo", Origin::Manual, "official").await;
+}
+
+#[tokio::test]
+async fn prefer_binary_only_builds_after_verified_absence() {
+    let repo = Mirror::new();
+    let root = repo.test.root.to_str().unwrap();
+    let dir = repo.publish(&[repo.package("demo", 1, &[], "official")]);
+    local_recipe(&repo, "demo", 1, &[]);
+    local_recipe(&repo, "extra", 1, &[]);
+    local_recipe(&repo, "more", 1, &[]);
+    let install = |name: &str| {
+        repo.test
+            .run(&["--root", root, "install", "--prefer-binary", name, "-y"])
+    };
+    assert!(install("demo").status.success());
+    repo.check("demo", Origin::Manual, "official").await;
+    assert!(install("extra").status.success());
+    repo.check("extra", Origin::Manual, "local\n").await;
+    fs::write(dir.join("binary-index.json"), "{}").unwrap();
+    assert!(!install("more").status.success());
+    assert!(!repo.test.root.join("usr/share/more").exists());
+}
+
+#[tokio::test]
+async fn switch_retry_reconciles_a_consumer_after_a_failed_build() {
+    let repo = Mirror::new();
+    let root = repo.test.root.to_str().unwrap();
+    repo.publish(&[
+        repo.package("demo", 1, &["libdemo"], "official"),
+        repo.package("libdemo", 1, &[], "lib"),
+    ]);
+    repo.run("install", "demo", "-y", true);
+    local_recipe(&repo, "libdemo", 1, &[]);
+    local_recipe(&repo, "demo", 1, &["libdemo"]);
+    let manifest = repo.test.dir.path().join("plans/demo/plan.toml");
+    let marker = repo.test.dir.path().join("allow");
+    let text = fs::read_to_string(&manifest).unwrap().replace(
+        "mkdir -p",
+        &format!("test -f {} || exit 1; mkdir -p", marker.display()),
+    );
+    fs::write(manifest, text).unwrap();
+    let request = ["--root", root, "switch", "--source", "libdemo", "-y"];
+    assert!(!repo.test.run(&request).status.success());
+    repo.check("demo", Origin::Manual, "official").await;
+    fs::write(marker, "ready").unwrap();
+    repo.test.run_ok(&request);
+    repo.check("libdemo", Origin::Dependency, "local\n").await;
+    repo.check("demo", Origin::Manual, "local\n").await;
+    // The requested consumer also needs a matching prebuilt provider.
+    repo.run("switch", "demo", "-y", true);
+    repo.check("libdemo", Origin::Dependency, "lib").await;
+    repo.check("demo", Origin::Manual, "official").await;
 }

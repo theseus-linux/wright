@@ -179,3 +179,93 @@ async fn upgrade_registers_new_snapshot_and_retains_old() {
     let plan = db.get_plan("snap").await.unwrap().unwrap();
     assert_eq!(plan.plan_checksum.as_deref(), Some(checksum_v2));
 }
+
+#[tokio::test]
+async fn info_accepts_split_output_and_rejects_corrupted_snapshot() {
+    use super::support::TestRoot;
+    use wright::database::NewPlanProvenance;
+    let test = TestRoot::new();
+    test.seed(&[("sdk", &["sdk-lib", "sdk-bin"])]).await;
+    let raw = "name = \"sdk\"\n";
+    let digest = wright::util::checksum::sha256_bytes(raw.as_bytes());
+    let db = InstalledDb::open(&test.db_path).await.unwrap();
+    let plan = db.get_plan("sdk").await.unwrap().unwrap();
+    db.set_plan_provenance(
+        plan.id,
+        NewPlanProvenance {
+            plan_checksum: Some(&digest),
+            source_checksums: &[],
+            wright_version: "test",
+            isolation: "strict",
+        },
+    )
+    .await
+    .unwrap();
+    drop(db);
+    let dir = test.dir.path().join("ledger");
+    ledger::record_plan_snapshot(&dir, "sdk", &digest, raw, None).unwrap();
+    for target in ["sdk-lib", "sdk:sdk-bin", "sdk:*"] {
+        let out = test.run_ok(&["info", target, "--plan", "--json"]);
+        let info: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(info["plan"], "sdk");
+        assert_eq!(info["checksum"], digest);
+        assert_eq!(info["source"], raw);
+    }
+    let out = test.run_ok(&["info", "sdk-lib", "--source", "--json"]);
+    let info: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(info["kind"], "unknown");
+    assert_eq!(info["plan"], "sdk");
+    assert_eq!(info["part"], "sdk-lib");
+    let snapshot = std::fs::read_dir(dir.join("sdk/snapshots"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(snapshot, "corrupt").unwrap();
+    assert!(!test.run(&["info", "sdk-lib", "--plan"]).status.success());
+}
+
+#[tokio::test]
+async fn inspect_standalone_archive_without_trusting_its_builder() {
+    let test = super::support::TestRoot::new();
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("repo.toml"), "name = \"recipes\"\n").unwrap();
+    let dir = repo.path().join("plans/snap");
+    std::fs::create_dir_all(&dir).unwrap();
+    let plan = write_plan(&dir, 1);
+    let raw = std::fs::read(&plan).unwrap();
+    let archive = seal_archive(&PlanManifest::from_file(&plan).unwrap());
+    drop(repo);
+    let path = archive.to_str().unwrap();
+    let out = test.run_ok(&["info", path, "--source", "--json"]);
+    let record: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(record["part"], "snap");
+    assert_eq!(record["kind"], "archive");
+    assert_eq!(record["declared"], true);
+    assert_eq!(record["repo"], "recipes");
+    assert_eq!(record["path"], "plans/snap/plan.toml");
+    assert!(record["revision"].is_null());
+    assert_eq!(
+        record["part_hash"],
+        wright::util::checksum::sha256_file(&archive).unwrap()
+    );
+    assert_eq!(test.run_ok(&["info", path, "--plan"]).stdout, raw);
+    assert!(!test.db_path.exists());
+
+    let db = InstalledDb::open_in_memory().await.unwrap();
+    transaction::deploy_part(
+        &db,
+        &archive,
+        test.root(),
+        false,
+        session(),
+        &test.dir.path().join("ledger"),
+    )
+    .await
+    .unwrap();
+    let source = db.get_part_source("snap").await.unwrap().unwrap();
+    assert_eq!(source.repo, None);
+    assert_eq!(source.path, None);
+    std::fs::remove_file(archive).unwrap();
+}

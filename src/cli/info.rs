@@ -17,6 +17,8 @@ Examples:
   wright info zlib                     # compact target overview
   wright info zlib --files             # files owned by zlib
   wright info zlib --plan              # recorded sealed plan.toml snapshot
+  wright info zlib --source            # installed repository and release provenance
+  wright info ./zlib.wright.tar.zst --source # archive declarations, without installation
   wright info zlib --history           # transaction history for zlib
   wright info --history                # global transaction history
   wright info /usr/lib/libz.so.1       # auto-detected file owner lookup
@@ -28,7 +30,7 @@ Examples:
     long_about = "Inspect targets, file ownership, sealed plan snapshots, transaction history, and dependency graphs.\n\n\
                   Without mode flags, filesystem paths (starting with `/`, `./`, or `../`) look up \
                   the owning part while plan/output identifiers print a compact overview. Use \
-                  `--files`, `--plan`, `--history`, `--owner`, or `--deps`/`--rdeps`/`--tree` to \
+                  `--files`, `--plan`, `--source`, `--history`, `--owner`, or `--deps`/`--rdeps`/`--tree` to \
                   select a specific view.",
     after_help = WRIGHT_INFO_AFTER_HELP
 )]
@@ -44,6 +46,10 @@ pub struct InfoArgs {
     /// Print the sealed plan.toml snapshot recorded for the target
     #[arg(long, conflicts_with_all = ["files", "history", "owner", "deps", "rdeps", "tree", "deps_depth", "rdeps_depth"])]
     pub plan: bool,
+
+    /// Show installed provenance or the source declared by a part archive
+    #[arg(long, conflicts_with_all = ["files", "plan", "history", "owner", "deps", "rdeps", "tree", "deps_depth", "rdeps_depth"])]
+    pub source: bool,
 
     /// Show transaction history (global when no target is given)
     #[arg(long, conflicts_with_all = ["files", "plan", "owner", "deps", "rdeps", "tree", "deps_depth", "rdeps_depth"])]
@@ -130,6 +136,7 @@ pub async fn run(args: InfoArgs, ctx: &Context<'_>) -> Result<()> {
     if args.owner
         || (!args.files
             && !args.plan
+            && !args.source
             && !is_dep_mode(&args)
             && args.targets.iter().all(|t| looks_like_file_path(t)))
     {
@@ -147,6 +154,28 @@ pub async fn run(args: InfoArgs, ctx: &Context<'_>) -> Result<()> {
         let db = ctx.open_read_only().await?;
         return crate::operations::info::files::execute_files(&db, &args.targets[0], args.json)
             .await;
+    }
+
+    if (args.source || args.plan)
+        && let [target] = args.targets.as_slice()
+        && (looks_like_file_path(target) || target.ends_with(".wright.tar.zst"))
+    {
+        let path = std::path::Path::new(target);
+        return if args.source {
+            crate::operations::info::source::execute_archive(path, args.json)
+        } else {
+            crate::operations::info::plan::execute_archive(path, args.json)
+        };
+    }
+
+    if args.source {
+        let [target] = args.targets.as_slice() else {
+            return Err(WrightError::ValidationError(
+                "`wright info --source` expects a single target".into(),
+            ));
+        };
+        let db = ctx.open_read_only().await?;
+        return crate::operations::info::source::execute_source(&db, target, args.json).await;
     }
 
     if args.plan {

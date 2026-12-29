@@ -263,7 +263,16 @@ pub(crate) fn source_cache_path(
                 .unwrap_or_else(|| source_cache_filename(&manifest.metadata.name, &processed_path))
         }
     };
-    Some(cache_dir.join(filename))
+    // Pinned downloads are verified against their digest, and Git snapshot
+    // names include the resolved URL/ref. Mutable inputs need separate names.
+    let arch = &manifest.metadata.arch;
+    let mutable = matches!(source, Source::Local(_))
+        || matches!(source, Source::Http(http) if http.sha256 == "SKIP");
+    if mutable && arch != "x86_64" {
+        Some(cache_dir.join(format!("@{arch}-{filename}")))
+    } else {
+        Some(cache_dir.join(filename))
+    }
 }
 
 /// Cache entries whose content is provable: `http` sources with a concrete

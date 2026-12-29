@@ -92,7 +92,10 @@ pub(super) fn load_allowed_signers(sync: &RepoSyncConfig) -> Result<BTreeSet<[u8
 
 fn load_signers_file(path: &Path, out: &mut BTreeSet<[u8; 32]>) -> Result<()> {
     let meta = fs::symlink_metadata(path).map_err(|e| {
-        WrightError::context(format!("cannot inspect allowed_signers_file {}", path.display()), e)
+        WrightError::context(
+            format!("cannot inspect allowed_signers_file {}", path.display()),
+            e,
+        )
     })?;
     if !meta.is_file() {
         return Err(invalid(format!(
@@ -101,7 +104,10 @@ fn load_signers_file(path: &Path, out: &mut BTreeSet<[u8; 32]>) -> Result<()> {
         )));
     }
     let text = fs::read_to_string(path).map_err(|e| {
-        WrightError::context(format!("cannot read allowed_signers_file {}", path.display()), e)
+        WrightError::context(
+            format!("cannot read allowed_signers_file {}", path.display()),
+            e,
+        )
     })?;
     for line in text.lines() {
         let trimmed = line.trim();
@@ -119,9 +125,9 @@ pub(super) fn verify_commit_signature(
     commit_id: gix::ObjectId,
     allowed_signers: &BTreeSet<[u8; 32]>,
 ) -> Result<[u8; 32]> {
-    let obj = repo
-        .find_object(commit_id)
-        .map_err(|e| WrightError::context("cannot read commit object for signature verification", e))?;
+    let obj = repo.find_object(commit_id).map_err(|e| {
+        WrightError::context("cannot read commit object for signature verification", e)
+    })?;
     if obj.kind != gix::object::Kind::Commit {
         return Err(invalid("target git object is not a commit"));
     }
@@ -142,7 +148,9 @@ pub(crate) fn verify_raw_commit_bytes(
         return Err(invalid("SSH signature reserved field must be empty"));
     }
     if !allowed_signers.contains(&parsed.pubkey) {
-        return Err(invalid("commit signature is not from an authorized Ed25519 signer"));
+        return Err(invalid(
+            "commit signature is not from an authorized Ed25519 signer",
+        ));
     }
     let digest: Vec<u8> = match parsed.hash_algorithm.as_slice() {
         b"sha512" => Sha512::digest(&payload).to_vec(),
@@ -209,7 +217,9 @@ fn split_commit_gpgsig(raw: &[u8]) -> Result<(Vec<u8>, String)> {
     }
 
     if !found_gpgsig {
-        return Err(invalid("target git commit is unsigned (missing gpgsig header)"));
+        return Err(invalid(
+            "target git commit is unsigned (missing gpgsig header)",
+        ));
     }
 
     let mut payload = Vec::with_capacity(raw.len());
@@ -397,7 +407,10 @@ mod tests {
         let mut pk_blob = Vec::new();
         write_ssh_string(&mut pk_blob, SSH_ED25519_TYPE);
         write_ssh_string(&mut pk_blob, &pk);
-        let ssh_line = format!("maintainer@example.invalid ssh-ed25519 {} comment", BASE64.encode(&pk_blob));
+        let ssh_line = format!(
+            "maintainer@example.invalid ssh-ed25519 {} comment",
+            BASE64.encode(&pk_blob)
+        );
         assert_eq!(parse_ed25519_signer(&ssh_line).unwrap(), pk);
 
         for alg in [b"sha512".as_slice(), b"sha256".as_slice()] {

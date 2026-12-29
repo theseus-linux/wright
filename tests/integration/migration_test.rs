@@ -36,5 +36,39 @@ async fn installed_db_open_handles_preseeded_v1_schema() {
     assert!(db.is_ok(), "InstalledDb::open failed: {:?}", db.err());
     drop(db);
 
-    assert_eq!(get_user_version(&db_path), 20);
+    assert_eq!(get_user_version(&db_path), 21);
+}
+
+#[tokio::test]
+async fn reads_v20_without_writing_and_migrates_on_next_write() {
+    use wright::database::{NewPart, NewPlan, ReadOnlyDb};
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("wright.db");
+    let db = InstalledDb::open(&path).await.unwrap();
+    let plan_id = db
+        .insert_plan(NewPlan {
+            name: "demo",
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    db.insert_part(NewPart {
+        name: "demo",
+        plan_id,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    drop(db);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("ALTER TABLE parts DROP COLUMN part_source; PRAGMA user_version=20;")
+        .unwrap();
+    drop(conn);
+    let old = ReadOnlyDb::open_read_only(&path).await.unwrap();
+    assert!(old.get_part("demo").await.unwrap().is_some());
+    assert!(old.get_part_source("demo").await.unwrap().is_none());
+    assert_eq!(get_user_version(&path), 20);
+    let migrated = InstalledDb::open(&path).await.unwrap();
+    assert!(migrated.get_part_source("demo").await.unwrap().is_none());
+    assert_eq!(get_user_version(&path), 21);
 }

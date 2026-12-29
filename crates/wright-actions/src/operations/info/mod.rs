@@ -3,6 +3,7 @@ pub mod files;
 pub mod history;
 pub mod owner;
 pub mod plan;
+pub mod source;
 
 use std::collections::BTreeSet;
 
@@ -26,6 +27,8 @@ struct PartInfoRecord {
     epoch: i64,
     arch: String,
     origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<wright_registry::database::PartSource>,
     installed_at: Option<String>,
     files: usize,
     size_bytes: u64,
@@ -78,7 +81,8 @@ pub async fn execute_info_overview(
 
         if !found_in_db {
             let index = crate::operations::targets::plan_index(config)?;
-            let manifest = crate::operations::targets::load_manifest(target, &index)?;
+            let manifest =
+                crate::operations::targets::load_manifest(target, &index, &config.general.arch)?;
             records.push(collect_uninstalled_record(&manifest));
         }
     }
@@ -152,6 +156,7 @@ async fn collect_installed_record(db: &ReadOnlyDb, part: &PartWithPlan) -> Resul
         epoch: part.epoch,
         arch: part.arch.clone(),
         origin: Some(part.origin.as_str().to_string()),
+        source: db.get_part_source(&part.name).await?,
         installed_at: part.installed_at.clone(),
         files: files.len(),
         size_bytes,
@@ -205,6 +210,7 @@ fn collect_uninstalled_record(manifest: &PlanManifest) -> PartInfoRecord {
         epoch: i64::from(manifest.metadata.epoch),
         arch: manifest.metadata.arch.clone(),
         origin: None,
+        source: None,
         installed_at: None,
         files: 0,
         size_bytes: 0,

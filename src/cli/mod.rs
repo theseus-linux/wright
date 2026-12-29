@@ -97,6 +97,10 @@ pub enum SystemCommands {
     #[command(display_order = 2)]
     Upgrade(upgrade::UpgradeArgs),
 
+    /// Transfer installed plans and affected consumers to local builds or a verified binary release
+    #[command(display_order = 3)]
+    Switch(upgrade::SwitchArgs),
+
     /// Uninstall deployed parts (`plan`, `plan:*`, or `plan:output`)
     #[command(display_order = 3)]
     Remove(remove::RemoveArgs),
@@ -233,6 +237,10 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
         Commands::System(SystemCommands::Upgrade(args)) => {
             let ctx = ctx_with_root(root, top_db, config, verbose, quiet, RootMode::Host);
             upgrade::run(args, &ctx).await
+        }
+        Commands::System(SystemCommands::Switch(args)) => {
+            let ctx = ctx_with_root(root, top_db, config, verbose, quiet, RootMode::Host);
+            upgrade::switch(args, &ctx).await
         }
         Commands::System(SystemCommands::Remove(args)) => {
             let ctx = ctx_with_root(root, top_db, config, verbose, quiet, RootMode::Host);

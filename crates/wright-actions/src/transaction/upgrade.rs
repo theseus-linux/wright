@@ -8,9 +8,7 @@ use crate::transaction::fs::{collect_config_paths, collect_file_entries, copy_en
 use crate::transaction::hooks::{log_running_hook, read_hooks, run_deploy_script};
 use wright_model::version::Version;
 use wright_part::archive;
-use wright_registry::database::{
-    FileType, HistoryAction, InstalledDb, PartUpgrade, SessionContext,
-};
+use wright_registry::database::{FileType, HistoryAction, InstalledDb, PartUpgrade};
 
 pub async fn upgrade_part(
     db: &InstalledDb,
@@ -18,7 +16,7 @@ pub async fn upgrade_part(
     root_dir: &Path,
     force: bool,
     run_hooks: bool,
-    session: SessionContext,
+    session: impl Into<super::DeploymentSession>,
     ledger_dir: &Path,
 ) -> Result<()> {
     let temp_dir = super::fs_tx::unpack_upgrade(root_dir)?;
@@ -26,6 +24,8 @@ pub async fn upgrade_part(
     // Blocking call to extract_part, but it's mainly I/O.
     // We could wrap it in spawn_blocking if it's too slow.
     let (partinfo, part_hash) = archive::extract_part(part_path, temp_dir.path())?;
+    let session = session.into();
+    let source = session.source(&partinfo)?;
 
     let installed_part = db.get_part(&partinfo.name).await?.ok_or_else(|| {
         WrightError::UpgradeError(format!(
@@ -192,7 +192,7 @@ pub async fn upgrade_part(
         &partinfo.name,
         Some(&installed_plan.version),
         Some(&partinfo.plan.version),
-        session,
+        session.history,
         installed_part.part_hash.as_deref(),
         Some(&part_hash),
     )
@@ -313,6 +313,7 @@ pub async fn upgrade_part(
         part_id: installed_part.id,
         name: partinfo.name.clone(),
         hash: part_hash,
+        source,
         deploy_scripts: hooks_content,
         files: new_entries,
         dependencies: super::parse_runtime_deps(&partinfo.runtime_deps),
@@ -391,7 +392,7 @@ script = "true"
         let db = InstalledDb::open(&dir.path().join("registry.db"))
             .await
             .unwrap();
-        let session = SessionContext {
+        let session = wright_registry::database::SessionContext {
             id: "test".into(),
             command: "upgrade runtime".into(),
         };

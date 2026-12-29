@@ -11,6 +11,7 @@ pub struct PartUpgrade<'a> {
     pub part_id: i64,
     pub name: String,
     pub hash: String,
+    pub source: super::PartSource,
     pub deploy_scripts: Option<String>,
     pub files: Vec<FileEntry>,
     pub dependencies: Vec<Dependency>,
@@ -32,14 +33,15 @@ impl InstalledDb {
     ) -> Result<()> {
         let register = plans::plan_writer(upgrade.plan)?;
         let id = upgrade.part_id;
+        let source = upgrade.source.encode()?;
         self.write(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let plan_id = register(&tx)?;
             // Preserve the part identity, installed_at and installation origin.
             if tx.execute(
-                "UPDATE parts SET plan_id=?1, part_hash=?2, deploy_scripts=?3
+                "UPDATE parts SET plan_id=?1, part_hash=?2, deploy_scripts=?3, part_source=?6
                  WHERE id=?4 AND name=?5",
-                params![plan_id, upgrade.hash, upgrade.deploy_scripts, id, upgrade.name],
+                params![plan_id, upgrade.hash, upgrade.deploy_scripts, id, upgrade.name, source],
             )? != 1 {
                 return Err(WrightError::DatabaseError("upgrade target disappeared".into()));
             }

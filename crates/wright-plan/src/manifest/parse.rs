@@ -15,7 +15,7 @@ use super::{
 #[derive(Deserialize)]
 struct RawManifest {
     #[serde(default)]
-    pub plan: Option<PlanMetadata>,
+    pub plan: Option<RawPlanMetadata>,
     #[serde(flatten)]
     pub metadata: RawPlanMetadata,
     #[serde(default)]
@@ -39,6 +39,47 @@ struct RawManifest {
     pub discard: Vec<DiscardRule>,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ArchSpec {
+    Single(String),
+    Targets(Vec<String>),
+}
+
+impl ArchSpec {
+    fn resolve(self, name: &str, target: Option<&str>) -> Result<String> {
+        let arches = match self {
+            // Legacy architecture-independent plans retain their archive identity.
+            Self::Single(arch) if arch == "any" => return Ok(arch),
+            Self::Single(arch) => vec![arch],
+            Self::Targets(arches) => arches,
+        };
+        let mut seen = std::collections::HashSet::new();
+        if arches.is_empty()
+            || arches
+                .iter()
+                .any(|a| !wright_model::is_target_arch(a) || !seen.insert(a))
+        {
+            return Err(WrightError::ValidationError(format!(
+                "{name}: arch must be a target name or a nonempty array of distinct target names"
+            )));
+        }
+        // Discovery and repository-wide lint may inspect foreign plans.
+        // Build and install always supply an explicit target.
+        let selected = target.unwrap_or(std::env::consts::ARCH);
+        if arches.iter().any(|a| a == selected) {
+            return Ok(selected.to_owned());
+        }
+        if target.is_none() {
+            return Ok(arches[0].clone());
+        }
+        Err(WrightError::ValidationError(format!(
+            "{name} does not support target architecture {selected} (declared {})",
+            arches.join(", ")
+        )))
+    }
+}
+
 #[derive(Deserialize, Default)]
 struct RawPlanMetadata {
     pub name: Option<String>,
@@ -47,7 +88,7 @@ struct RawPlanMetadata {
     pub epoch: Option<u32>,
     pub description: Option<String>,
     pub license: Option<String>,
-    pub arch: Option<String>,
+    pub arch: Option<ArchSpec>,
     pub url: Option<String>,
     pub maintainer: Option<String>,
     pub abi_epoch: Option<u32>,
@@ -57,21 +98,21 @@ struct RawPlanMetadata {
 }
 
 impl RawPlanMetadata {
-    fn merge(self, other: PlanMetadata) -> PlanMetadata {
-        PlanMetadata {
-            name: self.name.unwrap_or(other.name),
+    fn merge(self, other: Self) -> Self {
+        Self {
+            name: self.name.or(other.name),
             version: self.version.or(other.version),
-            release: self.release.unwrap_or(other.release),
-            epoch: self.epoch.unwrap_or(other.epoch),
-            description: self.description.unwrap_or(other.description),
-            license: self.license.unwrap_or(other.license),
-            arch: self.arch.unwrap_or(other.arch),
+            release: self.release.or(other.release),
+            epoch: self.epoch.or(other.epoch),
+            description: self.description.or(other.description),
+            license: self.license.or(other.license),
+            arch: self.arch.or(other.arch),
             url: self.url.or(other.url),
             maintainer: self.maintainer.or(other.maintainer),
             abi_epoch: self.abi_epoch.or(other.abi_epoch),
-            abi_stability: self.abi_stability.unwrap_or(other.abi_stability),
+            abi_stability: self.abi_stability.or(other.abi_stability),
             tier: self.tier.or(other.tier),
-            tags: self.tags.unwrap_or(other.tags),
+            tags: self.tags.or(other.tags),
         }
     }
 }
@@ -228,6 +269,10 @@ fn parse_output_section(
 
 impl PlanManifest {
     pub fn parse(content: &str) -> Result<Self> {
+        Self::parse_target(content, None)
+    }
+
+    fn parse_target(content: &str, target: Option<&str>) -> Result<Self> {
         let raw: RawManifest = toml::from_str(content)?;
         let RawManifest {
             plan: section_plan,
@@ -243,13 +288,15 @@ impl PlanManifest {
             discard,
         } = raw;
 
-        let metadata = if let Some(plan) = section_plan {
-            flattened_metadata.merge(plan)
-        } else {
-            // If no [plan] section, we expect all required fields in the flattened metadata.
+        let flattened_metadata = flattened_metadata.merge(section_plan.unwrap_or_default());
+        let metadata = {
             let name = flattened_metadata
                 .name
                 .ok_or_else(|| WrightError::ParseError("missing field `name`".to_string()))?;
+            let arch = flattened_metadata
+                .arch
+                .ok_or_else(|| WrightError::ParseError("missing field `arch`".to_string()))?
+                .resolve(&name, target)?;
             PlanMetadata {
                 name,
                 version: flattened_metadata.version,
@@ -263,9 +310,7 @@ impl PlanManifest {
                 license: flattened_metadata.license.ok_or_else(|| {
                     WrightError::ParseError("missing field `license`".to_string())
                 })?,
-                arch: flattened_metadata
-                    .arch
-                    .ok_or_else(|| WrightError::ParseError("missing field `arch`".to_string()))?,
+                arch,
                 url: flattened_metadata.url,
                 maintainer: flattened_metadata.maintainer,
                 abi_epoch: flattened_metadata.abi_epoch,
@@ -318,6 +363,21 @@ impl PlanManifest {
             runtime_deps,
         } = output_section;
 
+        if let Some(OutputConfig::Multi(parts)) = &outputs {
+            for (output, sub) in parts {
+                if let Some(arch) = &sub.arch
+                    && arch != "any"
+                    && arch != &metadata.arch
+                    && target.is_some()
+                {
+                    return Err(WrightError::ValidationError(format!(
+                        "output {output} architecture {arch} does not match plan architecture {}",
+                        metadata.arch
+                    )));
+                }
+            }
+        }
+
         let manifest = PlanManifest {
             metadata,
             build_deps,
@@ -344,9 +404,18 @@ impl PlanManifest {
     }
 
     pub fn from_file(path: &Path) -> Result<Self> {
+        Self::read_target(path, None)
+    }
+
+    /// Bind a shared recipe to one target, retaining the original bytes for provenance.
+    pub fn from_file_for_arch(path: &Path, arch: &str) -> Result<Self> {
+        Self::read_target(path, Some(arch))
+    }
+
+    fn read_target(path: &Path, target: Option<&str>) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| WrightError::context(format!("failed to read {}", path.display()), e))?;
-        let mut manifest = Self::parse(&content).map_err(|e| match e {
+        let mut manifest = Self::parse_target(&content, target).map_err(|e| match e {
             WrightError::ParseError(msg) => {
                 WrightError::ParseError(format!("{}: {}", path.display(), msg))
             }
@@ -382,6 +451,37 @@ impl PlanManifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_architectures_keep_the_original_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plan.toml");
+        for header in ["", "[plan]"] {
+            let recipe = format!(
+                r#"{header}
+name = "demo"
+version = "1"
+release = 1
+description = "demo"
+license = "MIT"
+arch = ["x86_64", "aarch64"]
+"#
+            );
+            std::fs::write(&path, &recipe).unwrap();
+            let arm = PlanManifest::from_file_for_arch(&path, "aarch64").unwrap();
+            let x86 = PlanManifest::from_file_for_arch(&path, "x86_64").unwrap();
+            assert_eq!(arm.metadata.arch, "aarch64");
+            assert_eq!(x86.metadata.arch, "x86_64");
+            assert_eq!(arm.plan_source.as_ref(), Some(&recipe));
+            assert_eq!(arm.plan_checksum, x86.plan_checksum);
+            assert_ne!(arm.part_filename(), x86.part_filename());
+            assert!(PlanManifest::from_file_for_arch(&path, "riscv64").is_err());
+            for invalid in ["[]", r#"["x86_64", "x86_64"]"#, r#"["any"]"#, r#""../tmp""#] {
+                let bad = recipe.replace(r#"["x86_64", "aarch64"]"#, invalid);
+                assert!(PlanManifest::parse(&bad).is_err(), "{bad}");
+            }
+        }
+    }
 
     #[test]
     fn from_file_records_plan_source_and_checksum() {

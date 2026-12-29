@@ -11,6 +11,20 @@ pub mod version;
 
 use std::fmt;
 
+/// Architecture identifiers are also used in artifact and state file names.
+pub fn is_target_arch(arch: &str) -> bool {
+    arch != "any"
+        && arch.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && arch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_+.-".contains(&b))
+}
+
+/// Local archives may be explicitly architecture-independent.
+pub fn arch_matches(artifact: &str, target: &str) -> bool {
+    artifact == target || artifact == "any"
+}
+
 /// Errors produced while parsing or validating domain primitives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelError {

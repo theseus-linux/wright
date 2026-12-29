@@ -1,19 +1,62 @@
 use std::path::Path;
 
 use crate::error::{Result, WrightError};
+use crate::identify::{Identifier, ResolvedTarget};
 use wright_registry::database::ReadOnlyDb;
 
 /// Print the plan-source snapshot recorded when the plan's parts were
 /// sealed (ADR-0033, ledger layout ADR-0041). Text mode emits the exact
 /// plan.toml bytes so the output can round-trip onto disk
-/// (`wright plan zlib > plan.toml`).
+/// (`wright info zlib --plan > plan.toml`).
 pub async fn execute_plan(
     db: &ReadOnlyDb,
     ledger_dir: &Path,
     name: &str,
     json: bool,
 ) -> Result<()> {
-    let (checksum, source) = plan_snapshot(db, ledger_dir, name).await?;
+    let target = crate::identify::resolve(db, &Identifier::parse(name)?).await?;
+    let name = match &target {
+        ResolvedTarget::Output { part } => &part.plan_name,
+        ResolvedTarget::Plan { plan, .. } => &plan.name,
+    };
+    let mut checksums = std::collections::BTreeSet::new();
+    for part in target.parts() {
+        let checksum = match db.get_part_source(&part.name).await? {
+            Some(delivery) => delivery.plan_checksum,
+            None => db
+                .get_plan_by_id(part.plan_id)
+                .await?
+                .and_then(|p| p.plan_checksum),
+        };
+        checksums.insert(checksum);
+    }
+    if checksums.len() > 1 {
+        return Err(WrightError::ValidationError(format!(
+            "installed outputs of '{name}' have different snapshots, specify {name}:<output>"
+        )));
+    }
+    let (checksum, source) = plan_snapshot(ledger_dir, name, checksums.pop_first().flatten())?;
+    print_snapshot(name, &checksum, &source, json)
+}
+
+pub fn execute_archive(path: &Path, json: bool) -> Result<()> {
+    let info = wright_part::archive::read_partinfo(path)?;
+    let checksum = info
+        .provenance
+        .and_then(|p| p.plan_checksum)
+        .ok_or_else(|| WrightError::ValidationError("archive lacks a plan checksum".into()))?;
+    let source = wright_part::archive::read_archive_plansrc(path)?.ok_or_else(|| {
+        WrightError::ValidationError("archive lacks a .PLANSRC plan snapshot".into())
+    })?;
+    print_snapshot(&info.plan.name, &checksum, &source, json)
+}
+
+fn print_snapshot(name: &str, checksum: &str, source: &str, json: bool) -> Result<()> {
+    if crate::util::checksum::sha256_bytes(source.as_bytes()) != checksum {
+        return Err(WrightError::ValidationError(format!(
+            "plan snapshot checksum mismatch for '{name}'"
+        )));
+    }
 
     if json {
         #[derive(serde::Serialize)]
@@ -24,8 +67,8 @@ pub async fn execute_plan(
         }
         crate::operations::print_json(&PlanSnapshot {
             plan: name,
-            checksum: &checksum,
-            source: &source,
+            checksum,
+            source,
         })
     } else {
         crate::out!("{}", source);
@@ -35,13 +78,12 @@ pub async fn execute_plan(
 
 /// Look up the recorded plan-source snapshot for an installed plan.
 /// Returns `(plan_checksum, plan_source)`.
-async fn plan_snapshot(db: &ReadOnlyDb, ledger_dir: &Path, name: &str) -> Result<(String, String)> {
-    let plan = db
-        .get_plan(name)
-        .await?
-        .ok_or_else(|| WrightError::PartNotFound(format!("plan '{}'", name)))?;
-
-    let checksum = plan.plan_checksum.clone().ok_or_else(|| {
+fn plan_snapshot(
+    ledger_dir: &Path,
+    name: &str,
+    checksum: Option<String>,
+) -> Result<(String, String)> {
+    let checksum = checksum.ok_or_else(|| {
         WrightError::ValidationError(format!(
             "plan '{}' has no recorded provenance (parts sealed before ADR-0023); \
              rebuild and re-deploy to record one",
@@ -65,6 +107,14 @@ async fn plan_snapshot(db: &ReadOnlyDb, ledger_dir: &Path, name: &str) -> Result
 mod tests {
     use super::*;
     use wright_registry::database::{InstalledDb, NewPlan, NewPlanProvenance, RegisterPlan};
+
+    async fn lookup(db: &ReadOnlyDb, ledger: &Path, name: &str) -> Result<(String, String)> {
+        let plan = db
+            .get_plan(name)
+            .await?
+            .ok_or_else(|| WrightError::PartNotFound(name.into()))?;
+        plan_snapshot(ledger, name, plan.plan_checksum)
+    }
 
     async fn register_plan(
         db: &InstalledDb,
@@ -108,7 +158,7 @@ mod tests {
         )
         .await;
 
-        let (checksum, source) = plan_snapshot(&db, ledger.path(), "demo").await.unwrap();
+        let (checksum, source) = lookup(&db, ledger.path(), "demo").await.unwrap();
         assert_eq!(checksum, "deadbeef");
         assert_eq!(source, "release = 1\n");
     }
@@ -117,9 +167,7 @@ mod tests {
     async fn unknown_plan_is_not_found() {
         let db = InstalledDb::open_in_memory().await.unwrap();
         let ledger = tempfile::tempdir().unwrap();
-        let err = plan_snapshot(&db, ledger.path(), "ghost")
-            .await
-            .unwrap_err();
+        let err = lookup(&db, ledger.path(), "ghost").await.unwrap_err();
         assert!(matches!(err, WrightError::PartNotFound(_)), "got: {}", err);
     }
 
@@ -128,9 +176,7 @@ mod tests {
         let db = InstalledDb::open_in_memory().await.unwrap();
         let ledger = tempfile::tempdir().unwrap();
         register_plan(&db, ledger.path(), "ancient", None, None).await;
-        let err = plan_snapshot(&db, ledger.path(), "ancient")
-            .await
-            .unwrap_err();
+        let err = lookup(&db, ledger.path(), "ancient").await.unwrap_err();
         assert!(
             matches!(err, WrightError::ValidationError(_)),
             "got: {}",
@@ -138,7 +184,7 @@ mod tests {
         );
 
         register_plan(&db, ledger.path(), "pre-snapshot", Some("deadbeef"), None).await;
-        let err = plan_snapshot(&db, ledger.path(), "pre-snapshot")
+        let err = lookup(&db, ledger.path(), "pre-snapshot")
             .await
             .unwrap_err();
         assert!(

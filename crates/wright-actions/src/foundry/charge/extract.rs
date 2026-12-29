@@ -97,7 +97,9 @@ impl Charge {
                     let filename = http.r#as.clone().unwrap_or_else(|| {
                         source_cache_filename(&manifest.metadata.name, &processed_url)
                     });
-                    let cache_path = self.cache_dir.join(&filename);
+                    let cache_path = self
+                        .cache_path_for(manifest, source)
+                        .expect("file sources are always cached");
                     let final_dest = if let Some(ref sub) = http.extract_to {
                         let sub = variables::process_uri(sub, manifest);
                         let p = dest_dir.join(&sub);
@@ -136,7 +138,9 @@ impl Charge {
                     let filename = local.r#as.clone().unwrap_or_else(|| {
                         source_cache_filename(&manifest.metadata.name, &processed_path)
                     });
-                    let cache_path = self.cache_dir.join(&filename);
+                    let cache_path = self
+                        .cache_path_for(manifest, source)
+                        .expect("file sources are always cached");
                     let final_dest = if let Some(ref sub) = local.extract_to {
                         let sub = variables::process_uri(sub, manifest);
                         let p = dest_dir.join(&sub);

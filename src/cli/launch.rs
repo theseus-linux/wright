@@ -123,6 +123,7 @@ pub async fn run(args: LaunchArgs, ctx: &Context<'_>) -> Result<()> {
         },
     };
 
+    let _repos = crate::operations::sync::hold_plan_repositories(ctx.config(), args.dry_run)?;
     execute_launch(
         LaunchRequest {
             source,

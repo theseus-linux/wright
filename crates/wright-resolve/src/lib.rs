@@ -35,6 +35,7 @@ use graph::{
 
 #[derive(Debug, Clone)]
 pub struct BuildExecutionPlan {
+    target_arch: String,
     name_to_path: HashMap<String, PathBuf>,
     deps_map: HashMap<String, Vec<String>>,
     build_set: HashSet<String>,
@@ -291,9 +292,8 @@ pub async fn resolve_build_set(
     let mut target_roots: Vec<String> = Vec::new();
     let mut target_root_set: HashSet<String> = HashSet::new();
     for path in &plans_to_build {
-        if let Ok(m) = PlanManifest::from_file(path)
-            && target_root_set.insert(m.metadata.name.clone())
-        {
+        let m = PlanManifest::from_file_for_arch(path, &config.general.arch)?;
+        if target_root_set.insert(m.metadata.name.clone()) {
             target_roots.push(m.metadata.name);
         }
     }
@@ -343,6 +343,7 @@ pub async fn resolve_build_set(
             &in_memory_db
         };
 
+        db.check_target_arch(&config.general.arch).await?;
         if !opts.deps.is_empty() {
             let dep_policies = opts
                 .dep_match_policies
@@ -504,7 +505,7 @@ pub async fn resolve_build_set(
     let mut names: Vec<String> = plans_to_build
         .iter()
         .map(|p| {
-            PlanManifest::from_file(p)
+            PlanManifest::from_file_for_arch(p, &config.general.arch)
                 .map(|m| m.metadata.name)
                 .context(format!("failed to parse plan file: {}", p.display()))
         })
@@ -567,9 +568,11 @@ pub fn create_execution_plan(
 
     let reasons: HashMap<String, RebuildReason> = plans_to_build
         .iter()
-        .filter_map(|p| PlanManifest::from_file(p).ok())
-        .map(|m| (m.metadata.name, RebuildReason::Explicit))
-        .collect();
+        .map(|p| {
+            let m = PlanManifest::from_file_for_arch(p, &config.general.arch)?;
+            Ok((m.metadata.name, RebuildReason::Explicit))
+        })
+        .collect::<Result<_>>()?;
 
     // Source-only operations never run a forge stage or consume another
     // target's build outputs, even for a set of mutually dependent plans.
@@ -595,6 +598,7 @@ pub fn create_execution_plan(
     }
 
     Ok(BuildExecutionPlan {
+        target_arch: config.general.arch.clone(),
         name_to_path: graph.name_to_path,
         deps_map: graph.deps_map,
         build_set: graph.build_set,
@@ -605,6 +609,15 @@ pub fn create_execution_plan(
 }
 
 impl BuildExecutionPlan {
+    pub fn target_arch(&self) -> &str {
+        &self.target_arch
+    }
+
+    /// Every task, including cache probes and bootstrap passes, uses the same target.
+    pub fn manifest(&self, path: &Path) -> wright_plan::Result<PlanManifest> {
+        PlanManifest::from_file_for_arch(path, &self.target_arch)
+    }
+
     pub fn batches(&self) -> &[Vec<String>] {
         &self.batches
     }

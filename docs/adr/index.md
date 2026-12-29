@@ -24,7 +24,7 @@
 | [ADR-0020](0020-merge-cli-and-commands-directories.md) | Merge `src/cli/` and `src/commands/` into a single directory | Accepted |
 | [ADR-0021](0021-cargo-style-span-driven-output.md) | Cargo-style span-driven CLI output (+ companion correctness fixes) | Accepted (superseded in presentation by ADR-0068) |
 | [ADR-0022](0022-git-fetch-via-libgit2-no-system-git.md) | Git source fetching via libgit2, never the system `git` | Superseded by ADR-0035 |
-| [ADR-0023](0023-parts-as-maintenance-ledger.md) | Parts are maintenance-ledger artifacts, not distribution products | Accepted |
+| [ADR-0023](0023-parts-as-maintenance-ledger.md) | Parts are maintenance-ledger artifacts, not distribution products | Superseded by ADR-0089 |
 | [ADR-0024](0024-workdir-source-names-are-original-basenames.md) | Work-directory source names are original basenames | Accepted |
 | [ADR-0025](0025-incremental-cargo-workspace.md) | Incremental Cargo workspace with stable internal crate boundaries | Accepted |
 | [ADR-0026](0026-workspace-crate-boundaries.md) | Workspace boundaries for CLI, engine, state, part, plan, and model | Superseded by ADR-0029 |
@@ -90,3 +90,4 @@
 | [ADR-0086](0086-counted-uki-upgrades.md) | Retain one boot generation across counted UKI upgrades | Accepted |
 | [ADR-0087](0087-signed-git-sync-and-transport-policy.md) | Default-encrypted Git sync with native Ed25519 SSHSIG commit verification | Accepted |
 | [ADR-0088](0088-tuf-binary-channels-and-trust-roots.md) | TUF-inspired Ed25519 trust roots, signed binary channels, and anti-rollback state | Accepted |
+| [ADR-0089](0089-repository-and-delivery.md) | Keep repository identity across build locations and targets | Accepted |

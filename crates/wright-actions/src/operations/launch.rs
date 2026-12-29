@@ -121,7 +121,10 @@ pub async fn execute_launch(
         ));
     }
 
-    let plan = resolve_launch_plan(&request.source, config)?;
+    let mut plan = resolve_launch_plan(&request.source, config)?;
+    if let Some(boot) = &mut plan.boot {
+        boot.resolve_arch(&config.general.arch)?;
+    }
     if let Some(boot) = &plan.boot
         && boot.required_entries().is_empty()
     {
@@ -160,7 +163,7 @@ pub async fn execute_launch(
     // then the configured ones (or strictly `--plans` when `--isolated-plans`).
     // Resolution, folios, and the target mirror must all see the same repositories.
     if let Some((primary, extra)) = plan.plans_dirs.split_first() {
-        launch_config.repos.clear();
+        launch_config.repos = plan.preserved_repos.clone().unwrap_or_default();
         launch_config.general.plans_dir = primary.clone();
         launch_config.general.extra_plans_dirs = extra.to_vec();
     }
@@ -266,6 +269,7 @@ pub async fn execute_launch(
         run_hooks: false,
         dry_run: false,
         assume_yes: true,
+        switching: false,
         resolved_build_set: None,
         inhibit_rebuild: false,
         reject_outdated_targets: false,

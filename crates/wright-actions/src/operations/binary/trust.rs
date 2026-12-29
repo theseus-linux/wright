@@ -101,7 +101,9 @@ pub(super) fn parse_strict_json(raw: &[u8]) -> Result<Value> {
     struct StrictValue(Value);
 
     impl<'de> Deserialize<'de> for StrictValue {
-        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        fn deserialize<D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> std::result::Result<Self, D::Error> {
             struct StrictVisitor;
             impl<'de> Visitor<'de> for StrictVisitor {
                 type Value = StrictValue;
@@ -121,7 +123,9 @@ pub(super) fn parse_strict_json(raw: &[u8]) -> Result<Value> {
                     self,
                     _v: f64,
                 ) -> std::result::Result<Self::Value, E> {
-                    Err(E::custom("floating-point numbers are forbidden in signed metadata"))
+                    Err(E::custom(
+                        "floating-point numbers are forbidden in signed metadata",
+                    ))
                 }
                 fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E> {
                     Ok(StrictValue(Value::String(v.to_owned())))
@@ -188,7 +192,9 @@ fn write_canonical(value: &Value, out: &mut Vec<u8>) -> Result<()> {
             } else if let Some(u) = n.as_u64() {
                 out.extend_from_slice(u.to_string().as_bytes());
             } else {
-                return Err(invalid("floating-point values are forbidden in signed metadata"));
+                return Err(invalid(
+                    "floating-point values are forbidden in signed metadata",
+                ));
             }
         }
         Value::String(s) => write_canonical_str(s, out),
@@ -248,11 +254,7 @@ fn write_canonical_str(s: &str, out: &mut Vec<u8>) {
 }
 
 fn decode_hex_fixed<const N: usize>(s: &str, label: &str) -> Result<[u8; N]> {
-    if s.len() != N * 2
-        || !s
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if s.len() != N * 2 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(invalid(format!("expected lowercase {}-hex {label}", N * 2)));
     }
     let mut out = [0u8; N];
@@ -343,10 +345,7 @@ fn valid_mirror_url(value: &str) -> bool {
     let Some(host) = uri.host() else {
         return false;
     };
-    if host.is_empty()
-        || value.contains(['@', '?', '#', '%', '\\'])
-        || uri.port_u16() == Some(0)
-    {
+    if host.is_empty() || value.contains(['@', '?', '#', '%', '\\']) || uri.port_u16() == Some(0) {
         return false;
     }
     let path = uri.path();
@@ -380,7 +379,9 @@ pub(super) fn verify_envelope(
     if signed_obj.get("format").and_then(Value::as_u64) != Some(1)
         || signed_obj.get("kind").and_then(Value::as_str) != Some(kind)
     {
-        return Err(invalid(format!("unexpected format or kind in {kind} envelope")));
+        return Err(invalid(format!(
+            "unexpected format or kind in {kind} envelope"
+        )));
     }
     let sigs = obj["signatures"]
         .as_array()
@@ -398,9 +399,12 @@ pub(super) fn verify_envelope(
             .ok_or_else(|| invalid(format!("malformed signature entry in {kind} envelope")))?;
         exact_keys(row, &["key_id", "sig"], "signature entry")?;
         let kid = valid_hex64(req_str(row, "key_id", "signature entry")?, "key_id")?;
-        let sig_bytes = decode_hex_fixed::<64>(req_str(row, "sig", "signature entry")?, "signature")?;
+        let sig_bytes =
+            decode_hex_fixed::<64>(req_str(row, "sig", "signature entry")?, "signature")?;
         if !seen.insert(kid.clone()) {
-            return Err(invalid(format!("duplicate signature for key {kid} in {kind} envelope")));
+            return Err(invalid(format!(
+                "duplicate signature for key {kid} in {kind} envelope"
+            )));
         }
         if !authorized.contains(kid.as_str()) {
             continue;
@@ -511,7 +515,11 @@ pub(super) fn parse_root(envelope: &Value) -> Result<TrustRoot> {
         let spec = raw_roles[role_name]
             .as_object()
             .ok_or_else(|| invalid(format!("invalid role spec for {role_name}")))?;
-        exact_keys(spec, &["threshold", "key_ids"], &format!("role {role_name}"))?;
+        exact_keys(
+            spec,
+            &["threshold", "key_ids"],
+            &format!("role {role_name}"),
+        )?;
         let threshold = req_u64(spec, "threshold", role_name)? as usize;
         let raw_kids = spec["key_ids"]
             .as_array()
@@ -571,7 +579,9 @@ pub(super) fn parse_root(envelope: &Value) -> Result<TrustRoot> {
     let mut min_channel_seq = BTreeMap::new();
     for (ch, val) in raw_min_seq {
         if !valid_channel_name(ch) {
-            return Err(invalid(format!("invalid channel name `{ch}` in min_channel_seq")));
+            return Err(invalid(format!(
+                "invalid channel name `{ch}` in min_channel_seq"
+            )));
         }
         let seq = val
             .as_u64()
@@ -598,10 +608,7 @@ pub(super) fn parse_root(envelope: &Value) -> Result<TrustRoot> {
     })
 }
 
-pub(super) fn verify_initial_root(
-    envelope: &Value,
-    now: Option<i64>,
-) -> Result<TrustRoot> {
+pub(super) fn verify_initial_root(envelope: &Value, now: Option<i64>) -> Result<TrustRoot> {
     let root = parse_root(envelope)?;
     verify_envelope("root", envelope, &root.keys, &root.roles["root"])?;
     if let Some(ts) = now
@@ -615,7 +622,10 @@ pub(super) fn verify_initial_root(
     Ok(root)
 }
 
-pub(super) fn verify_root_transition(previous: &TrustRoot, next_envelope: &Value) -> Result<TrustRoot> {
+pub(super) fn verify_root_transition(
+    previous: &TrustRoot,
+    next_envelope: &Value,
+) -> Result<TrustRoot> {
     let candidate = parse_root(next_envelope)?;
     if candidate.version != previous.version + 1 {
         return Err(invalid(format!(
@@ -625,10 +635,22 @@ pub(super) fn verify_root_transition(previous: &TrustRoot, next_envelope: &Value
         )));
     }
     if candidate.repo != previous.repo || candidate.arch != previous.arch {
-        return Err(invalid("root rotation cannot change repository or architecture"));
+        return Err(invalid(
+            "root rotation cannot change repository or architecture",
+        ));
     }
-    verify_envelope("root", next_envelope, &previous.keys, &previous.roles["root"])?;
-    verify_envelope("root", next_envelope, &candidate.keys, &candidate.roles["root"])?;
+    verify_envelope(
+        "root",
+        next_envelope,
+        &previous.keys,
+        &previous.roles["root"],
+    )?;
+    verify_envelope(
+        "root",
+        next_envelope,
+        &candidate.keys,
+        &candidate.roles["root"],
+    )?;
     Ok(candidate)
 }
 
@@ -657,7 +679,9 @@ pub(super) fn verify_release_envelope(
         || req_str(signed, "arch", "release signature")? != root.arch
         || req_str(signed, "release", "release signature")? != expected_release
     {
-        return Err(invalid("release signature does not match release ID or root"));
+        return Err(invalid(
+            "release signature does not match release ID or root",
+        ));
     }
     Ok(signers)
 }
@@ -694,16 +718,25 @@ pub(super) fn authenticate_channel(
     let arch = req_str(signed, "arch", "channel")?;
     let mirror = req_str(signed, "mirror", "channel")?;
     let channel = req_str(signed, "channel", "channel")?;
-    if repo != root.repo || arch != root.arch || mirror != root.mirror || channel != expected_channel
+    if repo != root.repo
+        || arch != root.arch
+        || mirror != root.mirror
+        || channel != expected_channel
     {
-        return Err(invalid("channel metadata differs from trusted root or channel name"));
+        return Err(invalid(
+            "channel metadata differs from trusted root or channel name",
+        ));
     }
     let root_version = req_u64(signed, "root_version", "channel")?;
     if root_version < 1 || root_version > root.version {
         return Err(invalid("channel root_version violates verified trust root"));
     }
     let seq = req_u64(signed, "seq", "channel")?;
-    let min_seq = root.min_channel_seq.get(expected_channel).copied().unwrap_or(1);
+    let min_seq = root
+        .min_channel_seq
+        .get(expected_channel)
+        .copied()
+        .unwrap_or(1);
     if seq < min_seq {
         return Err(invalid(format!(
             "channel `{expected_channel}` seq {seq} is below root minimum {min_seq}"
@@ -751,7 +784,9 @@ pub(super) fn authenticate_approval(
     let signed_val = &envelope["signed"];
     let actual_id = sha256_hex(&canonical_json(signed_val)?);
     if actual_id != expected_id {
-        return Err(invalid("approval payload differs from requested approval_id"));
+        return Err(invalid(
+            "approval payload differs from requested approval_id",
+        ));
     }
     let signed = signed_val
         .as_object()
@@ -780,9 +815,14 @@ pub(super) fn authenticate_approval(
     let arch = req_str(signed, "arch", "approval")?;
     let mirror = req_str(signed, "mirror", "approval")?;
     let channel = req_str(signed, "channel", "approval")?;
-    if repo != root.repo || arch != root.arch || mirror != root.mirror || !valid_channel_name(channel)
+    if repo != root.repo
+        || arch != root.arch
+        || mirror != root.mirror
+        || !valid_channel_name(channel)
     {
-        return Err(invalid("approval differs from trusted root mirror, repo or arch"));
+        return Err(invalid(
+            "approval differs from trusted root mirror, repo or arch",
+        ));
     }
     let seq = req_u64(signed, "seq", "approval")?;
     let previous = match &signed["previous"] {
@@ -819,7 +859,11 @@ pub(super) fn authenticate_approval(
         .as_array()
         .ok_or_else(|| invalid("approval.release_signers must be an array"))?;
     let mut release_signers = Vec::with_capacity(raw_signers.len());
-    let authorized: BTreeSet<&str> = root.roles["release"].key_ids.iter().map(String::as_str).collect();
+    let authorized: BTreeSet<&str> = root.roles["release"]
+        .key_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
     for item in raw_signers {
         let kid = valid_hex64(
             item.as_str()
@@ -835,7 +879,9 @@ pub(super) fn authenticate_approval(
     sorted.sort();
     sorted.dedup();
     if sorted != release_signers || release_signers.len() < root.roles["release"].threshold {
-        return Err(invalid("approval release_signers do not satisfy root release role"));
+        return Err(invalid(
+            "approval release_signers do not satisfy root release role",
+        ));
     }
     let reproduced_by = req_u64(signed, "reproduced_by", "approval")?;
     if reproduced_by < 1 {
@@ -876,13 +922,49 @@ pub(super) fn read_root_file(path: &Path) -> Result<Value> {
     parse_strict_json(&bytes)
 }
 
-pub(super) fn state_file_path(root_dir: &Path, repo: &str) -> PathBuf {
-    root_dir.join(BINARY_STATE_SUBDIR).join(format!("{repo}.json"))
+fn state_file_path(root_dir: &Path, repo: &str, arch: &str) -> PathBuf {
+    // Neither component permits '@', so this cannot alias a legacy repo name.
+    root_dir
+        .join(BINARY_STATE_SUBDIR)
+        .join(format!("{repo}@{arch}.json"))
 }
 
-pub(super) fn load_trust_state(root_dir: &Path, repo: &str) -> Result<Option<BinaryTrustState>> {
-    let path = state_file_path(root_dir, repo);
-    let meta = match fs::symlink_metadata(&path) {
+fn legacy_state_file(root_dir: &Path, repo: &str) -> PathBuf {
+    root_dir
+        .join(BINARY_STATE_SUBDIR)
+        .join(format!("{repo}.json"))
+}
+
+pub(super) fn load_trust_state(
+    root_dir: &Path,
+    repo: &str,
+    arch: &str,
+) -> Result<Option<BinaryTrustState>> {
+    if let Some(state) = read_state_file(&state_file_path(root_dir, repo, arch))? {
+        let root = parse_root(&state.root)?;
+        if root.repo != repo || root.arch != arch {
+            return Err(invalid("binary state repository or architecture mismatch"));
+        }
+        return Ok(Some(state));
+    }
+    // Never discard the old channel high-water marks on upgrade. Read-only
+    // callers (including dry runs) cannot migrate files themselves.
+    legacy_state(root_dir, repo, arch)
+}
+
+fn legacy_state(root_dir: &Path, repo: &str, arch: &str) -> Result<Option<BinaryTrustState>> {
+    let Some(state) = read_state_file(&legacy_state_file(root_dir, repo))? else {
+        return Ok(None);
+    };
+    let root = verify_initial_root(&state.root, None)?;
+    if root.repo != repo {
+        return Err(invalid("legacy binary state repository mismatch"));
+    }
+    Ok((root.arch == arch).then_some(state))
+}
+
+fn read_state_file(path: &Path) -> Result<Option<BinaryTrustState>> {
+    let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
@@ -896,7 +978,7 @@ pub(super) fn load_trust_state(root_dir: &Path, repo: &str) -> Result<Option<Bin
     if meta.len() > MAX_METADATA_BYTES {
         return Err(invalid("binary trust state exceeds maximum metadata size"));
     }
-    let raw = fs::read(&path)?;
+    let raw = fs::read(path)?;
     // Parse strictly first to reject duplicate keys / floats.
     let _ = parse_strict_json(&raw)?;
     let state: BinaryTrustState = serde_json::from_slice(&raw)
@@ -908,7 +990,12 @@ pub(super) fn load_trust_state(root_dir: &Path, repo: &str) -> Result<Option<Bin
 }
 
 /// Persist verified binary trust state atomically with file + parent directory fsync.
-pub(super) fn save_trust_state(root_dir: &Path, repo: &str, state: &BinaryTrustState) -> Result<()> {
+pub(super) fn save_trust_state(
+    root_dir: &Path,
+    repo: &str,
+    arch: &str,
+    state: &BinaryTrustState,
+) -> Result<()> {
     let dir = root_dir.join(BINARY_STATE_SUBDIR);
     if let Ok(meta) = fs::symlink_metadata(&dir)
         && !meta.is_dir()
@@ -920,7 +1007,8 @@ pub(super) fn save_trust_state(root_dir: &Path, repo: &str, state: &BinaryTrustS
     }
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))?;
-    let dest = state_file_path(root_dir, repo);
+    let dest = state_file_path(root_dir, repo, arch);
+    let migrate = legacy_state(root_dir, repo, arch)?.is_some();
     if let Ok(meta) = fs::symlink_metadata(&dest)
         && meta.file_type().is_symlink()
     {
@@ -941,7 +1029,13 @@ pub(super) fn save_trust_state(root_dir: &Path, repo: &str, state: &BinaryTrustS
     tmp.write_all(&bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist(&dest).map_err(|e| e.error)?;
-    fs::File::open(&dir)?.sync_all()?;
+    let directory = fs::File::open(&dir)?;
+    directory.sync_all()?;
+    if migrate {
+        // Remove only this target's legacy file, after the durable rename.
+        fs::remove_file(legacy_state_file(root_dir, repo))?;
+        directory.sync_all()?;
+    }
     Ok(())
 }
 
@@ -983,12 +1077,18 @@ mod tests {
     #[test]
     fn mirror_url_validation_accepts_bare_origin_and_subpath_and_rejects_slashes() {
         assert!(valid_mirror_url("https://packages.theseuslinux.org"));
-        assert!(valid_mirror_url("https://packages.theseuslinux.org/theseus"));
+        assert!(valid_mirror_url(
+            "https://packages.theseuslinux.org/theseus"
+        ));
         assert!(valid_mirror_url("https://127.0.0.1:8443"));
         assert!(!valid_mirror_url("https://packages.theseuslinux.org/"));
-        assert!(!valid_mirror_url("https://packages.theseuslinux.org/theseus/"));
+        assert!(!valid_mirror_url(
+            "https://packages.theseuslinux.org/theseus/"
+        ));
         assert!(!valid_mirror_url("http://packages.theseuslinux.org"));
-        assert!(!valid_mirror_url("https://packages.theseuslinux.org/a/../b"));
+        assert!(!valid_mirror_url(
+            "https://packages.theseuslinux.org/a/../b"
+        ));
     }
 
     #[test]
@@ -1010,7 +1110,7 @@ mod tests {
 
         let v1_signed = json!({
             "format": 1, "kind": "root", "version": 1,
-            "repo": "theseus-core", "arch": "x86_64",
+            "repo": "theseus-repo", "arch": "x86_64",
             "mirror": "https://mirror.example.invalid/theseus",
             "issued": now - 60, "expires": now + 86400, "max_channel_ttl": 14 * 86400,
             "keys": {
@@ -1030,11 +1130,40 @@ mod tests {
         let root1 = verify_initial_root(&v1, Some(now)).unwrap();
         assert_eq!(root1.version, 1);
 
+        // An existing legacy high-water mark applies only to its signed target.
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy = legacy_state_file(tmp.path(), &root1.repo);
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        let state = BinaryTrustState {
+            format: 1,
+            root: v1.clone(),
+            channels: BTreeMap::new(),
+        };
+        fs::write(&legacy, serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(
+            load_trust_state(tmp.path(), &root1.repo, "aarch64")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            load_trust_state(tmp.path(), &root1.repo, "x86_64")
+                .unwrap()
+                .is_some()
+        );
+        assert!(legacy.exists());
+        save_trust_state(tmp.path(), &root1.repo, "x86_64", &state).unwrap();
+        assert!(!legacy.exists());
+        assert!(
+            load_trust_state(tmp.path(), &root1.repo, "aarch64")
+                .unwrap()
+                .is_none()
+        );
+
         // Rotate root key r1 -> r2 and revoke release "aa..aa"
         let revoked_id = "a".repeat(64);
         let v2_signed = json!({
             "format": 1, "kind": "root", "version": 2,
-            "repo": "theseus-core", "arch": "x86_64",
+            "repo": "theseus-repo", "arch": "x86_64",
             "mirror": "https://mirror.example.invalid/theseus",
             "issued": now - 60, "expires": now + 86400, "max_channel_ttl": 14 * 86400,
             "keys": {
@@ -1061,7 +1190,7 @@ mod tests {
         // Revoked release rejected
         let rel_sig = sign_env(
             "release",
-            json!({"format": 1, "kind": "release", "repo": "theseus-core", "arch": "x86_64", "release": revoked_id}),
+            json!({"format": 1, "kind": "release", "repo": "theseus-repo", "arch": "x86_64", "release": revoked_id}),
             &[&rel],
         );
         assert!(verify_release_envelope(&root2, &rel_sig, &revoked_id).is_err());

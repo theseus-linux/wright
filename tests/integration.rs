@@ -4,6 +4,7 @@
 
 mod integration {
     mod abi_inhibition_test;
+    mod architecture_test;
     mod backup_config_test;
     mod batch_failure_test;
     mod bidirectional_resolution_test;

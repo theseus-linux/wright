@@ -30,6 +30,9 @@ Execution order:
 
 ## Build Directory Layout
 
+- x86_64 workspaces retain the layout below.
+- Other targets use `<forge_dir>/@<arch>/` as the base directory, separating stage checkpoints, source trees and staging directories.
+
 Each part gets its own working directory under `forge_dir`
 (default `/var/tmp/wright/workshop`):
 

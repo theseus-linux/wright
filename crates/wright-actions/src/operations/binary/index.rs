@@ -7,6 +7,7 @@ use wright_config::{BinaryRepository, NetworkConfig};
 use wright_model::version::{Version, parse_dependency_ref};
 use wright_part::archive::{read_archive_plansrc, read_partinfo};
 use wright_plan::manifest::is_valid_name;
+use wright_registry::database::{PartSource, SourceKind};
 
 use super::{invalid, transport::fetch};
 use crate::error::{Result, WrightError};
@@ -35,7 +36,50 @@ pub(super) struct Package {
     link_deps: Vec<String>,
 }
 
+/// Optional release descriptor in the same authenticated inventory as
+/// binary-index.json. Only these fields are consumed by the client.
+#[derive(Deserialize)]
+struct Descriptor {
+    format: u32,
+    repo: String,
+    arch: String,
+    index_sha256: String,
+    inputs: Inputs,
+}
+
+#[derive(Deserialize)]
+struct Inputs {
+    core: Core,
+}
+
+#[derive(Deserialize)]
+struct Core {
+    revision: String,
+    sha256: String,
+}
+
+fn verified_core(bytes: &[u8], repo: &str, arch: &str, index_hash: &str) -> Result<Core> {
+    let descriptor: Descriptor = serde_json::from_slice(bytes)
+        .map_err(|e| WrightError::context("parse packages.json", e))?;
+    let core = descriptor.inputs.core;
+    if descriptor.format != 1
+        || descriptor.repo != repo
+        || descriptor.arch != arch
+        || descriptor.index_sha256 != index_hash
+        || !valid_digest(&core.sha256)
+        || core.revision.len() != 40
+        || !core
+            .revision
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(invalid("inconsistent packages.json source metadata"));
+    }
+    Ok(core)
+}
+
 pub(super) struct Catalog {
+    core: Option<Core>,
     pub packages: BTreeMap<String, Package>,
     pub forward: BTreeMap<String, BTreeSet<String>>,
     pub consumers: BTreeMap<String, BTreeSet<String>>,
@@ -49,9 +93,10 @@ fn valid_digest(value: &str) -> bool {
 }
 
 // Parse the canonical two-space inventory, never file names supplied by a mirror.
-fn index_digest(sums: &str) -> Result<&str> {
+fn inventory_digests(sums: &str) -> Result<(&str, Option<&str>)> {
     let mut names = BTreeSet::new();
     let mut index = None;
+    let mut descriptor = None;
     for row in sums.lines() {
         let Some((hash, name)) = row.split_once("  ") else {
             return Err(invalid("invalid release checksum list"));
@@ -67,12 +112,36 @@ fn index_digest(sums: &str) -> Result<&str> {
         }
         if name == "binary-index.json" {
             index = Some(hash);
+        } else if name == "packages.json" {
+            descriptor = Some(hash);
         }
     }
-    index.ok_or_else(|| invalid("release lacks binary-index.json"))
+    Ok((
+        index.ok_or_else(|| invalid("release lacks binary-index.json"))?,
+        descriptor,
+    ))
 }
 
 impl Catalog {
+    pub(super) fn part_source(
+        &self,
+        source: &BinaryRepository,
+        release: &str,
+        arch: &str,
+    ) -> PartSource {
+        PartSource {
+            kind: SourceKind::Binary,
+            repo: Some(source.repo.clone()),
+            plan_checksum: None,
+            revision: self.core.as_ref().map(|c| c.revision.clone()),
+            snapshot: self.core.as_ref().map(|c| c.sha256.clone()),
+            release: Some(release.to_owned()),
+            channel: source.channel.clone(),
+            arch: arch.to_owned(),
+            path: None,
+        }
+    }
+
     pub async fn load(
         source: &BinaryRepository,
         release: &str,
@@ -92,12 +161,13 @@ impl Catalog {
         )
         .await?;
         let inventory = std::fs::read_to_string(sums)?;
+        let (index_hash, descriptor_hash) = inventory_digests(&inventory)?;
         let index = dir.join("binary-index.json");
         fetch(
             network,
             &source.base,
             &format!("{prefix}/binary-index.json"),
-            index_digest(&inventory)?,
+            index_hash,
             16 << 20,
             &index,
         )
@@ -113,6 +183,28 @@ impl Catalog {
                 "binary index format, repository or architecture mismatch",
             ));
         }
+        // Older inventories may omit the descriptor. If advertised, it is
+        // mandatory and must describe this exact index and architecture.
+        let core = if let Some(hash) = descriptor_hash {
+            let path = dir.join("packages.json");
+            fetch(
+                network,
+                &source.base,
+                &format!("{prefix}/packages.json"),
+                hash,
+                1 << 20,
+                &path,
+            )
+            .await?;
+            Some(verified_core(
+                &std::fs::read(path)?,
+                &source.repo,
+                arch,
+                index_hash,
+            )?)
+        } else {
+            None
+        };
         let mut packages = BTreeMap::new();
         let mut hashes = BTreeSet::new();
         for pkg in index.packages {
@@ -173,6 +265,7 @@ impl Catalog {
             forward.insert(name.clone(), dependencies);
         }
         Ok(Self {
+            core,
             packages,
             forward,
             consumers,
@@ -242,17 +335,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_descriptor_must_match_the_authenticated_index() {
+        let hash = "a".repeat(64);
+        let value = serde_json::json!({
+            "format": 1, "repo": "demo", "arch": "aarch64", "index_sha256": hash,
+            "inputs": {"core": {"revision": "b".repeat(40), "sha256": "c".repeat(64)}}
+        });
+        let verify = |metadata: &serde_json::Value| {
+            verified_core(
+                &serde_json::to_vec(metadata).unwrap(),
+                "demo",
+                "aarch64",
+                &hash,
+            )
+        };
+        assert!(verify(&value).is_ok());
+        for (pointer, field) in [
+            ("/repo", "other"),
+            ("/arch", "x86_64"),
+            ("/index_sha256", &"c".repeat(64)),
+            ("/inputs/core/revision", "main"),
+            ("/inputs/core/sha256", "unknown"),
+        ] {
+            let mut wrong = value.clone();
+            *wrong.pointer_mut(pointer).unwrap() = field.into();
+            assert!(verify(&wrong).is_err(), "{pointer}");
+        }
+    }
+
+    #[test]
     fn release_requires_one_authenticated_index() {
         let hash = "a".repeat(64);
         let row = format!("{hash}  binary-index.json\n");
-        assert_eq!(index_digest(&row).unwrap(), hash);
+        assert_eq!(inventory_digests(&row).unwrap(), (hash.as_str(), None));
         for bad in [
             row.repeat(2),
             row.replace("  ", " "),
             row.replace("binary-", "../binary-"),
             row.replace(&hash, "unknown"),
         ] {
-            assert!(index_digest(&bad).is_err());
+            assert!(inventory_digests(&bad).is_err());
         }
     }
 }

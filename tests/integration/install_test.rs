@@ -315,6 +315,7 @@ async fn test_install_command_resolves_plan_name_to_all_outputs() {
 
     let cmd = InstallArgs {
         binary: false,
+        prefer_binary: false,
         targets: vec!["split-plan".to_string()],
         deps: None,
         deps_depth: None,
@@ -363,6 +364,7 @@ async fn test_install_rejects_outdated_target_and_points_at_upgrade() {
 
     let install_args = || InstallArgs {
         binary: false,
+        prefer_binary: false,
         targets: vec!["split-plan".to_string()],
         deps: None,
         deps_depth: None,

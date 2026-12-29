@@ -85,7 +85,7 @@ async fn resolve_plan_outputs(
 ) -> Result<()> {
     let plan_path = PathBuf::from(arg);
     let manifest = if plan_path.is_dir() {
-        PlanManifest::from_file(&plan_path.join("plan.toml"))
+        PlanManifest::from_file_for_arch(&plan_path.join("plan.toml"), &config.general.arch)
             .map_err(|e| WrightError::context(format!("read plan {}", arg), e))?
     } else {
         let plan_dirs = plan_search_dirs(config);
@@ -97,7 +97,7 @@ async fn resolve_plan_outputs(
                 arg
             )));
         };
-        PlanManifest::from_file(&plan_path)
+        PlanManifest::from_file_for_arch(&plan_path, &config.general.arch)
             .map_err(|e| WrightError::context(format!("read plan {}", arg), e))?
     };
 
@@ -145,7 +145,7 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
         nodeps,
         explicit_paths: path,
         dry_run,
-        config: _config,
+        config,
         db_path,
         root_dir,
         part_store,
@@ -216,11 +216,22 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
                 Identifier::Plan(plan) => plan.as_str(),
                 _ => arg.as_str(),
             };
-            resolve_plan_outputs(plan_arg, _config, part_store, &mut paths, &mut explicit).await?;
+            resolve_plan_outputs(plan_arg, config, part_store, &mut paths, &mut explicit).await?;
         }
     }
 
+    // Inspect every archive before creating delivery state, including direct
+    // paths supplied with --force or --nodeps.
+    for archive in &paths {
+        part_store.read_part(archive)?;
+    }
     if dry_run {
+        if db_path.try_exists()? {
+            wright_registry::database::ReadOnlyDb::open_read_only(db_path)
+                .await?
+                .check_target_arch(&config.general.arch)
+                .await?;
+        }
         for p in &paths {
             crate::cli_output!("{}", p.display());
         }
@@ -244,7 +255,7 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
         format!("install --no-build {}", targets.join(" "))
     };
     deploy_archives(
-        _config,
+        config,
         db_path,
         root_dir,
         part_store,
@@ -253,6 +264,7 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
         command_str,
         force,
         nodeps,
+        None,
     )
     .await
 }
@@ -269,10 +281,12 @@ pub(crate) async fn deploy_archives(
     command_str: String,
     force: bool,
     nodeps: bool,
+    binary: Option<wright_registry::database::PartSource>,
 ) -> Result<()> {
     let db = InstalledDb::open(db_path)
         .await
         .map_err(|e| WrightError::context("open database", e))?;
+    db.check_target_arch(&config.general.arch).await?;
     let tx_id = wright_registry::delivery::begin_delivery(&db, &command_str).await?;
     let session = SessionContext {
         id: format!(
@@ -296,7 +310,7 @@ pub(crate) async fn deploy_archives(
             nodeps,
             None,
             true,
-            session,
+            crate::transaction::DeploymentSession::archives(session, binary),
             &ledger_dir,
         )
         .await
@@ -370,6 +384,8 @@ mod tests {
                 arch: "x86_64".to_string(),
             },
             provenance: Provenance {
+                recipe_repo: None,
+                recipe_path: None,
                 plan_checksum: None,
                 source_checksums: Vec::new(),
                 wright_version: env!("CARGO_PKG_VERSION").to_string(),

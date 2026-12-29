@@ -46,6 +46,27 @@ const PLAN_COLUMNS: &str =
     "id, name, version, release, epoch, arch, registered_at, plan_checksum, source_checksums";
 
 impl ReadOnlyDb {
+    /// A root may contain architecture-independent and external packages,
+    /// but its deployed machine-specific parts must share one target.
+    pub async fn check_target_arch(&self, arch: &str) -> Result<()> {
+        let arch = arch.to_owned();
+        self.read(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT pl.name, pl.arch FROM plans pl JOIN parts p ON p.plan_id = pl.id
+                 WHERE pl.arch NOT IN (?1, 'any') AND p.origin != 'external' LIMIT 1"
+            )?;
+            let mut rows = stmt.query(params![arch])?;
+            if let Some(row) = rows.next()? {
+                let name: String = row.get(0)?;
+                let installed: String = row.get(1)?;
+                return Err(WrightError::DeployError(format!(
+                    "installed plan {name} has architecture {installed}, target architecture is {arch}"
+                )));
+            }
+            Ok(())
+        }).await
+    }
+
     pub async fn get_plan(&self, name: &str) -> Result<Option<PlanRecord>> {
         let name = name.to_string();
         self.read(move |conn| {

@@ -26,6 +26,15 @@ mod checkout;
 mod verify;
 pub(super) use checkout::seed_launch;
 
+/// Only a complete, unmodified checkout can identify a source revision.
+pub(super) fn clean_revision(root: &Path) -> Option<String> {
+    if !root.join(".git").is_dir() {
+        return None;
+    }
+    let state = checkout::inspect(root, false).ok()??;
+    (!state.interrupted).then(|| state.head.to_string())
+}
+
 const SYNC_STATE_FILE: &str = "wright-sync-state.json";
 const SYNC_IN_PROGRESS_FILE: &str = "wright-sync-in-progress";
 
@@ -113,6 +122,43 @@ struct Candidate {
     before: Option<checkout::Current>,
 }
 
+/// Keep managed trees on the same checkout from resolution through deployment.
+/// A preview never creates locks or lock directories.
+pub fn hold_plan_repositories(
+    config: &GlobalConfig,
+    dry_run: bool,
+) -> Result<Vec<wright_lock::ProcessLock>> {
+    lock_repositories(config, &config.repos, LockMode::Shared, dry_run)
+}
+
+fn lock_repositories(
+    config: &GlobalConfig,
+    repos: &[RepoConfig],
+    mode: LockMode,
+    dry_run: bool,
+) -> Result<Vec<wright_lock::ProcessLock>> {
+    if dry_run {
+        return Ok(Vec::new());
+    }
+    let lock_dir = wright_lock::lock_dir_from_db(&config.general.db_path);
+    let keys: BTreeSet<_> = repos
+        .iter()
+        .filter(|r| r.sync.is_some())
+        .map(|r| sync_lock_key(&r.path))
+        .collect();
+    keys.iter()
+        .map(|key| {
+            acquire_lock_with_timeout(
+                &lock_dir,
+                LockIdentity::Sync(key),
+                mode,
+                Duration::from_secs(30),
+            )
+            .map_err(|e| WrightError::context("failed to acquire repository sync lock", e))
+        })
+        .collect()
+}
+
 fn sync_selected(options: &SyncOptions, config: &mut GlobalConfig) -> Result<SyncReport> {
     if options.rollback && (options.repos.len() != 1 || options.force) {
         return Err(WrightError::ValidationError(
@@ -124,26 +170,7 @@ fn sync_selected(options: &SyncOptions, config: &mut GlobalConfig) -> Result<Syn
     // configurations. Check aliases and nested paths before creating anything.
     config.validate_repos()?;
     let selected = select_repos(config, &options.repos)?;
-    let mut locks = Vec::new();
-    if !options.dry_run {
-        let lock_dir = wright_lock::lock_dir_from_db(&config.general.db_path);
-        let keys: BTreeSet<_> = selected
-            .iter()
-            .filter(|r| r.sync.is_some())
-            .map(|r| sync_lock_key(&r.path))
-            .collect();
-        for key in keys {
-            locks.push(
-                acquire_lock_with_timeout(
-                    &lock_dir,
-                    LockIdentity::Sync(&key),
-                    LockMode::Exclusive,
-                    Duration::from_secs(30),
-                )
-                .map_err(|e| WrightError::context("failed to acquire repository sync lock", e))?,
-            );
-        }
-    }
+    let _locks = lock_repositories(config, &selected, LockMode::Exclusive, options.dry_run)?;
     let mut repos = Vec::new();
     let mut candidates = Vec::new();
     for repo in selected {

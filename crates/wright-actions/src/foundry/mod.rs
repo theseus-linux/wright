@@ -188,10 +188,7 @@ impl Foundry {
 
         // Use the same ordered hooks, executors, isolation and environment as
         // checkpoint validation, without the local work and staging paths.
-        let env = self
-            .declared_env(manifest)
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        let env = self.declared_env(manifest).collect();
         let isolation = self.default_isolation()?;
         for phase in ["full", "mvp"] {
             if phase == "mvp" && manifest.mvp.is_none() {
@@ -220,8 +217,21 @@ impl Foundry {
     fn declared_env<'a>(
         &'a self,
         manifest: &'a PlanManifest,
-    ) -> impl Iterator<Item = (&'a String, &'a String)> {
-        self.config.build.env.iter().chain(&manifest.options.env)
+    ) -> impl Iterator<Item = (String, String)> + 'a {
+        // Resolve the architecture before injecting variables into scripts or
+        // hashing them. A nested ${ARCH} must not depend on HashMap iteration.
+        self.config
+            .build
+            .env
+            .iter()
+            .chain(&manifest.options.env)
+            .filter(|(key, _)| key.as_str() != "ARCH")
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    value.replace("${ARCH}", &manifest.metadata.arch),
+                )
+            })
     }
 
     pub fn build_root(&self, manifest: &PlanManifest) -> Result<PathBuf> {
@@ -231,6 +241,22 @@ impl Foundry {
             std::env::current_dir()
                 .map_err(|e| WrightError::context("failed to get cwd", e))?
                 .join(&self.config.build.forge_dir)
+        };
+        let arch = &self.config.general.arch;
+        if !wright_model::is_target_arch(arch)
+            || !wright_model::arch_matches(&manifest.metadata.arch, arch)
+        {
+            return Err(WrightError::ValidationError(format!(
+                "{}: plan architecture {} does not match target {arch}",
+                manifest.metadata.name, manifest.metadata.arch
+            )));
+        }
+        // Keep existing x86_64 workspaces usable. Other targets need independent
+        // checkpoints, extracted source trees and staging directories.
+        let forge_dir = if arch == "x86_64" {
+            forge_dir
+        } else {
+            forge_dir.join(format!("@{arch}"))
         };
         let ver = manifest.metadata.version.as_deref().unwrap_or("");
         if ver.is_empty() {
@@ -580,9 +606,8 @@ impl Foundry {
             main_part_dir: &staging_dir.to_string_lossy(),
         });
 
-        for (k, v) in self.declared_env(manifest).chain(extra_env) {
-            vars.insert(k.clone(), v.clone());
-        }
+        vars.extend(self.declared_env(manifest));
+        vars.extend(extra_env.clone());
         vars
     }
 

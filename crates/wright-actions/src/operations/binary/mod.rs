@@ -27,14 +27,16 @@ use wright_registry::database::{FileType, Origin, PartWithPlan, ReadOnlyDb};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Install,
+    PreferBinary,
     Upgrade,
+    Switch,
 }
 
 fn invalid(message: impl Into<String>) -> WrightError {
     WrightError::ValidationError(message.into())
 }
 
-fn compare(pkg: &Package, current: &PartWithPlan, arch: &str) -> Result<Ordering> {
+fn compare(pkg: &Package, current: &PartWithPlan, arch: &str, transfer: bool) -> Result<Ordering> {
     if current.origin == Origin::External || current.plan_name != pkg.name || current.arch != arch {
         return Err(invalid(format!(
             "cannot replace external or foreign package {}",
@@ -48,6 +50,7 @@ fn compare(pkg: &Package, current: &PartWithPlan, arch: &str) -> Result<Ordering
         .then_with(|| version.cmp(&installed))
         .then_with(|| i64::from(pkg.release).cmp(&current.release));
     if order == Ordering::Equal
+        && !transfer
         && (current.version != pkg.version
             || current.part_hash.as_deref() != Some(pkg.sha256.as_str()))
     {
@@ -68,14 +71,13 @@ struct Selection {
     modified: BTreeMap<String, Vec<String>>,
 }
 
-async fn resolve(
-    catalog: &Catalog,
-    config: &GlobalConfig,
-    root: &Path,
-    db_path: &Path,
-    action: Action,
-    targets: &[String],
-) -> Result<Selection> {
+struct TargetState {
+    db: Option<ReadOnlyDb>,
+    installed: BTreeMap<String, PartWithPlan>,
+    split: BTreeSet<String>,
+}
+
+async fn inspect_target(config: &GlobalConfig, db_path: &Path) -> Result<TargetState> {
     let db = if db_path.try_exists()? {
         Some(ReadOnlyDb::open_read_only(db_path).await?)
     } else {
@@ -84,6 +86,7 @@ async fn resolve(
     let mut installed = BTreeMap::new();
     let mut split = BTreeSet::new();
     if let Some(db) = &db {
+        db.check_target_arch(&config.general.arch).await?;
         for part in db.list_parts().await? {
             if part.name != part.plan_name {
                 split.insert(part.plan_name.clone());
@@ -104,32 +107,73 @@ async fn resolve(
             "target requires the installed base plan {name}"
         )));
     }
+    Ok(TargetState {
+        db,
+        installed,
+        split,
+    })
+}
+
+async fn resolve(
+    catalog: &Catalog,
+    config: &GlobalConfig,
+    root: &Path,
+    state: TargetState,
+    action: Action,
+    targets: &[String],
+) -> Result<Selection> {
+    let TargetState {
+        db,
+        installed,
+        split,
+    } = state;
+    let arch = &config.general.arch;
     let mut modified = BTreeMap::new();
     let mut pending = VecDeque::new();
     let mut explicit = HashSet::new();
-    if action == Action::Upgrade && targets == ["all"] {
-        pending.extend(
-            installed
-                .keys()
-                .filter(|n| catalog.packages.contains_key(*n))
-                .map(|name| (name.clone(), false)),
-        );
+    let mut sources = BTreeMap::new();
+    if let Some(db) = &db {
+        for name in installed.keys() {
+            if let Some(source) = db.get_part_source(name).await? {
+                sources.insert(name.clone(), source);
+            }
+        }
+    }
+    use wright_registry::database::SourceKind;
+    if action != Action::Install && targets == ["all"] {
+        for (name, part) in &installed {
+            if part.origin == Origin::External {
+                continue;
+            }
+            let tracked = sources.get(name).map(|s| &s.kind);
+            if action == Action::Upgrade && tracked == Some(&SourceKind::Source) {
+                continue;
+            }
+            if action == Action::Switch
+                || tracked == Some(&SourceKind::Binary)
+                || catalog.packages.contains_key(name)
+            {
+                pending.push_back((name.clone(), action == Action::Switch));
+            }
+        }
     } else {
         for name in targets {
-            if action == Action::Upgrade && !installed.contains_key(name) {
+            if action != Action::Install && !installed.contains_key(name) {
                 return Err(invalid(format!("{name} is not installed")));
             }
             if action == Action::Install {
                 explicit.insert(name.clone());
             }
-            pending.push_back((name.clone(), action == Action::Upgrade));
+            pending.push_back((name.clone(), action != Action::Install));
         }
     }
 
     let mut changes = BTreeMap::new();
     let mut visited = BTreeSet::new();
     while let Some((name, follow_consumers)) = pending.pop_front() {
-        if !visited.insert((name.clone(), follow_consumers)) {
+        if (!follow_consumers && visited.contains(&(name.clone(), true)))
+            || !visited.insert((name.clone(), follow_consumers))
+        {
             continue;
         }
         let pkg = catalog.packages.get(&name).ok_or_else(|| {
@@ -142,12 +186,30 @@ async fn resolve(
         }
         pending.extend(catalog.forward[&name].iter().map(|n| (n.clone(), false)));
         if let Some(current) = installed.get(&name) {
-            let equal = compare(pkg, current, arch)? == Ordering::Equal;
+            let previous = sources.get(&name);
+            let from_source = previous.is_some_and(|s| s.kind == SourceKind::Source);
+            let transfer = action == Action::Switch
+                && (follow_consumers || current.part_hash.as_ref() != Some(&pkg.sha256))
+                && previous.is_some_and(|s| s.kind != SourceKind::Binary);
+            let same_version = compare(pkg, current, arch, transfer)? == Ordering::Equal;
+            let equal = same_version && !transfer;
+            if let Some(repo) = previous.and_then(|s| s.repo.as_deref())
+                && !config.binary.as_ref().is_some_and(|b| b.repo == repo)
+            {
+                return Err(invalid(format!(
+                    "{name} belongs to another repository ({repo})"
+                )));
+            }
+            if from_source && !transfer && (!equal || follow_consumers) {
+                return Err(invalid(format!(
+                    "{name} follows source builds; use wright switch --binary {name}"
+                )));
+            }
             // A previous attempt may have committed this provider but
             // stopped before one of its installed consumers. Reconcile
             // the consumer chain on retry, without expanding every unchanged
             // implicit dependency (e.g. filesystem) into a full upgrade.
-            if action == Action::Upgrade && (!equal || follow_consumers) {
+            if action != Action::Install && (!equal || follow_consumers) {
                 if let Some(db) = &db {
                     pending.extend(
                         db.get_dependents(&name)
@@ -182,7 +244,7 @@ async fn resolve(
                     modified.insert(name.clone(), edits);
                 }
             }
-            changes.insert(name.clone(), "upgrade");
+            changes.insert(name.clone(), if transfer { "switch" } else { "upgrade" });
         } else {
             changes.insert(name.clone(), "install");
         }
@@ -275,9 +337,7 @@ fn check_root_matches_source(
             root.repo, root.arch, source.repo
         )));
     }
-    if source.base.starts_with("https://")
-        && root.mirror != source.base.trim_end_matches('/')
-    {
+    if source.base.starts_with("https://") && root.mirror != source.base.trim_end_matches('/') {
         return Err(invalid(format!(
             "trust root mirror `{}` differs from configured binary.base `{}`",
             root.mirror, source.base
@@ -369,7 +429,8 @@ async fn sync_binary_inner(
 
     let anchor_env = trust::read_root_file(trust_root_path)?;
     let mut current_root = trust::verify_initial_root(&anchor_env, None)?;
-    let prev_state = trust::load_trust_state(root_dir, &source.repo)?;
+    check_root_matches_source(&current_root, source, &config.general.arch)?;
+    let prev_state = trust::load_trust_state(root_dir, &source.repo, &config.general.arch)?;
     if let Some(saved) = &prev_state {
         let saved_root = trust::verify_initial_root(&saved.root, None)?;
         if saved_root.version > current_root.version {
@@ -407,29 +468,28 @@ async fn sync_binary_inner(
         )));
     }
 
-    let (selected_channel, approval_id, verified_channel) = if let Some(explicit_id) =
-        &options.approval_id
-    {
-        (source.channel.clone(), explicit_id.clone(), None)
-    } else {
-        let ch_name = source
-            .channel
-            .as_ref()
-            .expect("validated channel presence")
-            .clone();
-        let raw = transport::fetch_optional_bytes(
-            &config.network,
-            &source.base,
-            &format!("channels/{ch_name}.json"),
-            trust::MAX_METADATA_BYTES,
-            false,
-        )
-        .await?
-        .ok_or_else(|| invalid(format!("missing channel metadata for `{ch_name}`")))?;
-        let env = trust::parse_strict_json(&raw)?;
-        let ch = trust::authenticate_channel(&current_root, &env, &ch_name, now)?;
-        (Some(ch_name), ch.approval_id.clone(), Some(ch))
-    };
+    let (selected_channel, approval_id, verified_channel) =
+        if let Some(explicit_id) = &options.approval_id {
+            (source.channel.clone(), explicit_id.clone(), None)
+        } else {
+            let ch_name = source
+                .channel
+                .as_ref()
+                .expect("validated channel presence")
+                .clone();
+            let raw = transport::fetch_optional_bytes(
+                &config.network,
+                &source.base,
+                &format!("channels/{ch_name}.json"),
+                trust::MAX_METADATA_BYTES,
+                false,
+            )
+            .await?
+            .ok_or_else(|| invalid(format!("missing channel metadata for `{ch_name}`")))?;
+            let env = trust::parse_strict_json(&raw)?;
+            let ch = trust::authenticate_channel(&current_root, &env, &ch_name, now)?;
+            (Some(ch_name), ch.approval_id.clone(), Some(ch))
+        };
 
     let app_raw = transport::fetch_optional_bytes(
         &config.network,
@@ -457,7 +517,9 @@ async fn sync_binary_inner(
             || ch.issued != approval.issued
             || ch.expires != approval.expires)
     {
-        return Err(invalid("approval metadata does not match signed channel head"));
+        return Err(invalid(
+            "approval metadata does not match signed channel head",
+        ));
     }
 
     // Anti-rollback & anti-equivocation against local durable high-water mark.
@@ -540,7 +602,7 @@ async fn sync_binary_inner(
             root: current_root.raw_envelope.clone(),
             channels,
         };
-        trust::save_trust_state(root_dir, &source.repo, &new_state)?;
+        trust::save_trust_state(root_dir, &source.repo, &config.general.arch, &new_state)?;
     }
 
     Ok(BinarySyncReport {
@@ -566,15 +628,20 @@ fn load_best_local_root(
     root_dir: &Path,
     arch: &str,
 ) -> Result<Option<(trust::TrustRoot, Option<trust::BinaryTrustState>)>> {
-    let state = trust::load_trust_state(root_dir, &source.repo)?;
+    let state = trust::load_trust_state(root_dir, &source.repo, arch)?;
     let mut best: Option<trust::TrustRoot> = None;
     if let Some(path) = &source.trust_root {
         let env = trust::read_root_file(path)?;
-        best = Some(trust::verify_initial_root(&env, None)?);
+        let anchor = trust::verify_initial_root(&env, None)?;
+        check_root_matches_source(&anchor, source, arch)?;
+        best = Some(anchor);
     }
     if let Some(saved) = &state {
         let saved_root = trust::verify_initial_root(&saved.root, None)?;
-        if best.as_ref().is_none_or(|b| saved_root.version >= b.version) {
+        if best
+            .as_ref()
+            .is_none_or(|b| saved_root.version >= b.version)
+        {
             best = Some(saved_root);
         }
     }
@@ -654,7 +721,10 @@ pub(crate) fn doctor_check(config: &GlobalConfig, root_dir: &Path) -> Vec<String
     let best = match load_best_local_root(source, root_dir, &config.general.arch) {
         Ok(val) => val,
         Err(e) => {
-            issues.push(format!("binary trust state invalid for `{}`: {e}", source.repo));
+            issues.push(format!(
+                "binary trust state invalid for `{}`: {e}",
+                source.repo
+            ));
             return issues;
         }
     };
@@ -706,6 +776,14 @@ pub(crate) fn doctor_check(config: &GlobalConfig, root_dir: &Path) -> Vec<String
     issues
 }
 
+/// An authenticated absence is distinct from any failed verification, fetch,
+/// dependency resolution, or deployment. Only the former permits a local build.
+#[derive(PartialEq, Eq)]
+pub enum Outcome {
+    Complete,
+    BuildFromPlan,
+}
+
 pub async fn execute(
     action: Action,
     targets: Vec<String>,
@@ -715,7 +793,7 @@ pub async fn execute(
     store: &LocalPartStore,
     dry_run: bool,
     yes: bool,
-) -> Result<()> {
+) -> Result<Outcome> {
     let source = config
         .binary
         .as_ref()
@@ -724,7 +802,7 @@ pub async fn execute(
         || targets.iter().any(|t| {
             !wright_plan::manifest::is_valid_name(t)
                 || t.ends_with(".wright.tar.zst")
-                || (action == Action::Upgrade && t == "all" && targets.len() != 1)
+                || (action != Action::Install && t == "all" && targets.len() != 1)
         })
     {
         return Err(invalid(
@@ -738,7 +816,40 @@ pub async fn execute(
         .tempdir()?;
     let arch = &config.general.arch;
     let catalog = Catalog::load(source, &release, &config.network, arch, stage.path()).await?;
-    let selection = resolve(&catalog, config, root, db_path, action, &targets).await?;
+    let state = inspect_target(config, db_path).await?;
+    let action = if action == Action::PreferBinary {
+        let [name] = targets.as_slice() else {
+            return Err(invalid("--prefer-binary requires exactly one plan name"));
+        };
+        if !catalog.packages.contains_key(name) {
+            let index = wright_plan::discovery::PlanIndex::discover(&config.plan_dirs())?;
+            let path = index.path_for(name)?.ok_or_else(|| {
+                invalid(format!(
+                    "{name} is absent from both the binary release and plan repositories"
+                ))
+            })?;
+            if super::provenance::plan_repo(config, &path)?.as_ref() != Some(&source.repo) {
+                return Err(invalid(format!(
+                    "refusing source fallback for {name} outside {}",
+                    source.repo
+                )));
+            }
+            // Never treat a bare name as a path in the current directory.
+            if Path::new(name).exists() {
+                return Err(invalid(format!("ambiguous local path for {name}")));
+            }
+            crate::cli_action!(
+                "source",
+                "{name} absent from {}@{release}; using local plan",
+                source.repo
+            );
+            return Ok(Outcome::BuildFromPlan);
+        }
+        Action::Install
+    } else {
+        action
+    };
+    let selection = resolve(&catalog, config, root, state, action, &targets).await?;
     crate::cli_action!("binary", "{}  {}", source.repo, release);
     for (name, label) in &selection.changes {
         let pkg = &catalog.packages[name];
@@ -751,11 +862,11 @@ pub async fn execute(
     }
     if selection.changes.is_empty() {
         crate::cli_action!("done", "no binary changes");
-        return Ok(());
+        return Ok(Outcome::Complete);
     }
     if dry_run {
         crate::cli_action!("dry-run", "{} binary packages", selection.changes.len());
-        return Ok(());
+        return Ok(Outcome::Complete);
     }
     if !yes && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
         crate::util::progress::term_print("Apply binary transaction? [y/N] ");
@@ -788,10 +899,10 @@ pub async fn execute(
         paths.push(path);
     }
     esp::check_incoming(root, &paths)?;
-    let verb = if action == Action::Install {
-        "install"
-    } else {
-        "upgrade"
+    let verb = match action {
+        Action::Install | Action::PreferBinary => "install",
+        Action::Upgrade => "upgrade",
+        Action::Switch => "switch",
     };
     let command = format!(
         "{verb} --binary {} [{}@{}]",
@@ -807,8 +918,10 @@ pub async fn execute(
         &paths,
         Some(&selection.explicit),
         command,
+        action == Action::Switch,
         false,
-        false,
+        Some(catalog.part_source(source, &release, arch)),
     )
-    .await
+    .await?;
+    Ok(Outcome::Complete)
 }

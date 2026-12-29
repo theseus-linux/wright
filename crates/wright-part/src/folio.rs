@@ -119,6 +119,34 @@ pub struct BootManifest {
 }
 
 impl BootManifest {
+    /// Resolve boot paths once at launch, before verification or persistence.
+    pub fn resolve_arch(&mut self, arch: &str) -> Result<()> {
+        for path in self
+            .kernel
+            .iter_mut()
+            .chain(&mut self.initramfs)
+            .chain(self.bootloader.iter_mut())
+            .chain(&mut self.required_paths)
+        {
+            *path = path.replace("${ARCH}", arch);
+            if path.contains("${EFI_ARCH}") || path.contains("${EFI_ARCH_UPPER}") {
+                let efi = match arch {
+                    "x86_64" => "x64",
+                    "aarch64" => "aa64",
+                    _ => {
+                        return Err(WrightError::ValidationError(format!(
+                            "unknown EFI architecture for {arch}"
+                        )));
+                    }
+                };
+                *path = path
+                    .replace("${EFI_ARCH}", efi)
+                    .replace("${EFI_ARCH_UPPER}", &efi.to_ascii_uppercase());
+            }
+        }
+        Ok(())
+    }
+
     fn target_path(root: &Path) -> PathBuf {
         root.join("etc/wright/boot.toml")
     }
@@ -366,6 +394,29 @@ plans = ["glibc", "bash"]
         assert_eq!(m.folio.plans, vec!["glibc", "bash"]);
         assert!(m.provides.is_empty());
         assert!(m.hooks.is_empty());
+    }
+
+    #[test]
+    fn boot_paths_use_the_target_architecture() {
+        let boot = BootManifest {
+            kernel: Some("/boot/${ARCH}/kernel".to_string()),
+            required_paths: vec![
+                "/efi/BOOT${EFI_ARCH_UPPER}.EFI".to_string(),
+                "/efi/${EFI_ARCH}.efi".to_string(),
+            ],
+            ..Default::default()
+        };
+        for (arch, efi) in [("x86_64", "x64"), ("aarch64", "aa64")] {
+            let mut resolved = boot.clone();
+            resolved.resolve_arch(arch).unwrap();
+            assert_eq!(resolved.kernel.unwrap(), format!("/boot/{arch}/kernel"));
+            assert_eq!(
+                resolved.required_paths[0],
+                format!("/efi/BOOT{}.EFI", efi.to_ascii_uppercase())
+            );
+            assert_eq!(resolved.required_paths[1], format!("/efi/{efi}.efi"));
+        }
+        assert!(boot.clone().resolve_arch("unsupported").is_err());
     }
 
     #[test]

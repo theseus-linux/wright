@@ -140,6 +140,7 @@ pub async fn execute_repair(
         &config.general.parts_dir,
         include_store,
         &config.general.store_dir,
+        &config.general.arch,
     )?;
     if archives.is_empty() {
         return Err(WrightError::ValidationError(format!(
@@ -306,13 +307,14 @@ fn collect_archives(
     parts_dir: &Path,
     include_store: bool,
     store_dir: &Path,
+    arch: &str,
 ) -> Result<Vec<ArchiveCandidate>> {
-    let mut candidates = scan_dir(parts_dir)?;
+    let mut candidates = scan_dir(parts_dir, arch)?;
     let mut seen: std::collections::HashSet<(String, String, String, u32, u32)> =
         candidates.iter().map(|c| part_key(&c.partinfo)).collect();
 
     if include_store {
-        for candidate in scan_dir(store_dir)? {
+        for candidate in scan_dir(store_dir, arch)? {
             if seen.insert(part_key(&candidate.partinfo)) {
                 candidates.push(candidate);
             }
@@ -331,7 +333,7 @@ fn part_key(info: &archive::PartInfo) -> (String, String, String, u32, u32) {
     )
 }
 
-fn scan_dir(dir: &Path) -> Result<Vec<ArchiveCandidate>> {
+fn scan_dir(dir: &Path, arch: &str) -> Result<Vec<ArchiveCandidate>> {
     let mut candidates = Vec::new();
     if !dir.exists() {
         return Ok(candidates);
@@ -350,6 +352,9 @@ fn scan_dir(dir: &Path) -> Result<Vec<ArchiveCandidate>> {
         }
         match archive::read_archive_meta(path) {
             Ok(meta) => {
+                if !wright_model::arch_matches(&meta.partinfo.plan.arch, arch) {
+                    continue;
+                }
                 let part_hash = wright_part::compression::archive_sha256(path).ok();
                 candidates.push(ArchiveCandidate {
                     partinfo: meta.partinfo,

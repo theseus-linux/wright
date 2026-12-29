@@ -413,7 +413,7 @@ fn env_overrides() -> Env {
 }
 
 fn default_arch() -> String {
-    "x86_64".to_string()
+    std::env::consts::ARCH.to_owned()
 }
 fn default_plans_dir() -> PathBuf {
     PathBuf::from("/var/lib/wright/repo")
@@ -667,6 +667,12 @@ impl GlobalConfig {
 
     /// Validate declarative `[[repos]]` entries (ADR-0070).
     pub fn validate_repos(&self) -> Result<()> {
+        if !wright_model::is_target_arch(&self.general.arch) {
+            return Err(ConfigError::Message(format!(
+                "invalid target architecture in general.arch: {:?}",
+                self.general.arch
+            )));
+        }
         if let Some(source) = &self.binary {
             if !is_valid_repo_name(&source.repo) {
                 return Err(ConfigError::Message(
@@ -691,9 +697,9 @@ impl GlobalConfig {
                         || channel.len() > 32
                         || !channel.as_bytes()[0].is_ascii_lowercase()
                             && !channel.as_bytes()[0].is_ascii_digit()
-                        || !channel
-                            .bytes()
-                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
+                        || !channel.bytes().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c)
+                        })
                     {
                         return Err(ConfigError::Message(
                             "[binary].channel must match ^[a-z0-9][a-z0-9._-]{0,31}$".into(),

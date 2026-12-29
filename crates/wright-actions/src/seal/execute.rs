@@ -41,6 +41,7 @@ pub fn create_part_with_isolation(
         source_plan,
         isolation,
         None,
+        None,
     )
 }
 
@@ -51,6 +52,7 @@ fn seal_part(
     source_plan: Option<&PlanManifest>,
     isolation: IsolationLevel,
     epoch: Option<u32>,
+    config: Option<&GlobalConfig>,
 ) -> Result<std::path::PathBuf> {
     let plan = source_plan.unwrap_or(manifest);
     let hooks = manifest
@@ -64,6 +66,8 @@ fn seal_part(
             post_remove: hooks.post_remove.clone(),
         })
         .unwrap_or_default();
+    let (recipe_repo, recipe_path) =
+        crate::operations::provenance::recipe_location(config, plan.plan_dir.as_deref())?.unzip();
     let spec = archive::PartSpec {
         archive_name: manifest.part_filename(),
         name: manifest.metadata.name.clone(),
@@ -90,6 +94,8 @@ fn seal_part(
             arch: plan.metadata.arch.clone(),
         },
         provenance: archive::Provenance {
+            recipe_repo,
+            recipe_path,
             plan_checksum: plan.plan_checksum.clone(),
             // Content-addressed per-source audit lines (ADR-0055): what was
             // actually built, not merely what the plan declared.
@@ -160,6 +166,7 @@ pub async fn package_outputs(
                     Some(manifest),
                     isolation,
                     epoch,
+                    Some(config),
                 )?;
                 let file_name = sub_part_path
                     .file_name()
@@ -183,7 +190,15 @@ pub async fn package_outputs(
             if !manifest.options.skip_fhs_check {
                 fhs::validate(staging_dir, &manifest.metadata.name)?;
             }
-            let part_path = seal_part(staging_dir, manifest, &output_dir, None, isolation, epoch)?;
+            let part_path = seal_part(
+                staging_dir,
+                manifest,
+                &output_dir,
+                None,
+                isolation,
+                epoch,
+                Some(config),
+            )?;
             let file_name = part_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             info!(
                 event = "seal.packed",

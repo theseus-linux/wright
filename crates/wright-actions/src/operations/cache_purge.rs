@@ -467,7 +467,7 @@ pub(crate) fn keep_entries(
         if !seen.insert(path.to_path_buf()) {
             continue;
         }
-        let manifest = PlanManifest::from_file(path).map_err(|error| {
+        let manifest = plan.manifest(path).map_err(|error| {
             WrightError::context(format!("read plan {}", path.display()), error)
         })?;
         entries.extend(pinned_cache_entries(config, &manifest));

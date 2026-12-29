@@ -188,6 +188,7 @@ fn cas_entry_matches_manifest(cas_path: &Path, manifest: &PlanManifest, part_nam
                 && info.plan.version == manifest.metadata.version.as_deref().unwrap_or("")
                 && info.plan.release == manifest.metadata.release
                 && info.plan.epoch == manifest.metadata.epoch
+                && info.plan.arch == manifest.metadata.arch
         }
         Err(_) => false,
     }
@@ -207,6 +208,7 @@ pub async fn execute_install(request: InstallRequest<'_>) -> Result<()> {
 
 async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTiming) -> Result<()> {
     let InstallRequest {
+        switching,
         targets,
         deps,
         rdeps,
@@ -301,6 +303,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         validate_install_targets(&targets, config, db_path).await?;
     }
 
+    let upgrading = resolved_build_set.is_some();
     let resolved_set = if let Some(rbs) = resolved_build_set {
         rbs
     } else {
@@ -335,6 +338,30 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     let plan = create_execution_plan(config, build_set, &build_opts, deps | rdeps)
         .map_err(|e| WrightError::context("create_execution_plan", e))?;
 
+    let foundry = Arc::new(Foundry::new(config.clone()));
+    if db_path.exists() && (upgrading || reject_outdated_targets) {
+        let db = ReadOnlyDb::open_read_only(db_path).await?;
+        let mut checked = HashSet::new();
+        for task in plan.batches().iter().flatten() {
+            let base = BuildExecutionPlan::task_base_name(task);
+            if checked.insert(base) {
+                let path = plan
+                    .plan_path_for_task(base)
+                    .or_else(|| plan.plan_path_for_task(task))
+                    .ok_or_else(|| {
+                        WrightError::ValidationError(format!("missing resolved plan {base}"))
+                    })?;
+                crate::operations::upgrade::check_candidate(&db, config, path, switching).await?;
+                if switching {
+                    let manifest = plan.manifest(path)?;
+                    foundry.effective_isolation(&manifest, None)?;
+                    if manifest.mvp.is_some() {
+                        foundry.effective_isolation(&manifest, Some("mvp"))?;
+                    }
+                }
+            }
+        }
+    }
     let total_batches = plan.batches().len();
 
     resolve_step.success();
@@ -344,7 +371,6 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     // `compile..deploy`, `fetch..deploy`, ADR-0068). The fingerprints are
     // reused by the execution phase; a cold build defers them until after its
     // purge (ADR-0057).
-    let foundry = Arc::new(Foundry::new(config.clone()));
     let build_cache = BuildCache::new(config.general.store_dir.clone());
     let use_prebuilt = no_build || (!prebuilt_dirs.is_empty() && !force && !no_cache);
     let prebuilt_matches = if use_prebuilt {
@@ -390,7 +416,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 }
                 let detail = plan
                     .plan_path_for_task(task)
-                    .and_then(|p| PlanManifest::from_file(p).ok())
+                    .and_then(|p| plan.manifest(p).ok())
                     .map(|m| {
                         let ver = m.metadata.version.as_deref().unwrap_or("-");
                         format!("{base} ({ver}-{})", m.metadata.release)
@@ -512,6 +538,27 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         return Ok(());
     }
 
+    // Bind launch pools to the matching recipe's repository, but never
+    // attribute the external build to a Git revision from this machine.
+    let mut roots = crate::operations::provenance::PlanSources::default();
+    let mut sources = HashMap::new();
+    for task in plan.batches().iter().flatten() {
+        let base = BuildExecutionPlan::task_base_name(task);
+        if !sources.contains_key(base)
+            && let Some(path) = plan.plan_path_for_task(task)
+        {
+            let manifest = plan.manifest(path)?;
+            let arch = &manifest.metadata.arch;
+            let mut source = if prebuilt_matches.contains_key(base) {
+                roots.archive(config, path, arch)?
+            } else {
+                roots.resolve(config, path, arch)?
+            };
+            source.plan_checksum = manifest.plan_checksum;
+            sources.insert(base.to_owned(), source);
+        }
+    }
+
     let prepare_step = timing.step("prepare");
 
     let plan = Arc::new(plan);
@@ -552,7 +599,14 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     crate::cancellation::spawn_signal_handler(cancel_tx, quiet);
 
     // ── Begin delivery transaction ──────────────────────────────────
-    let command_str = format!("install {}", targets.join(" "));
+    let verb = if switching {
+        "switch --source"
+    } else if upgrading {
+        "upgrade"
+    } else {
+        "install"
+    };
+    let command_str = format!("{verb} {}", targets.join(" "));
     let tx_id = wright_registry::delivery::begin_delivery(&db, &command_str).await?;
 
     // Roll back the delivery transaction and abort the moment the user
@@ -577,6 +631,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         command: command_str.clone(),
     };
 
+    let session = crate::transaction::DeploymentSession::plans(session, sources);
+
     // ── Compute plan fingerprints & CAS resolution ──────────────────
     // Reuse the fingerprints computed for the resolution table. A cold build
     // could not compute them until after its purge (ADR-0057).
@@ -596,7 +652,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 .plan_path_for_task(task)
                 .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)));
             if let Some(path) = plan_path
-                && let Ok(manifest) = PlanManifest::from_file(path)
+                && let Ok(manifest) = plan.manifest(path)
             {
                 for pn in manifest_part_names(&manifest) {
                     all_upcoming_outputs.insert(pn);
@@ -647,13 +703,14 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                     continue;
                 };
                 let foundry_clone = Arc::clone(&foundry);
+                let plan = Arc::clone(&plan);
                 let no_cache_flag = build_opts.no_cache;
                 let cancel_rx_clone = cancel_rx.clone();
                 handles.push(tokio::spawn(async move {
                     if *cancel_rx_clone.borrow() {
                         return;
                     }
-                    let Ok(manifest) = PlanManifest::from_file(&plan_path) else {
+                    let Ok(manifest) = plan.manifest(&plan_path) else {
                         return;
                     };
                     let Some(plan_dir) = plan_path.parent().map(Path::to_path_buf) else {
@@ -758,7 +815,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 // Check if ALL parts of this plan exist in CAS.
                 let plan_path = plan
                     .plan_path_for_task(task)
-                    .and_then(|p| PlanManifest::from_file(p).ok());
+                    .and_then(|p| plan.manifest(p).ok());
                 if let Some(ref manifest) = plan_path {
                     let fp_key = if let Some(fp) = plan_fps.get(task) {
                         fp.clone()
@@ -832,7 +889,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                     let is_bootstrap = task_for_handle.ends_with(":bootstrap");
                     let bootstrap_excluded = plan.bootstrap_excluded_for(&task_for_handle).to_vec();
 
-                    let manifest = PlanManifest::from_file(plan_path)
+                    let manifest = plan
+                        .manifest(plan_path)
                         .map_err(|e| WrightError::context(format!("read plan {}", base), e))?;
 
                     let mut extra_env = HashMap::new();
@@ -911,7 +969,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                 .plan_path_for_task(base)
                 .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
                 .ok_or_else(|| WrightError::ForgeError(format!("no plan path for {}", base)))?;
-            let manifest = PlanManifest::from_file(plan_path)
+            let manifest = plan
+                .manifest(plan_path)
                 .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
 
             crate::seal::package_manifest(&manifest, config, false)
@@ -1058,7 +1117,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         .plan_path_for_task(base)
                         .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)));
                     if let Some(path) = plan_path
-                        && let Ok(manifest) = PlanManifest::from_file(path)
+                        && let Ok(manifest) = plan.manifest(path)
                         && let Ok(build_root) = foundry.build_root(&manifest)
                     {
                         let staging_dir = build_root.join("staging");
@@ -1222,7 +1281,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         .ok_or_else(|| {
                             WrightError::ForgeError(format!("no plan path for {}", base))
                         })?;
-                    let Ok(manifest) = PlanManifest::from_file(plan_path) else {
+                    let Ok(manifest) = plan.manifest(plan_path) else {
                         continue;
                     };
                     let part_names = manifest_part_names(&manifest);
@@ -1288,7 +1347,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                     .plan_path_for_task(base)
                     .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
                     .ok_or_else(|| WrightError::ForgeError(format!("no plan path for {}", base)))?;
-                let manifest = PlanManifest::from_file(plan_path)
+                let manifest = plan
+                    .manifest(plan_path)
                     .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
 
                 let part_names = manifest_part_names(&manifest);
@@ -1305,7 +1365,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                             ))
                         })?;
                     archive_paths.push(resolved.path);
-                    if explicit_plan_names.contains(base) {
+                    if !upgrading && explicit_plan_names.contains(base) {
                         explicit.insert(pn.clone());
                     }
                 }
@@ -1320,7 +1380,8 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         .ok_or_else(|| {
                             WrightError::ForgeError(format!("no plan path for {}", base))
                         })?;
-                    let manifest = PlanManifest::from_file(plan_path)
+                    let manifest = plan
+                        .manifest(plan_path)
                         .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
 
                     let part_names = manifest_part_names(&manifest);
@@ -1341,7 +1402,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                             })?;
                         if !archive_paths.contains(&resolved.path) {
                             archive_paths.push(resolved.path);
-                            if explicit_plan_names.contains(base) {
+                            if !upgrading && explicit_plan_names.contains(base) {
                                 explicit.insert(pn.clone());
                             }
                         }
@@ -1358,13 +1419,14 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         .ok_or_else(|| {
                             WrightError::ForgeError(format!("no plan path for {}", base))
                         })?;
-                    let manifest = PlanManifest::from_file(plan_path)
+                    let manifest = plan
+                        .manifest(plan_path)
                         .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
                     let part_names = manifest_part_names(&manifest);
                     for (pn, path) in part_names.iter().zip(paths.iter()) {
                         if !archive_paths.contains(path) {
                             archive_paths.push(path.clone());
-                            if explicit_plan_names.contains(base) {
+                            if !upgrading && explicit_plan_names.contains(base) {
                                 explicit.insert(pn.clone());
                             }
                         }
@@ -1446,7 +1508,7 @@ async fn resolve_prebuilt_matches(
     part_store: &LocalPartStore,
     include_target_parts: bool,
 ) -> Result<HashMap<String, Vec<PathBuf>>> {
-    let mut store = LocalPartStore::new();
+    let mut store = LocalPartStore::for_arch(plan.target_arch());
     for dir in prebuilt_dirs {
         store.add_search_dir(dir.clone());
     }
@@ -1475,7 +1537,8 @@ async fn resolve_prebuilt_matches(
             else {
                 continue;
             };
-            let manifest = PlanManifest::from_file(plan_path)
+            let manifest = plan
+                .manifest(plan_path)
                 .map_err(|e| WrightError::context(format!("read plan {base}"), e))?;
             let part_names = manifest_part_names(&manifest);
             if part_names.is_empty() {
@@ -1544,7 +1607,7 @@ fn compute_cas_hits(
             }
             if let Some(manifest) = plan
                 .plan_path_for_task(task)
-                .and_then(|p| PlanManifest::from_file(p).ok())
+                .and_then(|p| plan.manifest(p).ok())
                 && let Some(fp_key) = plan_fps.get(task)
             {
                 let part_names = manifest_part_names(&manifest);
@@ -1612,7 +1675,7 @@ async fn build_resolution_rows(
         let plan_path = plan
             .plan_path_for_task(&base)
             .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)));
-        let manifest_opt = plan_path.and_then(|path| PlanManifest::from_file(path).ok());
+        let manifest_opt = plan_path.and_then(|path| plan.manifest(path).ok());
 
         let new_version = manifest_opt
             .as_ref()
@@ -1757,9 +1820,10 @@ async fn validate_install_targets(
 
     let mut outdated = Vec::new();
     for plan_path in plan_paths {
-        let manifest = PlanManifest::from_file(&plan_path).map_err(|e| {
-            WrightError::context(format!("failed to parse plan {}", plan_path.display()), e)
-        })?;
+        let manifest =
+            PlanManifest::from_file_for_arch(&plan_path, &config.general.arch).map_err(|e| {
+                WrightError::context(format!("failed to parse plan {}", plan_path.display()), e)
+            })?;
         let Some(plan) = db.get_plan(&manifest.metadata.name).await? else {
             continue;
         };

@@ -204,7 +204,7 @@ pub async fn execute_build(
                 continue;
             }
             let plan_path = plan.plan_path_for_task(task);
-            let manifest_opt = plan_path.and_then(|p| PlanManifest::from_file(p).ok());
+            let manifest_opt = plan_path.and_then(|p| plan.manifest(p).ok());
             let ver = manifest_opt
                 .as_ref()
                 .map(|m| {
@@ -270,8 +270,11 @@ pub async fn execute_build(
         let target = &all_targets[0];
         let plan_path = std::path::Path::new(target);
         if plan_path.is_dir() {
-            let manifest = PlanManifest::from_file(&plan_path.join("plan.toml"))
-                .map_err(|e| WrightError::context(format!("read plan {}", target), e))?;
+            let manifest = PlanManifest::from_file_for_arch(
+                &plan_path.join("plan.toml"),
+                &config.general.arch,
+            )
+            .map_err(|e| WrightError::context(format!("read plan {}", target), e))?;
             // Purge only after the target has proven to be a readable plan: a
             // typo must not destroy the shared caches before failing.
             if request.no_cache {
@@ -402,7 +405,8 @@ pub async fn execute_build(
                 let is_bootstrap = task.ends_with(":bootstrap");
                 let bootstrap_excluded = plan.bootstrap_excluded_for(&task).to_vec();
 
-                let manifest = PlanManifest::from_file(plan_path)
+                let manifest = plan
+                    .manifest(plan_path)
                     .map_err(|e| WrightError::context(format!("read plan {}", base), e))?;
 
                 let mut extra_env = HashMap::new();

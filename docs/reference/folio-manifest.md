@@ -130,6 +130,14 @@ inside the target.
 | `required_paths` | array    | no       | Additional files or directories that must exist |
 | `cmdline`        | string   | no       | Kernel command line recorded in the boot contract for downstream image assemblers |
 
+- Launch expands these placeholders in `kernel`, `initramfs`, `bootloader` and `required_paths` before verification and storage.
+
+| Placeholder | x86-64 | ARM64 |
+|---|---|---|
+| `${ARCH}` | `x86_64` | `aarch64` |
+| `${EFI_ARCH}` | `x64` | `aa64` |
+| `${EFI_ARCH_UPPER}` | `X64` | `AA64` |
+
 A declared contract that is not satisfied fails launch. Launch stores the
 contract at `/etc/wright/boot.toml`; `doctor` verifies it and, for targets
 with a contract, includes `/boot` in the audit scope. Declared paths and

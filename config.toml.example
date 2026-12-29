@@ -10,7 +10,8 @@
 # `--config <path>` explicitly.
 
 [general]
-arch          = "x86_64"
+# Defaults to the Wright executable’s architecture. Set explicitly for another target.
+# arch        = "aarch64"
 plans_dir     = "/var/lib/wright/repo"
 parts_dir     = "/var/lib/wright/parts"
 store_dir     = "/var/lib/wright/store"
@@ -109,8 +110,8 @@ max_concurrent_downloads = 8
 # signed channel discovery). Prefer placing this in /etc/wright/conf.d/*.toml.
 #
 # [binary]
-# repo         = "theseus-core"
+# repo         = "theseus-repo"
 # base         = "https://packages.example.org"
 # channel      = "stable"
-# trust_root   = "/etc/wright/trust/theseus-core.root.json"
+# trust_root   = "/etc/wright/trust/theseus-repo.root.json"
 # require_plan = "theseus-target-base"

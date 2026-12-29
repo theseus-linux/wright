@@ -7,7 +7,6 @@ use tracing::trace;
 use crate::foundry::Foundry;
 use crate::resolve::BuildExecutionPlan;
 use wright_cache::BuildCache;
-use wright_plan::manifest::PlanManifest;
 
 /// Pre-computed fingerprint for each plan name in the build set.
 ///
@@ -42,7 +41,8 @@ impl PlanFingerprints {
                 let plan_path = plan
                     .plan_path_for_task(task)
                     .ok_or_else(|| WrightError::ForgeError(format!("no path for task {}", task)))?;
-                let manifest = PlanManifest::from_file(plan_path)
+                let manifest = plan
+                    .manifest(plan_path)
                     .map_err(|e| WrightError::context(format!("read plan {}", base), e))?;
                 let plan_dir = plan_path
                     .parent()

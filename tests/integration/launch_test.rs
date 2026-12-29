@@ -1437,7 +1437,7 @@ async fn launches_offline_from_prebuilt_archives_without_forging() {
     fs::create_dir_all(repo.join("folios")).unwrap();
     fs::write(
         repo.join("repo.toml"),
-        "name = \"theseus-core\"\nlayout = \"sharded-v1\"\n",
+        "name = \"theseus-repo\"\nlayout = \"sharded-v1\"\n",
     )
     .unwrap();
 
@@ -1555,6 +1555,16 @@ script = "echo forged >> {} && install -Dm644 /dev/null ${{STAGING_DIR}}/usr/sha
     .unwrap();
 
     assert!(offline_root.join("usr/share/core-pkg").is_file());
+    for (path, kind) in [(&staging_db, "source"), (&offline_db, "archive")] {
+        let db = wright::database::ReadOnlyDb::open_read_only(path)
+            .await
+            .unwrap();
+        let source = db.get_part_source("core-pkg").await.unwrap().unwrap();
+        assert_eq!(source.kind.as_str(), kind);
+        assert_eq!(source.repo.as_deref(), Some("theseus-repo"));
+        assert_eq!(source.path.as_deref(), Some("plans/co/core-pkg/plan.toml"));
+        assert_eq!(source.revision, None);
+    }
     assert_eq!(
         fs::read_to_string(&forge_marker).unwrap(),
         "forged\n",
@@ -1750,7 +1760,7 @@ async fn isolated_plans_blocks_host_fallback_and_declarative_repos_preserve_repo
     fs::create_dir_all(core_repo.join("plans/en/env-check")).unwrap();
     fs::write(
         core_repo.join("repo.toml"),
-        "name = \"theseus-core\"\nlayout = \"sharded-v1\"\n",
+        "name = \"theseus-repo\"\nlayout = \"sharded-v1\"\n",
     )
     .unwrap();
     fs::write(
@@ -1772,7 +1782,7 @@ script = "printf '%s|%s\n' \"$CC\" \"$LDFLAGS\" > \"$WORKDIR/env.txt\" && instal
     .unwrap();
 
     config.repos = vec![wright::config::RepoConfig {
-        name: "theseus-core".to_string(),
+        name: "theseus-repo".to_string(),
         path: core_repo,
         sync: Some(wright::config::RepoSyncConfig {
             url: temp.path().join("upstream.git").display().to_string(),
@@ -1826,13 +1836,13 @@ script = "printf '%s|%s\n' \"$CC\" \"$LDFLAGS\" > \"$WORKDIR/env.txt\" && instal
     );
     assert!(
         root_b
-            .join("var/lib/wright/repos/theseus-core/plans/en/env-check/plan.toml")
+            .join("var/lib/wright/repos/theseus-repo/plans/en/env-check/plan.toml")
             .is_file()
     );
     let repo_dropin =
-        fs::read_to_string(root_b.join("etc/wright/repos.d/10-theseus-core.toml")).unwrap();
-    assert!(repo_dropin.contains("name = \"theseus-core\""));
-    assert!(repo_dropin.contains("path = \"/var/lib/wright/repos/theseus-core\""));
+        fs::read_to_string(root_b.join("etc/wright/repos.d/10-theseus-repo.toml")).unwrap();
+    assert!(repo_dropin.contains("name = \"theseus-repo\""));
+    assert!(repo_dropin.contains("path = \"/var/lib/wright/repos/theseus-repo\""));
     assert!(repo_dropin.contains("upstream.git"));
 
     let target_cfg = fs::read_to_string(root_b.join("etc/wright/config.toml")).unwrap();
@@ -1873,7 +1883,7 @@ script = "printf '%s|%s\n' \"$CC\" \"$LDFLAGS\" > \"$WORKDIR/env.txt\" && instal
     fs::rename(bare, temp.path().join("offline.git")).unwrap();
     execute_sync(
         SyncOptions {
-            repos: vec!["theseus-core".into()],
+            repos: vec!["theseus-repo".into()],
             rollback: true,
             ..Default::default()
         },

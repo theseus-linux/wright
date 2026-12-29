@@ -49,6 +49,10 @@ pub struct InstallArgs {
     #[arg(long, conflicts_with_all = ["fresh", "force", "no_cache", "deps_depth", "nodeps", "deps", "no_build"])]
     pub binary: bool,
 
+    /// Prefer a verified binary for one name. Build only on a verified miss in the same repository
+    #[arg(long, conflicts_with_all = ["binary", "fresh", "force", "no_cache", "deps_depth", "nodeps", "deps", "no_build"])]
+    pub prefer_binary: bool,
+
     /// Expand forward dependencies: `link`, `runtime`, `build`, or `all`.
     /// Bare `--deps` means `all`; when omitted, all domains are followed.
     #[arg(
@@ -133,11 +137,19 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
         ));
     }
 
-    if args.binary {
-        use crate::operations::binary::{Action, execute};
-        return execute(
-            Action::Install,
-            targets,
+    let _repos = crate::operations::sync::hold_plan_repositories(
+        ctx.config(),
+        args.dry_run || args.binary || args.no_build || targets.iter().any(|t| is_archive_path(t)),
+    )?;
+    if args.binary || args.prefer_binary {
+        use crate::operations::binary::{Action, Outcome, execute};
+        let result = execute(
+            if args.prefer_binary {
+                Action::PreferBinary
+            } else {
+                Action::Install
+            },
+            targets.clone(),
             ctx.config(),
             &ctx.db_path,
             &ctx.root_dir,
@@ -145,7 +157,10 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
             args.dry_run,
             args.yes,
         )
-        .await;
+        .await?;
+        if result == Outcome::Complete {
+            return Ok(());
+        }
     }
 
     let archive_count = targets.iter().filter(|t| is_archive_path(t)).count();
@@ -232,6 +247,7 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
         run_hooks: true,
         dry_run: args.dry_run,
         assume_yes: args.yes,
+        switching: false,
         resolved_build_set: None,
         inhibit_rebuild: false,
         reject_outdated_targets: true,

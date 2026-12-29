@@ -228,7 +228,12 @@ async fn check_parts_dir_closure(config: &GlobalConfig) -> Result<usize> {
             continue;
         }
         match read_archive_meta(path) {
-            Ok(meta) => metas.push(meta),
+            Ok(meta)
+                if wright_model::arch_matches(&meta.partinfo.plan.arch, &config.general.arch) =>
+            {
+                metas.push(meta)
+            }
+            Ok(_) => continue,
             Err(e) => {
                 crate::cli_warn!("skipping unreadable archive {}: {}", path.display(), e);
             }
@@ -349,7 +354,8 @@ async fn check_plan_drift(db: &ReadOnlyDb, config: &GlobalConfig) -> Result<usiz
 
         // plan.toml is unchanged; check the plan's other inputs.
         if let Some(recorded_sources) = &plan.source_checksums
-            && let Ok(manifest) = wright_plan::manifest::PlanManifest::from_file(&path)
+            && let Ok(manifest) =
+                wright_plan::manifest::PlanManifest::from_file_for_arch(&path, &config.general.arch)
             && let Ok(current_sources) = self::plan_drift::current_source_provenance(&manifest)
             && self::plan_drift::source_provenance_drifted(recorded_sources, &current_sources)
                 == Some(true)

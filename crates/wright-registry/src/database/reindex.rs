@@ -86,6 +86,12 @@ impl InstalledDb {
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|e| WrightError::context("failed to begin registry rebuild", e))?;
 
+            // A repository binding cannot be inferred from an archive. Keep it
+            // only for the exact part that was installed before the rebuild.
+            tx.execute_batch(
+                "CREATE TEMP TABLE previous_sources AS
+                 SELECT name, part_hash, part_source FROM parts WHERE part_source IS NOT NULL;"
+            )?;
             clear_registry(&tx)?;
 
             let mut summary = RebuildSummary::default();
@@ -145,6 +151,11 @@ impl InstalledDb {
                 }
             }
 
+            tx.execute_batch(
+                "UPDATE parts SET part_source=old.part_source FROM previous_sources AS old
+                 WHERE parts.name=old.name AND parts.part_hash=old.part_hash;
+                 DROP TABLE previous_sources;"
+            )?;
             tx.commit()
                 .map_err(|e| WrightError::context("failed to commit registry rebuild", e))?;
             Ok(summary)

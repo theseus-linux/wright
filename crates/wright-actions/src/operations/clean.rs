@@ -80,7 +80,7 @@ pub async fn execute_clean(
         let index = super::targets::plan_index(config)?;
         plans
             .iter()
-            .map(|target| super::targets::load_manifest(target, &index))
+            .map(|target| super::targets::load_manifest(target, &index, &config.general.arch))
             .collect::<Result<Vec<_>>>()?
     };
     let plan_names: Vec<&str> = manifests
@@ -550,8 +550,8 @@ fn excess_snapshots(dir: &Path, keep: usize) -> Result<Vec<PathBuf>> {
     Ok(snapshots.into_iter().take(excess).collect())
 }
 
-/// Archive files superseded by a newer version of the same (plan, output)
-/// pair. When `plan_names` is non-empty, only those plans are considered.
+/// Archive files superseded by a newer version of the same (plan, output,
+/// architecture) tuple. When `plan_names` is non-empty, only those plans are considered.
 /// Identity comes from `.PARTINFO`, so unrelated plans shipping same-named
 /// outputs never obsolete each other's archives.
 pub(crate) fn stale_archives(parts_dir: &Path, plan_names: &[&str]) -> Result<Vec<PathBuf>> {
@@ -560,7 +560,7 @@ pub(crate) fn stale_archives(parts_dir: &Path, plan_names: &[&str]) -> Result<Ve
     }
     validate_cleanup_root(parts_dir)?;
 
-    let mut parts_by_name: HashMap<(String, String), Vec<ResolvedPartVersioned>> = HashMap::new();
+    let mut parts_by_name: HashMap<_, Vec<ResolvedPartVersioned>> = HashMap::new();
     // Recurse: current archives live in per-plan subdirectories, older
     // ones flat at the top level.
     for entry in walkdir::WalkDir::new(parts_dir).into_iter().flatten() {
@@ -588,7 +588,7 @@ pub(crate) fn stale_archives(parts_dir: &Path, plan_names: &[&str]) -> Result<Ve
             dependencies: info.runtime_deps,
         };
         parts_by_name
-            .entry((info.plan.name, info.name))
+            .entry((info.plan.name, info.name, info.plan.arch))
             .or_default()
             .push(versioned);
     }
@@ -742,6 +742,8 @@ mod tests {
                 arch: "x86_64".to_string(),
             },
             provenance: Provenance {
+                recipe_repo: None,
+                recipe_path: None,
                 plan_checksum: None,
                 source_checksums: Vec::new(),
                 wright_version: env!("CARGO_PKG_VERSION").to_string(),

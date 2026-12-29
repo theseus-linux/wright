@@ -7,6 +7,7 @@ Task-oriented guides for specific problems.
 - [Write a plan](write-a-plan.md)
 - [Write a folio](write-a-folio.md)
 - [Build a part](build-a-part.md)
+- [Build for multiple architectures](build-for-multiple-architectures.md)
 - [Reproduce a release image](reproduce-release.md)
 - [Handle circular dependencies](handle-circular-dependencies.md)
 

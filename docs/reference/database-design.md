@@ -49,8 +49,9 @@ There are two database handles, split by privilege class (ADR-0044):
 shared `flock` would still wait on an exclusive writer, so a build or install
 would block `wright list`. Read consistency instead comes from SQLite WAL
 snapshot isolation — each read opens its own read-only connection and sees a
-stable committed snapshot. A Read command against a schema older than the
-binary fails with a typed error naming the command that migrates it.
+stable committed snapshot. Schema v21 can read v20 without writing. Existing
+parts have unknown delivery provenance until a deployment records it. Older
+incompatible schemas require a write command to migrate first.
 
 ### Process lock hierarchy
 
@@ -69,10 +70,10 @@ startup crash recovery in dispatch acquires and releases the database lock
 before the command lock; that exception is narrow and does not invert the
 command-level order.
 
-The registry is a **derived index** over facts that already exist on disk: the
-live root, and `.PARTINFO`/`.FILELIST` inside every archive in `parts_dir`
-(ADR-0043). It is therefore rebuildable. `history` is the exception — it is an
-audit log, not a derivation, and is never touched by a rebuild.
+Repair rebuilds file ownership and package metadata from the live root and
+the archives in `parts_dir` (ADR-0043). It leaves `history` intact and retains
+`parts.part_source` only when both the part name and archive hash still match.
+An archive alone cannot recover its delivery history.
 
 `VACUUM INTO` is the snapshot mechanism because the database runs in WAL mode:
 a plain file copy can miss pages committed to the `-wal` sidecar but not yet
@@ -84,7 +85,7 @@ so the restored main file is authoritative.
 | Table | Contents |
 |-------|----------|
 | `plans` | plan identity metadata (name, version, release, epoch, arch) plus seal-time provenance (plan_checksum, source_checksums, wright_version, isolation; NULL for parts sealed before ADR-0023). `source_checksums` is a JSON array of per-source audit lines; a `local` entry carries the SHA-256 of the file's bytes (ADR-0055), which is what lets `wright upgrade` and `wright doctor` see a change to a file bundled beside `plan.toml` |
-| `parts` | installed part metadata: origin, plan association, archive hash |
+| `parts` | installed part metadata including origin, plan association, archive hash and delivery provenance |
 | `files` | installed file paths, types, checksums, ownership |
 | `dependencies` | advisory runtime dependency edges per part (soft TEXT pointer; not enforced) |
 | `conflicts` | mutually exclusive part name declarations |
@@ -130,6 +131,7 @@ erDiagram
         INTEGER plan_id FK
         DATETIME installed_at
         TEXT part_hash
+        TEXT part_source
         TEXT install_scripts
         TEXT origin
     }
@@ -214,6 +216,7 @@ erDiagram
 | Table | Constraint | Rationale |
 |-------|------------|-----------|
 | `parts.name` | `UNIQUE` | Part names are globally unique identifiers |
+| `parts.part_source` | Nullable JSON, added in v21 | Records delivery mode, architecture and known repository details alongside `part_hash` in the same write. A legacy or external row can be NULL. |
 | `parts.origin` | `CHECK(origin IN ('dependency','build','manual','external'))` | Enforces valid provenance values at the DB layer |
 | `plans.name` | `UNIQUE` | Each plan name maps to exactly one plan record |
 | `transaction_ops.transaction_id` | `REFERENCES delivery_transactions(id)` | Operations belong to one delivery (temporary) |

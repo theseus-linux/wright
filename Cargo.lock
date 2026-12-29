@@ -4455,7 +4455,7 @@ dependencies = [
 
 [[package]]
 name = "wright"
-version = "5.13.0"
+version = "5.14.0"
 dependencies = [
  "aws-lc-rs",
  "clap",
@@ -4480,7 +4480,7 @@ dependencies = [
 
 [[package]]
 name = "wright-actions"
-version = "5.13.0"
+version = "5.14.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -4524,7 +4524,7 @@ dependencies = [
 
 [[package]]
 name = "wright-cache"
-version = "5.13.0"
+version = "5.14.0"
 dependencies = [
  "libc",
  "sha2",
@@ -4535,7 +4535,7 @@ dependencies = [
 
 [[package]]
 name = "wright-config"
-version = "5.13.0"
+version = "5.14.0"
 dependencies = [
  "figment",
  "serde",
@@ -4546,7 +4546,7 @@ dependencies = [
 
 [[package]]
 name = "wright-ledger"
-version = "5.13.0"
+version = "5.14.0"
 dependencies = [
  "chrono",
  "tempfile",
@@ -4555,7 +4555,7 @@ dependencies = [
 
 [[package]]
 name = "wright-lock"
-version = "5.13.0"
+version = "5.14.0"
 dependencies = [
  "libc",
  "tempfile",
@@ -4564,11 +4564,11 @@ dependencies = [
 
 [[package]]
 name = "wright-model"
-version = "5.13.0"
+version = "5.14.0"
 
 [[package]]
 name = "wright-part"
-version = "5.13.0"
+version = "5.14.0"
 dependencies = [
  "bzip2",
  "chrono",
@@ -4594,7 +4594,7 @@ dependencies = [
 
 [[package]]
 name = "wright-plan"
-version = "5.13.0"
+version = "5.14.0"
 dependencies = [
  "proptest",
  "regex",
@@ -4610,12 +4610,13 @@ dependencies = [
 
 [[package]]
 name = "wright-registry"
-version = "5.13.0"
+version = "5.14.0"
 dependencies = [
  "chrono",
  "futures-util",
  "libc",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",
@@ -4626,7 +4627,7 @@ dependencies = [
 
 [[package]]
 name = "wright-resolve"
-version = "5.13.0"
+version = "5.14.0"
 dependencies = [
  "sha2",
  "tempfile",
@@ -4642,7 +4643,7 @@ dependencies = [
 
 [[package]]
 name = "wright-sandbox"
-version = "5.13.0"
+version = "5.14.0"
 dependencies = [
  "libc",
  "nix 0.29.0",

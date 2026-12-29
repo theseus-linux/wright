@@ -10,7 +10,7 @@ pub(super) fn plan_index(config: &GlobalConfig) -> Result<PlanIndex> {
     ))?)
 }
 
-pub(super) fn load_manifest(target: &str, index: &PlanIndex) -> Result<PlanManifest> {
+pub(super) fn load_manifest(target: &str, index: &PlanIndex, arch: &str) -> Result<PlanManifest> {
     let target_path = Path::new(target);
     let manifest_path = if target_path.is_dir() {
         target_path.join("plan.toml")
@@ -19,10 +19,10 @@ pub(super) fn load_manifest(target: &str, index: &PlanIndex) -> Result<PlanManif
     };
 
     if manifest_path.is_file() {
-        return PlanManifest::from_file(&manifest_path).map_err(Into::into);
+        return PlanManifest::from_file_for_arch(&manifest_path, arch).map_err(Into::into);
     }
     if let Some(path) = index.path_for(target)? {
-        return PlanManifest::from_file(&path).map_err(Into::into);
+        return PlanManifest::from_file_for_arch(&path, arch).map_err(Into::into);
     }
 
     Err(WrightError::PartNotFound(format!(

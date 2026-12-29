@@ -55,6 +55,7 @@ pub struct ReadOnlyDb {
     /// `Some` for file-backed databases; each read opens its own read-only
     /// SQLite connection. `None` for in-memory databases.
     pub(crate) db_path: Option<PathBuf>,
+    pub(super) schema_version: u32,
     /// `Some` only for in-memory databases, where reads must route to the
     /// single owning connection. A file-backed [`ReadOnlyDb`] opened via
     /// [`ReadOnlyDb::open_read_only`] leaves this `None`.
@@ -131,7 +132,7 @@ impl ReadOnlyDb {
     /// Specifically, this path:
     /// - never creates the database directory (`[INV-PRIV-02]`);
     /// - never creates the database — a missing file is a typed error;
-    /// - never runs migrations — a schema older than the binary is a typed
+    /// - never runs migrations — an incompatible older schema is a typed
     ///   error naming the command that migrates (`[INV-PRIV-03]`);
     /// - takes **no process lock** (`[INV-PRIV-04]`).
     ///
@@ -157,26 +158,29 @@ impl ReadOnlyDb {
 
         // Verify readability and schema version without holding the writer
         // lock. A read-only connection is the least intrusive probe.
-        {
+        let schema_version = {
             let path = path.to_path_buf();
-            tokio::task::spawn_blocking(move || -> Result<()> {
+            tokio::task::spawn_blocking(move || -> Result<u32> {
                 let conn = open_reader_connection(&path)?;
                 let version: u32 = conn
                     .query_row("PRAGMA user_version", [], |r| r.get(0))
                     .map_err(|e| WrightError::context("failed to read schema version", e))?;
-                if version < CURRENT_DB_VERSION {
+                // v21 only adds nullable delivery provenance. Read v20
+                // without modifying it until the next writer migrates it.
+                if version < CURRENT_DB_VERSION && version != 20 {
                     return Err(WrightError::DatabaseError(format!(
                         "database schema is v{version}, but this wright expects v{CURRENT_DB_VERSION} \
                          (hint: a write command such as `wright install` will migrate it)"
                     )));
                 }
-                Ok(())
+                Ok(version)
             })
             .await
-            .map_err(|e| WrightError::context("database probe task failed", e))??;
-        }
+            .map_err(|e| WrightError::context("database probe task failed", e))??
+        };
 
         Ok(ReadOnlyDb {
+            schema_version,
             db_path: Some(path.to_path_buf()),
             writer: None,
             reader_semaphore: Arc::new(tokio::sync::Semaphore::new(READER_POOL_CAPACITY)),
@@ -288,6 +292,7 @@ impl InstalledDb {
 
         Ok(InstalledDb {
             read: ReadOnlyDb {
+                schema_version: CURRENT_DB_VERSION,
                 db_path: Some(path.to_path_buf()),
                 writer: Some(Arc::new(WriterHandle { sender: job_tx })),
                 reader_semaphore: Arc::new(tokio::sync::Semaphore::new(READER_POOL_CAPACITY)),
@@ -340,6 +345,7 @@ impl InstalledDb {
 
         Ok(InstalledDb {
             read: ReadOnlyDb {
+                schema_version: CURRENT_DB_VERSION,
                 db_path: None,
                 writer: Some(Arc::new(WriterHandle { sender: job_tx })),
                 reader_semaphore: Arc::new(tokio::sync::Semaphore::new(READER_POOL_CAPACITY)),

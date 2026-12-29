@@ -10,8 +10,10 @@ mod upgrade;
 mod verify;
 
 use crate::error::{Result, WrightError};
+use std::collections::HashMap;
+use std::sync::Arc;
 use wright_part::archive::PartInfo;
-use wright_registry::database::{InstalledDb, Origin};
+use wright_registry::database::{InstalledDb, Origin, PartSource, SessionContext};
 
 pub use context::TransactionContext;
 pub(crate) use deploy::constraint_satisfied;
@@ -24,6 +26,77 @@ pub use hooks::get_hook;
 pub use remove::{PartRef, RemovalBatch, cascade_remove_list, order_removal_batch, remove_part};
 pub use upgrade::upgrade_part;
 pub use verify::verify_part;
+
+/// Delivery facts are supplied by the resolver, never by an archive's own
+/// claims or by parsing the history command. Direct archives use the default.
+#[derive(Clone)]
+pub struct DeploymentSession {
+    history: SessionContext,
+    sources: Arc<HashMap<String, PartSource>>,
+    binary: Option<PartSource>,
+}
+
+impl From<SessionContext> for DeploymentSession {
+    fn from(history: SessionContext) -> Self {
+        Self {
+            history,
+            sources: Arc::default(),
+            binary: None,
+        }
+    }
+}
+
+impl DeploymentSession {
+    pub(crate) fn plans(history: SessionContext, sources: HashMap<String, PartSource>) -> Self {
+        Self {
+            history,
+            sources: Arc::new(sources),
+            binary: None,
+        }
+    }
+
+    pub(crate) fn archives(history: SessionContext, binary: Option<PartSource>) -> Self {
+        Self {
+            history,
+            sources: Arc::default(),
+            binary,
+        }
+    }
+
+    fn source(&self, info: &PartInfo) -> Result<PartSource> {
+        let recorded = info
+            .provenance
+            .as_ref()
+            .and_then(|p| p.plan_checksum.clone());
+        let mut source = if let Some(binary) = &self.binary {
+            binary.clone()
+        } else if let Some(source) = self.sources.get(&info.plan.name) {
+            if source.kind == wright_registry::database::SourceKind::Archive && recorded.is_none() {
+                // Legacy unbound pools may still deploy but cannot
+                // establish the identity of a recipe repository.
+                return Ok(PartSource::archive(&info.plan.arch));
+            }
+            if recorded.is_none() || source.plan_checksum != recorded {
+                return Err(WrightError::ValidationError(format!(
+                    "plan checksum changed for {}",
+                    info.name
+                )));
+            }
+            source.clone()
+        } else {
+            PartSource::archive(&info.plan.arch)
+        };
+        source.plan_checksum = recorded;
+        if source.arch != info.plan.arch && info.plan.arch != "any" {
+            return Err(WrightError::ValidationError(format!(
+                "source architecture mismatch for {}",
+                info.name
+            )));
+        }
+        source.arch.clone_from(&info.plan.arch);
+        Ok(source)
+    }
+}
 
 /// Persist the plan-level projection carried by a part archive.
 ///

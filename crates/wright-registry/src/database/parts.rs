@@ -128,6 +128,15 @@ impl ReadOnlyDb {
 
 impl InstalledDb {
     pub async fn insert_part(&self, part: NewPart<'_>) -> Result<i64> {
+        self.insert_part_with_source(part, None).await
+    }
+
+    pub async fn insert_part_with_source(
+        &self,
+        part: NewPart<'_>,
+        source: Option<&super::PartSource>,
+    ) -> Result<i64> {
+        let source = source.map(super::PartSource::encode).transpose()?;
         let name = part.name.to_string();
         let plan_id = part.plan_id;
         let part_hash = part.part_hash.map(|s| s.to_string());
@@ -143,9 +152,9 @@ impl InstalledDb {
             .map_err(|e| WrightError::context("failed to clear external placeholder", e))?;
 
             let res = conn.execute(
-                "INSERT INTO parts (name, plan_id, part_hash, deploy_scripts, origin)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![name, plan_id, part_hash, deploy_scripts, origin],
+                "INSERT INTO parts (name, plan_id, part_hash, deploy_scripts, origin, part_source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![name, plan_id, part_hash, deploy_scripts, origin, source],
             );
 
             match res {
@@ -248,7 +257,8 @@ impl InstalledDb {
 
         self.write(move |conn| {
             let rows_affected = conn.execute(
-                "UPDATE parts SET plan_id = ?1, part_hash = ?2, deploy_scripts = ?3, origin = ?4
+                "UPDATE parts SET plan_id = ?1, part_hash = ?2, deploy_scripts = ?3, origin = ?4,
+                    part_source = CASE WHEN plan_id=?1 AND part_hash IS ?2 THEN part_source END
                  WHERE name = ?5",
                 params![plan_id, part_hash, deploy_scripts, origin, name],
             )

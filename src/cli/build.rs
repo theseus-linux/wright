@@ -106,6 +106,7 @@ pub struct BuildArgs {
 
 #[cfg(with_handlers)]
 pub async fn run(args: BuildArgs, ctx: &Context<'_>) -> Result<()> {
+    let _repos = crate::operations::sync::hold_plan_repositories(ctx.config(), args.dry_run)?;
     let request = crate::operations::build::BuildRequest {
         targets: args.targets,
         stages: args.stage,

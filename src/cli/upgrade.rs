@@ -27,6 +27,48 @@ Examples:
   wright upgrade all --no-cache --dry-run";
 
 #[derive(Args)]
+pub struct SwitchArgs {
+    /// Installed plan names, or all
+    #[arg(required = true, value_name = "TARGET")]
+    pub targets: Vec<String>,
+    /// Rebuild from the configured plan repository
+    #[arg(long, required_unless_present = "binary", conflicts_with = "binary")]
+    pub source: bool,
+    /// Deploy the configured verified release, including same-version local builds
+    #[arg(long, required_unless_present = "source")]
+    pub binary: bool,
+    /// Preview the transfer without changing the system
+    #[arg(long, short = 'n')]
+    pub dry_run: bool,
+    /// Proceed without interactive confirmation
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+}
+
+#[cfg(with_handlers)]
+pub async fn switch(args: SwitchArgs, ctx: &Context<'_>) -> Result<()> {
+    run_inner(
+        UpgradeArgs {
+            targets: args.targets,
+            binary: args.binary,
+            force: args.source,
+            fresh: false,
+            no_cache: false,
+            dry_run: args.dry_run,
+            deps_depth: None,
+            rdeps: None,
+            no_rdeps: false,
+            rdeps_depth: None,
+            no_inhibit_rebuild: true,
+            yes: args.yes,
+        },
+        ctx,
+        true,
+    )
+    .await
+}
+
+#[derive(Args)]
 #[command(
     long_about = "Upgrade plans to the latest version.\n\nWhen given plan names, `wright` checks if the plan has a newer version than what is deployed, then resolves, builds, seals, and deploys it along with any installed parts that link-depend on it (to ensure ABI consistency). Use `--deps-depth` to recursively upgrade its entire forward dependency chain bottom-up. Use `--rdeps-depth=1` to restrict reverse dependency rebuilds to 1-hop direct consumers. Use `all` to check every installed plan for updates.\n\nFor archive-based upgrades, use `wright install --force <archive>`.",
     after_help = WRIGHT_UPGRADE_AFTER_HELP
@@ -132,6 +174,11 @@ fn effective_rdeps(args: &UpgradeArgs) -> (DepDomain, Option<usize>) {
 
 #[cfg(with_handlers)]
 pub async fn run(args: UpgradeArgs, ctx: &Context<'_>) -> Result<()> {
+    run_inner(args, ctx, false).await
+}
+
+#[cfg(with_handlers)]
+async fn run_inner(args: UpgradeArgs, ctx: &Context<'_>, switching: bool) -> Result<()> {
     use std::io::IsTerminal;
     let part_store = ctx.part_store()?;
     let _lock = if args.dry_run {
@@ -143,7 +190,11 @@ pub async fn run(args: UpgradeArgs, ctx: &Context<'_>) -> Result<()> {
     if args.binary {
         use crate::operations::binary::{Action, execute};
         return execute(
-            Action::Upgrade,
+            if switching {
+                Action::Switch
+            } else {
+                Action::Upgrade
+            },
             args.targets,
             ctx.config(),
             &ctx.db_path,
@@ -152,9 +203,11 @@ pub async fn run(args: UpgradeArgs, ctx: &Context<'_>) -> Result<()> {
             args.dry_run,
             args.yes,
         )
-        .await;
+        .await
+        .map(|_| ());
     }
 
+    let _repos = crate::operations::sync::hold_plan_repositories(ctx.config(), args.dry_run)?;
     // Cold upgrades purge shared caches, so they must also exclude ordinary
     // builds, which hold only the `build` lock. Never take it on dry runs.
     // Lock order is `wright` then `build` (ADR-0057).
@@ -168,6 +221,7 @@ pub async fn run(args: UpgradeArgs, ctx: &Context<'_>) -> Result<()> {
 
     crate::operations::upgrade::execute_upgrade(crate::operations::upgrade::UpgradeRequest {
         targets: args.targets,
+        switching,
         force: args.force,
         fresh: args.fresh,
         no_cache: args.no_cache,

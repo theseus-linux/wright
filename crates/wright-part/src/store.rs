@@ -27,6 +27,7 @@ pub fn sanitize_cache_filename(raw: &str) -> String {
 
 #[derive(Debug, Clone)]
 pub struct LocalPartStore {
+    arch: String,
     pub search_dirs: Vec<PathBuf>,
 }
 
@@ -97,9 +98,24 @@ impl Default for LocalPartStore {
 
 impl LocalPartStore {
     pub fn new() -> Self {
+        Self::for_arch(std::env::consts::ARCH)
+    }
+
+    pub fn for_arch(arch: &str) -> Self {
         Self {
+            arch: arch.to_owned(),
             search_dirs: Vec::new(),
         }
+    }
+
+    pub fn check_arch(&self, arch: &str) -> Result<()> {
+        if !wright_model::arch_matches(arch, &self.arch) {
+            return Err(WrightError::ValidationError(format!(
+                "part architecture {arch} does not match target architecture {}",
+                self.arch
+            )));
+        }
+        Ok(())
     }
 
     pub fn add_search_dir(&mut self, path: PathBuf) {
@@ -160,6 +176,7 @@ impl LocalPartStore {
 
     pub async fn resolve_all(&self, name: &str) -> Result<Vec<ResolvedPartVersioned>> {
         let search_dirs = self.search_dirs.clone();
+        let arch = self.arch.clone();
         let name = name.to_string();
 
         tokio::task::spawn_blocking(move || {
@@ -184,7 +201,9 @@ impl LocalPartStore {
                         Ok(p) => p,
                         Err(_) => continue,
                     };
-                    if partinfo.name != name {
+                    if partinfo.name != name
+                        || !wright_model::arch_matches(&partinfo.plan.arch, &arch)
+                    {
                         continue;
                     }
                     results.push(ResolvedPartVersioned {
@@ -206,6 +225,7 @@ impl LocalPartStore {
 
     pub fn read_part(&self, path: &Path) -> Result<ResolvedPart> {
         let partinfo = archive::read_partinfo(path)?;
+        self.check_arch(&partinfo.plan.arch)?;
         Ok(ResolvedPart {
             name: partinfo.name,
             version: partinfo.plan.version,
@@ -268,6 +288,8 @@ mod tests {
                 arch: "x86_64".to_string(),
             },
             provenance: Provenance {
+                recipe_repo: None,
+                recipe_path: None,
                 plan_checksum: None,
                 source_checksums: Vec::new(),
                 wright_version: env!("CARGO_PKG_VERSION").to_string(),
