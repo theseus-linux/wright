@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [5.15.0] - 2026-12-30
+
+- Retain verified recipe paths and allow explicit adoption of identical legacy parts.
+- Let installations seeded by `wright launch` sync to a signed upstream and roll back offline while preserving fast-forward checks against upstream history.
+- Report unsynced repositories in target lookup errors and distinguish advisory notes from broken trust configuration in `wright doctor`.
+- Use `/var/lib/wright/repos/official` for managed remote plans in the example configuration.
+
 ## [5.14.0] - 2026-12-29
 
 - Inspect per-output delivery and recipe evidence with `info --source` (registry v21).
