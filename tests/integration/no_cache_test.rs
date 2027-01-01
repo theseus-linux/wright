@@ -39,7 +39,7 @@ fn write_config(temp: &Path) -> PathBuf {
             r#"[general]
 arch = "x86_64"
 plans_dir = "{}"
-parts_dir = "{}"
+packages_dir = "{}"
 store_dir = "{}"
 source_dir = "{}"
 db_path = "{}"
@@ -47,7 +47,7 @@ logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
 
 [build]
-forge_dir = "{}"
+work_dir = "{}"
 default_isolation = "none"
 ccache = false
 
@@ -81,7 +81,7 @@ fn test_overlapping_storage_layout_is_rejected() {
             r#"[general]
 source_dir = "{}"
 store_dir = "{}"
-parts_dir = "{}"
+packages_dir = "{}"
 db_path = "{}"
 "#,
             cache.display(),
@@ -100,7 +100,7 @@ db_path = "{}"
         "expected a layout conflict, got: {output}"
     );
     assert!(
-        output.contains("general.source_dir") && output.contains("general.parts_dir"),
+        output.contains("general.source_dir") && output.contains("general.packages_dir"),
         "the error must name both conflicting keys: {output}"
     );
 }

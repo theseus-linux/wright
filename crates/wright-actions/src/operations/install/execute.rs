@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::IsTerminal;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::config::GlobalConfig;
@@ -9,18 +9,18 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::{debug, info, trace, warn};
 
-use crate::foundry::{FetchOptions, ForgeOptions, Foundry};
+use crate::builder::{BuildOptions, Builder, FetchOptions};
+use crate::package::PackageArchive;
 use crate::resolve::{
     self, BuildExecutionPlan, BuildPlanOptions, MatchPolicy, ResolveOptions, create_execution_plan,
-    resolve_build_set, resolve_explicit_plan_names,
+    resolve_build_set_with_provides, resolve_explicit_plan_names,
 };
 use wright_cache::BuildCache;
-use wright_part::abi::{
-    AbiBreakReason, AbiCompatibility, PartAbi, diff_abi, extract_elf_abi,
-    extract_elf_imported_symbols, extract_part_abi, symbols_intersect,
+use wright_package::abi::{
+    AbiBreakReason, AbiCompatibility, PackageAbi, diff_abi, extract_elf_abi,
+    extract_elf_imported_symbols, extract_package_abi, symbols_intersect,
 };
-use wright_part::folio;
-use wright_part::store::{LocalPartStore, ResolvedPartVersioned};
+use wright_package::folio;
 use wright_plan::manifest::{AbiStability, OutputConfig, PlanManifest};
 use wright_registry::database::{InstalledDb, ReadOnlyDb, SessionContext};
 
@@ -42,12 +42,12 @@ async fn snapshot_installed_plan_abi(
     db: &InstalledDb,
     root_dir: &Path,
     plan_name: &str,
-) -> Result<Option<PartAbi>> {
+) -> Result<Option<PackageAbi>> {
     let Some(plan) = db.get_plan(plan_name).await? else {
         return Ok(None);
     };
 
-    let parts = db.get_parts_by_plan_id(plan.id).await?;
+    let parts = db.get_packages_by_plan_id(plan.id).await?;
     let mut libraries = std::collections::BTreeMap::new();
     let mut imported_symbols = std::collections::BTreeSet::new();
 
@@ -76,7 +76,7 @@ async fn snapshot_installed_plan_abi(
         return Ok(None);
     }
 
-    let mut part_abi = PartAbi {
+    let mut part_abi = PackageAbi {
         libraries,
         imported_symbols,
         abi_hash: String::new(),
@@ -88,8 +88,8 @@ async fn snapshot_installed_plan_abi(
 /// Evaluate ABI compatibility between old and new snapshots, accounting for
 /// plan manifest policy (such as `abi_stability = "inlined"` or `abi_epoch` bumps).
 fn evaluate_plan_abi_compatibility(
-    old_abi: &PartAbi,
-    new_abi: &PartAbi,
+    old_abi: &PackageAbi,
+    new_abi: &PackageAbi,
     manifest: &PlanManifest,
     previous_epoch: Option<u32>,
 ) -> AbiCompatibility {
@@ -113,30 +113,7 @@ fn evaluate_plan_abi_compatibility(
     diff_abi(old_abi, new_abi)
 }
 
-/// Resolve the archive that a just-sealed (or CAS-restored) plan build must
-/// have produced.
-///
-/// Unlike a bare `part_store.resolve(name)`, this pins the originating plan
-/// and exact version/release/epoch, so a foreign archive that merely shares
-/// the part name — regardless of its version — is never picked up.
-pub(crate) async fn resolve_plan_part(
-    part_store: &LocalPartStore,
-    manifest: &PlanManifest,
-    part_name: &str,
-) -> Result<Option<ResolvedPartVersioned>> {
-    part_store
-        .resolve_from_plan(
-            part_name,
-            &manifest.metadata.name,
-            manifest.metadata.version.as_deref().unwrap_or(""),
-            manifest.metadata.release,
-            manifest.metadata.epoch,
-        )
-        .await
-        .map_err(|e| WrightError::context(format!("resolve part {}", part_name), e))
-}
-
-/// Publish a CAS entry into `parts_dir` under the name the deploy step looks
+/// Publish a CAS entry into `packages_dir` under the name the deploy step looks
 /// for, **replacing** whatever is already there.
 ///
 /// A file that happens to sit at the destination path is not evidence that it
@@ -180,10 +157,14 @@ fn publish_cas_entry(cas_path: &Path, dest: &Path) -> std::io::Result<()> {
 /// Verify that a CAS entry actually holds the part expected from this plan
 /// build. The fingerprint namespace is shared across plans and wright eras,
 /// so a filename hit alone does not prove the content belongs to this plan.
-fn cas_entry_matches_manifest(cas_path: &Path, manifest: &PlanManifest, part_name: &str) -> bool {
-    match wright_part::archive::read_partinfo(cas_path) {
+fn cas_entry_matches_manifest(
+    cas_path: &Path,
+    manifest: &PlanManifest,
+    package_name: &str,
+) -> bool {
+    match wright_package::archive::read_pkginfo(cas_path) {
         Ok(info) => {
-            info.name == part_name
+            info.name == package_name
                 && info.plan.name == manifest.metadata.name
                 && info.plan.version == manifest.metadata.version.as_deref().unwrap_or("")
                 && info.plan.release == manifest.metadata.release
@@ -200,13 +181,26 @@ fn cas_entry_matches_manifest(cas_path: &Path, manifest: &PlanManifest, part_nam
 /// in flight when an error hit keeps its elapsed time and is marked failed
 /// in the report; see [`WorkflowTiming`].
 pub async fn execute_install(request: InstallRequest<'_>) -> Result<()> {
+    execute_install_with_provides(request, &[]).await
+}
+
+/// Provisioning resolves the folio before preparing the root. Pass the original
+/// declarations through the same planning and approval path as install @folio.
+pub(crate) async fn execute_install_with_provides(
+    request: InstallRequest<'_>,
+    provides: &[folio::FolioProvide],
+) -> Result<()> {
     let timing = WorkflowTiming::new();
-    let result = execute_install_inner(request, &timing).await;
+    let result = execute_install_inner(request, provides, &timing).await;
     timing.log_report("install", result.is_ok());
     result
 }
 
-async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTiming) -> Result<()> {
+async fn execute_install_inner(
+    request: InstallRequest<'_>,
+    external: &[folio::FolioProvide],
+    timing: &WorkflowTiming,
+) -> Result<()> {
     let InstallRequest {
         switching,
         targets,
@@ -232,12 +226,12 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         resolved_build_set,
         inhibit_rebuild,
         reject_outdated_targets,
-        prebuilt_dirs,
+        package_sets,
         no_build,
     } = request;
 
     if targets.is_empty() {
-        return Err(WrightError::ForgeError(
+        return Err(WrightError::BuildError(
             "no targets specified (pass plan names, folio names prefixed with '@', or paths as arguments or via stdin)".into()
         ));
     }
@@ -248,17 +242,22 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     let expansion = folio::expand(&targets, &folio_dirs)?;
 
     if expansion.plans.is_empty() {
-        return Err(WrightError::ForgeError(
-            "no plans to forge after expanding folios".into(),
+        return Err(WrightError::BuildError(
+            "no plans to build after expanding folios".into(),
         ));
     }
     let targets = expansion.plans;
 
-    // A dry run must not create or migrate the registry. The assumptions are
-    // part of the predicted state, but writing them here would turn a preview
-    // into a mutation before the dry-run branch is reached.
-    if !dry_run {
-        register_folio_assumptions(db_path, &expansion.provides).await?;
+    let mut provides = BTreeMap::new();
+    for declaration in external.iter().chain(&expansion.provides) {
+        let folio::FolioProvide { name, version } = declaration;
+        if let Some(previous) = provides.insert(name.clone(), version.clone())
+            && &previous != version
+        {
+            return Err(WrightError::ValidationError(format!(
+                "conflicting external versions for {name}: {previous} and {version}"
+            )));
+        }
     }
 
     let (target_policies, dep_policies) = if match_policies.is_empty() {
@@ -307,7 +306,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     let resolved_set = if let Some(rbs) = resolved_build_set {
         rbs
     } else {
-        resolve_build_set(config, db_path, targets.clone(), resolve_opts.clone())
+        resolve_build_set_with_provides(config, db_path, targets.clone(), resolve_opts, provides)
             .await
             .map_err(|e| WrightError::context("failed to resolve build set", e))?
     };
@@ -319,8 +318,24 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     let resolved_origins = resolved_set.causal_origins;
     let resolved_dfs_order = resolved_set.dfs_order;
 
+    let pending_provides = resolved_set.pending_provides;
+    let prompt = !dry_run
+        && !assume_yes
+        && std::io::stdin().is_terminal()
+        && std::io::stderr().is_terminal();
+    let show_preview = dry_run || !quiet || prompt;
+
     if build_set.is_empty() {
-        if !quiet {
+        // A version change to a provider can be the only change in a folio.
+        if !pending_provides.is_empty() {
+            if show_preview {
+                preview_and_confirm(&[], &pending_provides, prompt)?;
+            }
+            if !dry_run {
+                let db = InstalledDb::open(db_path).await?;
+                db.provide_packages(pending_provides).await?;
+            }
+        } else if !quiet {
             crate::cli_action!(
                 if dry_run { "dry-run" } else { "done" },
                 "{} already installed and up to date (use --force to reinstall)",
@@ -338,7 +353,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     let plan = create_execution_plan(config, build_set, &build_opts, deps | rdeps)
         .map_err(|e| WrightError::context("create_execution_plan", e))?;
 
-    let foundry = Arc::new(Foundry::new(config.clone()));
+    let foundry = Arc::new(Builder::new(config.clone()));
     if db_path.exists() && (upgrading || reject_outdated_targets) {
         let db = ReadOnlyDb::open_read_only(db_path).await?;
         let mut checked = HashSet::new();
@@ -372,12 +387,13 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     // reused by the execution phase; a cold build defers them until after its
     // purge (ADR-0057).
     let build_cache = BuildCache::new(config.general.store_dir.clone());
-    let use_prebuilt = no_build || (!prebuilt_dirs.is_empty() && !force && !no_cache);
-    let prebuilt_matches = if use_prebuilt {
-        resolve_prebuilt_matches(&plan, &prebuilt_dirs, part_store, no_build).await?
+    let use_package_sets = no_build || (!package_sets.is_empty() && !force && !no_cache);
+    let verified_pool = if use_package_sets {
+        crate::operations::package_set::VerifiedPool::read_for_plan(&package_sets, &plan)?
     } else {
-        HashMap::new()
+        crate::operations::package_set::VerifiedPool::empty()
     };
+    let prebuilt_matches = &verified_pool.matches;
     // A complete offline pool is authoritative. Computing CAS keys here
     // would require the builder's executors and original source files on
     // the installation medium. Partial pools still need the full closure
@@ -427,15 +443,15 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         }
         if !missing.is_empty() {
             missing.sort();
-            return Err(WrightError::PartNotFound(format!(
-                "--no-build requires prebuilt archives for every missing plan; not found: {}",
+            return Err(WrightError::PackageNotFound(format!(
+                "--no-build requires verified --package-set archives or cached builds for every missing plan; not found: {}",
                 missing.join(", ")
             )));
         }
     }
 
     // ── Preview & Confirmation (ADR-0068) ───────────────────────────
-    let resolution_rows = if dry_run || !quiet {
+    let resolution_rows = if show_preview {
         build_resolution_rows(
             &plan,
             &foundry,
@@ -455,50 +471,13 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     } else {
         Vec::new()
     };
-    if !quiet || dry_run {
+    if show_preview {
         if no_cache {
             let keep = cache_purge::keep_entries(config, &plan)?;
-            let purge = cache_purge::plan(config, db_path, &keep, &config.general.parts_dir)?;
+            let purge = cache_purge::plan(config, db_path, &keep, &config.general.packages_dir)?;
             crate::cli_action!("purge", "{}", cache_purge::summary(&purge));
         }
-        let interactive =
-            !dry_run && std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-        let prompt = interactive && !assume_yes;
-        for line in crate::util::panel::format_resolution_report(&resolution_rows) {
-            crate::cli_output!("{line}");
-        }
-        if prompt {
-            let prompt_line = crate::util::panel::format_confirmation_prompt(&resolution_rows);
-            crate::util::progress::term_print(&prompt_line);
-            let mut answer = String::new();
-            match std::io::stdin().read_line(&mut answer) {
-                Ok(0) => {
-                    crate::cli_output!("");
-                    crate::cli_output!("Transaction cancelled.");
-                    return Err(WrightError::ForgeError(
-                        "installation cancelled by user".into(),
-                    ));
-                }
-                Ok(_) => {
-                    if answer.trim().to_ascii_lowercase().starts_with('n') {
-                        crate::cli_output!("Transaction cancelled.");
-                        return Err(WrightError::ForgeError(
-                            "installation cancelled by user".into(),
-                        ));
-                    }
-                }
-                Err(error) => {
-                    crate::cli_output!("");
-                    return Err(WrightError::diagnostic_with_source(
-                        crate::error::Diagnostic::new(
-                            "failed to read the installation confirmation",
-                        )
-                        .help("run with `--yes` to skip the prompt"),
-                        error,
-                    ));
-                }
-            }
-        }
+        preview_and_confirm(&resolution_rows, &pending_provides, prompt)?;
     }
 
     // Pre-render every batch's task list once for debug logging.
@@ -586,11 +565,15 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     cache_purge::recover(config, db_path)?;
     if no_cache {
         let keep = cache_purge::keep_entries(config, plan.as_ref())?;
-        let purge = cache_purge::plan(config, db_path, &keep, &config.general.parts_dir)?;
+        let purge = cache_purge::plan(config, db_path, &keep, &config.general.packages_dir)?;
         let purge_step = timing.step("purge");
         cache_purge::execute(&purge).await?;
         purge_step.success();
     }
+
+    // Recovery, source validation and any requested cache purge have succeeded.
+    // The command lock still excludes other writers to this target.
+    db.provide_packages(pending_provides).await?;
 
     // ── Signal handling ─────────────────────────────────────────────
     // First Ctrl-C / SIGTERM reaps the build subprocess tree and flips the
@@ -631,7 +614,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         command: command_str.clone(),
     };
 
-    let session = crate::transaction::DeploymentSession::plans(session, sources);
+    let session = crate::transaction::InstallSession::plans(session, sources);
 
     // ── Compute plan fingerprints & CAS resolution ──────────────────
     // Reuse the fingerprints computed for the resolution table. A cold build
@@ -681,7 +664,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     let mut deck_guard = LiveDeckGuard::begin(total_unique_plans, quiet);
 
     // Spawn cross-wave parallel source pre-fetch tasks for non-cached plans in
-    // future waves (wave_idx >= 1), bounded by Foundry's network_pool semaphore.
+    // future waves (wave_idx >= 1), bounded by Builder's network_pool semaphore.
     let mut prefetch_by_wave: HashMap<usize, Vec<tokio::task::JoinHandle<()>>> = HashMap::new();
     if !no_build {
         for (wave_idx, batch) in plan.batches().iter().enumerate().skip(1) {
@@ -740,7 +723,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
     }
 
     // ── Pre-update ABI snapshots for rebuild inhibition ─────────────
-    let mut pre_update_abis: HashMap<String, Option<PartAbi>> = HashMap::new();
+    let mut pre_update_abis: HashMap<String, Option<PackageAbi>> = HashMap::new();
     let mut previous_epochs: HashMap<String, Option<u32>> = HashMap::new();
     if inhibit_rebuild && !force && !no_cache {
         for task in plan.build_set() {
@@ -767,7 +750,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
         bail_if_cancelled!();
 
         // Settle any background pre-fetch tasks for this wave before starting
-        // its foreground Charge::prepare so they never race on the same archive.
+        // its foreground Fetcher::prepare so they never race on the same archive.
         if let Some(handles) = prefetch_by_wave.remove(&batch_idx) {
             for handle in handles {
                 if *cancel_rx.borrow() {
@@ -788,7 +771,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             continue;
         }
 
-        let forge_step = timing.step("forge");
+        let build_step = timing.step("build");
 
         // Collect which bases in this batch have CAS hits.
         // When --force or --no-cache is set, skip CAS lookup entirely so that
@@ -867,7 +850,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
             if no_build {
                 // A CAS entry can disappear between preview and execution.
-                return Err(WrightError::PartNotFound(format!(
+                return Err(WrightError::PackageNotFound(format!(
                     "--no-build lost the cached archive for {base}"
                 )));
             }
@@ -883,7 +866,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             let abort_handle = join_set.spawn(async move {
                 let outcome: Result<()> = async {
                     let plan_path = plan.plan_path_for_task(&task_for_handle).ok_or_else(|| {
-                        WrightError::ForgeError(format!("no path for task {}", task_for_handle))
+                        WrightError::BuildError(format!("no path for task {}", task_for_handle))
                     })?;
                     let base = BuildExecutionPlan::task_base_name(&task_for_handle);
                     let is_bootstrap = task_for_handle.ends_with(":bootstrap");
@@ -918,7 +901,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
                     let plan_dir = plan_path
                         .parent()
-                        .ok_or_else(|| WrightError::ForgeError("plan path has no parent".into()))?
+                        .ok_or_else(|| WrightError::BuildError("plan path has no parent".into()))?
                         .to_path_buf();
 
                     let charge = foundry
@@ -937,7 +920,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                             &manifest,
                             &charge,
                             foundry.build_base_root(),
-                            ForgeOptions {
+                            BuildOptions {
                                 stages: build_opts.stages.clone(),
                                 force_stage: build_opts.force_stage.clone(),
                                 until_stage: build_opts.until_stage.clone(),
@@ -963,20 +946,20 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             task_ids.insert(abort_handle.id(), task.clone());
         }
 
-        let seal_and_cache = async |base: &str| -> Result<()> {
-            deck_start_node(base, PipelineNode::Seal);
+        let seal_and_cache = async |base: &str| -> Result<Vec<PackageArchive>> {
+            deck_start_node(base, PipelineNode::Package);
             let plan_path = plan
                 .plan_path_for_task(base)
                 .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
-                .ok_or_else(|| WrightError::ForgeError(format!("no plan path for {}", base)))?;
+                .ok_or_else(|| WrightError::BuildError(format!("no plan path for {}", base)))?;
             let manifest = plan
                 .manifest(plan_path)
                 .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
 
-            crate::seal::package_manifest(&manifest, config, false)
+            let packages = crate::package::package_manifest(&manifest, config)
                 .await
-                .map_err(|e| WrightError::context(format!("seal {}", base), e))?;
-            deck_finish_node(base, PipelineNode::Seal);
+                .map_err(|e| WrightError::context(format!("package {}", base), e))?;
+            deck_finish_node(base, PipelineNode::Package);
 
             // Store freshly-sealed parts in CAS. Volatile plans are not stored:
             // a key that cannot be trusted to change when the inputs change
@@ -984,24 +967,13 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             if let Some(fp) = plan_fps.get(base)
                 && !plan_fps.is_volatile(base)
             {
-                let part_names = manifest_part_names(&manifest);
-                for pn in &part_names {
-                    match resolve_plan_part(part_store, &manifest, pn).await {
-                        Ok(Some(resolved)) => {
-                            if let Err(e) = build_cache.store(&resolved.path, pn, fp) {
-                                warn!(event = "cas.store_failed", part_name = %pn, error = %e, "Failed to store part in CAS");
-                            }
-                        }
-                        Ok(None) => {
-                            warn!(event = "cas.store_part_missing", plan_name = %base, part_name = %pn, "Sealed part not found in part store; skipping CAS store");
-                        }
-                        Err(e) => {
-                            warn!(event = "cas.store_failed", part_name = %pn, error = %e, "Failed to store part in CAS");
-                        }
+                for package in &packages {
+                    if let Err(e) = build_cache.store(&package.path, &package.output, fp) {
+                        warn!(event = "cas.store_failed", package_name = %package.output, error = %e, "Failed to cache package");
                     }
                 }
             }
-            Ok(())
+            Ok(packages)
         };
 
         let mut completed = Vec::new();
@@ -1036,7 +1008,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         .remove(&join_error.id())
                         .unwrap_or_else(|| "<unknown>".to_string());
                     let base = BuildExecutionPlan::task_base_name(&task);
-                    let err_obj = WrightError::ForgeError(join_error.to_string());
+                    let err_obj = WrightError::BuildError(join_error.to_string());
                     deck_fail_plan(base, &err_obj);
                     failures.push(TaskFailure::panicked(task, err_obj));
                 }
@@ -1075,11 +1047,11 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             BatchFailures::settle(batch_idx + 1, total_batches, failures)?;
         }
 
-        forge_step.success();
+        build_step.success();
 
-        // 2. Seal distinct non-bootstrap bases in this batch.
-        //    Skip bases with CAS hits (they don't need re-sealing).
-        let seal_step = timing.step("seal");
+        // 2. Package distinct non-bootstrap bases in this batch.
+        //    Skip bases with CAS hits (they don't need re-packaging).
+        let package_step = timing.step("package");
         let mut bases_in_batch: Vec<String> = Vec::new();
         let mut bases_seen: HashSet<String> = HashSet::new();
         for task in &active_tasks {
@@ -1094,20 +1066,28 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             bases_in_batch.push(base);
         }
 
+        // Retain the exact outputs. The inventory can also contain older
+        // bytes with the same plan, output and version (e.g. after a local edit).
+        let mut selected = std::collections::BTreeMap::new();
         bail_if_cancelled!();
         for base in &bases_in_batch {
             bail_if_cancelled!();
-            if let Err(error) = seal_and_cache(base).await {
-                abort_all_prefetch!();
-                let _ = wright_registry::delivery::rollback_delivery(&db, tx_id).await;
-                let _ = wright_registry::delivery::cleanup_delivery(&db, tx_id).await;
-                deck_fail_plan(base, &error);
-                deck_guard.finish_failed(timing.elapsed());
-                return Err(error);
+            match seal_and_cache(base).await {
+                Ok(packages) => {
+                    selected.insert(base.clone(), packages);
+                }
+                Err(error) => {
+                    abort_all_prefetch!();
+                    let _ = wright_registry::delivery::rollback_delivery(&db, tx_id).await;
+                    let _ = wright_registry::delivery::cleanup_delivery(&db, tx_id).await;
+                    deck_fail_plan(base, &error);
+                    deck_guard.finish_failed(timing.elapsed());
+                    return Err(error);
+                }
             }
         }
 
-        seal_step.success();
+        package_step.success();
 
         // ── Physical ABI evaluation for reverse rebuild inhibition ────
         if inhibit_rebuild && !force && !no_cache {
@@ -1121,7 +1101,7 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         && let Ok(build_root) = foundry.build_root(&manifest)
                     {
                         let staging_dir = build_root.join("staging");
-                        if let Ok(new_abi) = extract_part_abi(&staging_dir) {
+                        if let Ok(new_abi) = extract_package_abi(&staging_dir) {
                             let compat = evaluate_plan_abi_compatibility(
                                 old_abi,
                                 &new_abi,
@@ -1263,194 +1243,70 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
             }
         }
 
-        // 3. Deploy this wave.
-        //    Also restore CAS parts for bases with CAS hits (they weren't
-        //    freshly sealed above, so we need to make them available in
-        //    parts_dir for the deploy step).
-        let deploy_step = timing.step("deploy");
+        // 3. Combine the exact built, cached and prebuilt packages for this wave.
+        let install_step = timing.step("install");
         bail_if_cancelled!();
         if !bases_in_batch.is_empty() || !cas_hit_bases.is_empty() || !prebuilt_hit_bases.is_empty()
         {
-            // Publish CAS parts for bases with CAS hits.
             for base in &cas_hit_bases {
-                deck_start_node(base, PipelineNode::Deploy);
-                if let Some(fp) = plan_fps.get(base) {
-                    let plan_path = plan
-                        .plan_path_for_task(base)
-                        .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
-                        .ok_or_else(|| {
-                            WrightError::ForgeError(format!("no plan path for {}", base))
-                        })?;
-                    let Ok(manifest) = plan.manifest(plan_path) else {
-                        continue;
-                    };
-                    let part_names = manifest_part_names(&manifest);
-                    for pn in &part_names {
-                        if let Some(cas_path) = build_cache.resolve(pn, fp) {
-                            // Copy CAS archive to parts_dir so the deploy
-                            // step can find it via the normal part_store.
-                            // Restore into the same plan subdirectory the
-                            // seal step would have written.
-                            let ver = manifest.metadata.version.as_deref().unwrap_or("");
-                            let full_name = if manifest.metadata.epoch > 0 {
-                                if ver.is_empty() {
-                                    format!(
-                                        "{}-{}:{}-{}.wright.tar.zst",
-                                        pn,
-                                        manifest.metadata.epoch,
-                                        manifest.metadata.release,
-                                        manifest.metadata.arch
-                                    )
-                                } else {
-                                    format!(
-                                        "{}-{}:{}-{}-{}.wright.tar.zst",
-                                        pn,
-                                        manifest.metadata.epoch,
-                                        ver,
-                                        manifest.metadata.release,
-                                        manifest.metadata.arch
-                                    )
-                                }
-                            } else if ver.is_empty() {
-                                format!(
-                                    "{}-{}-{}.wright.tar.zst",
-                                    pn, manifest.metadata.release, manifest.metadata.arch
-                                )
-                            } else {
-                                format!(
-                                    "{}-{}-{}-{}.wright.tar.zst",
-                                    pn, ver, manifest.metadata.release, manifest.metadata.arch
-                                )
-                            };
-                            let plan_dir = config.general.parts_dir.join(&manifest.metadata.name);
-                            let dest = plan_dir.join(full_name);
-                            publish_cas_entry(&cas_path, &dest).map_err(|e| {
-                                WrightError::context(
-                                    format!(
-                                        "failed to publish cached build for {pn} to {}",
-                                        dest.display()
-                                    ),
-                                    e,
-                                )
-                            })?;
-                        }
-                    }
-                }
-            }
-
-            let mut archive_paths: Vec<PathBuf> = Vec::new();
-            let mut explicit: HashSet<String> = HashSet::new();
-
-            // Collect parts from newly-sealed bases.
-            for base in &bases_in_batch {
+                deck_start_node(base, PipelineNode::Install);
+                let fp = plan_fps.get(base).ok_or_else(|| {
+                    WrightError::ValidationError(format!("missing build fingerprint for {base}"))
+                })?;
                 let plan_path = plan
                     .plan_path_for_task(base)
-                    .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
-                    .ok_or_else(|| WrightError::ForgeError(format!("no plan path for {}", base)))?;
-                let manifest = plan
-                    .manifest(plan_path)
-                    .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
-
-                let part_names = manifest_part_names(&manifest);
-                for pn in &part_names {
-                    let resolved = resolve_plan_part(part_store, &manifest, pn)
-                        .await
-                        .map_err(|e| {
-                            WrightError::context(format!("resolve part {} after packaging", pn), e)
-                        })?
+                    .or_else(|| plan.plan_path_for_task(&format!("{base}:bootstrap")))
+                    .ok_or_else(|| WrightError::BuildError(format!("no plan path for {base}")))?;
+                let manifest = plan.manifest(plan_path)?;
+                let mut packages = Vec::new();
+                for output in manifest_part_names(&manifest) {
+                    let source = build_cache
+                        .resolve(&output, fp)
+                        .filter(|p| cas_entry_matches_manifest(p, &manifest, &output))
                         .ok_or_else(|| {
-                            WrightError::PartNotFound(format!(
-                                "part {} not found after sealing",
-                                pn
+                            WrightError::PackageNotFound(format!(
+                                "cached package changed before installation: {base}:{output}"
                             ))
                         })?;
-                    archive_paths.push(resolved.path);
-                    if !upgrading && explicit_plan_names.contains(base) {
-                        explicit.insert(pn.clone());
-                    }
+                    let relative = manifest
+                        .output_parts()
+                        .find(|(name, _)| *name == output)
+                        .map(|(name, spec)| spec.to_manifest(name, &manifest).package_rel_path())
+                        .unwrap_or_else(|| manifest.package_rel_path());
+                    let path = config.general.packages_dir.join(relative);
+                    publish_cas_entry(&source, &path).map_err(|e| {
+                        WrightError::context(
+                            format!("publish cached {output} to {}", path.display()),
+                            e,
+                        )
+                    })?;
+                    packages.push(PackageArchive { output, path });
                 }
+                selected.insert(base.clone(), packages);
+            }
+            for base in prebuilt_hit_bases {
+                selected.insert(base.clone(), prebuilt_matches[&base].clone());
+                deployed_prebuilt.insert(base);
             }
 
-            // Collect parts from CAS-hit bases.
-            for base in &cas_hit_bases {
-                if !bases_in_batch.contains(base) {
-                    let plan_path = plan
-                        .plan_path_for_task(base)
-                        .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
-                        .ok_or_else(|| {
-                            WrightError::ForgeError(format!("no plan path for {}", base))
-                        })?;
-                    let manifest = plan
-                        .manifest(plan_path)
-                        .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
-
-                    let part_names = manifest_part_names(&manifest);
-                    for pn in &part_names {
-                        let resolved = resolve_plan_part(part_store, &manifest, pn)
-                            .await
-                            .map_err(|e| {
-                                WrightError::context(
-                                    format!("resolve part {} after CAS restore", pn),
-                                    e,
-                                )
-                            })?
-                            .ok_or_else(|| {
-                                WrightError::PartNotFound(format!(
-                                    "CAS part {} not found after restore",
-                                    pn
-                                ))
-                            })?;
-                        if !archive_paths.contains(&resolved.path) {
-                            archive_paths.push(resolved.path);
-                            if !upgrading && explicit_plan_names.contains(base) {
-                                explicit.insert(pn.clone());
-                            }
-                        }
+            let mut archive_paths = Vec::new();
+            let mut explicit = HashSet::new();
+            for (base, packages) in selected {
+                deck_start_node(&base, PipelineNode::Install);
+                let manual = !upgrading && explicit_plan_names.contains(&base);
+                for package in packages {
+                    if manual {
+                        explicit.insert(package.output);
                     }
+                    archive_paths.push(package.path);
                 }
             }
-
-            // Collect parts from prebuilt-hit bases.
-            for base in &prebuilt_hit_bases {
-                if let Some(paths) = prebuilt_matches.get(base) {
-                    let plan_path = plan
-                        .plan_path_for_task(base)
-                        .or_else(|| plan.plan_path_for_task(&format!("{}:bootstrap", base)))
-                        .ok_or_else(|| {
-                            WrightError::ForgeError(format!("no plan path for {}", base))
-                        })?;
-                    let manifest = plan
-                        .manifest(plan_path)
-                        .map_err(|e| WrightError::context(format!("parse plan {}", base), e))?;
-                    let part_names = manifest_part_names(&manifest);
-                    for (pn, path) in part_names.iter().zip(paths.iter()) {
-                        if !archive_paths.contains(path) {
-                            archive_paths.push(path.clone());
-                            if !upgrading && explicit_plan_names.contains(base) {
-                                explicit.insert(pn.clone());
-                            }
-                        }
-                    }
-                    deployed_prebuilt.insert(base.clone());
-                }
-            }
-
             if !archive_paths.is_empty() {
-                for base in &bases_in_batch {
-                    deck_start_node(base, PipelineNode::Deploy);
-                }
-                for base in &cas_hit_bases {
-                    deck_start_node(base, PipelineNode::Deploy);
-                }
-                for base in &prebuilt_hit_bases {
-                    deck_start_node(base, PipelineNode::Deploy);
-                }
-
                 // Mark delivery as READY (all forge+seal done) before applying.
                 wright_registry::delivery::delivery_ready(&db, tx_id).await?;
                 wright_registry::delivery::begin_applying(&db, tx_id).await?;
 
-                let result = crate::transaction::deploy_parts_with_explicit_targets(
+                let result = crate::transaction::install_packages_with_explicit_targets(
                     &db,
                     &archive_paths,
                     &explicit,
@@ -1475,12 +1331,12 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
                         abort_all_prefetch!();
                         wright_registry::delivery::rollback_delivery(&db, tx_id).await?;
                         let _ = wright_registry::delivery::cleanup_delivery(&db, tx_id).await;
-                        return Err(WrightError::context("deploy batch", e));
+                        return Err(WrightError::context("install batch", e));
                     }
                 }
             }
         }
-        deploy_step.success();
+        install_step.success();
     }
 
     abort_all_prefetch!();
@@ -1491,106 +1347,12 @@ async fn execute_install_inner(request: InstallRequest<'_>, timing: &WorkflowTim
 
     // ── Closing summary ─────────────────────────────────────────────
     deck_guard.finish(timing.elapsed(), 0);
+    drop(verified_pool);
 
     Ok(())
 }
 
-/// Resolve prebuilt `.wright.tar.zst` archives matching each plan in `plan`.
-///
-/// A plan is satisfied only when every declared output resolves by
-/// `(part_name, plan_name, version, release, epoch)` and, when both the plan
-/// manifest and `.PARTINFO` provenance carry a `plan_checksum`, the checksums
-/// agree. This prevents stale prebuilt archives from silently deploying after
-/// `plan.toml` changes.
-async fn resolve_prebuilt_matches(
-    plan: &BuildExecutionPlan,
-    prebuilt_dirs: &[PathBuf],
-    part_store: &LocalPartStore,
-    include_target_parts: bool,
-) -> Result<HashMap<String, Vec<PathBuf>>> {
-    let mut store = LocalPartStore::for_arch(plan.target_arch());
-    for dir in prebuilt_dirs {
-        store.add_search_dir(dir.clone());
-    }
-    if include_target_parts {
-        for dir in &part_store.search_dirs {
-            if !store.search_dirs.contains(dir) {
-                store.add_search_dir(dir.clone());
-            }
-        }
-    }
-    if store.search_dirs.is_empty() {
-        return Ok(HashMap::new());
-    }
-
-    let mut matches: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    for batch in plan.batches() {
-        for task in batch {
-            let base = BuildExecutionPlan::task_base_name(task).to_string();
-            if !seen.insert(base.clone()) {
-                continue;
-            }
-            let Some(plan_path) = plan
-                .plan_path_for_task(&base)
-                .or_else(|| plan.plan_path_for_task(task))
-            else {
-                continue;
-            };
-            let manifest = plan
-                .manifest(plan_path)
-                .map_err(|e| WrightError::context(format!("read plan {base}"), e))?;
-            let part_names = manifest_part_names(&manifest);
-            if part_names.is_empty() {
-                continue;
-            }
-            let mut resolved_paths = Vec::with_capacity(part_names.len());
-            let mut complete = true;
-            for pn in &part_names {
-                let candidates = store
-                    .resolve_all_from_plan(pn, &manifest.metadata.name)
-                    .await
-                    .map_err(|e| WrightError::context(format!("resolve prebuilt part {pn}"), e))?;
-                let expected_ver = manifest.metadata.version.as_deref().unwrap_or("");
-                let matched = candidates.into_iter().find(|cand| {
-                    if cand.version != expected_ver
-                        || cand.release != manifest.metadata.release
-                        || cand.epoch != manifest.metadata.epoch
-                    {
-                        return false;
-                    }
-                    if let Some(ref expected_checksum) = manifest.plan_checksum
-                        && let Ok(info) = wright_part::archive::read_partinfo(&cand.path)
-                        && let Some(ref recorded) =
-                            info.provenance.and_then(|prov| prov.plan_checksum)
-                    {
-                        return recorded == expected_checksum;
-                    }
-                    true
-                });
-                match matched {
-                    Some(cand) => resolved_paths.push(cand.path),
-                    None => {
-                        complete = false;
-                        break;
-                    }
-                }
-            }
-            if complete {
-                info!(
-                    event = "prebuilt.hit",
-                    plan_name = %base,
-                    parts = resolved_paths.len(),
-                    "Using prebuilt archive(s)"
-                );
-                matches.insert(base, resolved_paths);
-            }
-        }
-    }
-    Ok(matches)
-}
-
-/// Resolve which tasks have every sealed output already present in the
+/// Resolve which tasks have every packaged output already present in the
 /// content-addressed store. A task is a hit only when all of its part names
 /// resolve under the same closure fingerprint and match the manifest.
 fn compute_cas_hits(
@@ -1632,7 +1394,7 @@ fn compute_cas_hits(
 /// checkpoints.
 async fn build_resolution_rows(
     plan: &BuildExecutionPlan,
-    foundry: &Foundry,
+    foundry: &Builder,
     explicit_plan_names: &HashSet<String>,
     resolved_groups: &HashMap<String, ResolutionGroup>,
     resolved_origins: &HashMap<String, CausalOrigin>,
@@ -1748,9 +1510,9 @@ async fn build_resolution_rows(
         let is_cas_hit = cached_tasks.contains(&base);
         let range = match (manifest_opt.as_ref(), plan_path.and_then(|p| p.parent())) {
             (Some(manifest), Some(plan_dir)) => foundry.predict_execution_range(
-                manifest, plan_dir, is_cas_hit, force, clean, no_cache, "deploy",
+                manifest, plan_dir, is_cas_hit, force, clean, no_cache, "install",
             ),
-            _ if is_cas_hit => ExecutionRange::deploy_only(),
+            _ if is_cas_hit => ExecutionRange::install_only(),
             _ => ExecutionRange::full_install(),
         };
 
@@ -1776,21 +1538,52 @@ async fn build_resolution_rows(
     rows
 }
 
-async fn register_folio_assumptions(
-    db_path: &Path,
-    provides: &[folio::FolioProvide],
+fn preview_and_confirm(
+    rows: &[ResolutionRow],
+    provides: &BTreeMap<String, String>,
+    prompt: bool,
 ) -> Result<()> {
-    if provides.is_empty() {
+    for line in crate::util::panel::format_resolution_report(rows) {
+        crate::cli_output!("{line}");
+    }
+    for (name, version) in provides {
+        crate::cli_output!("provide     {name}  {version}");
+    }
+    if !prompt {
         return Ok(());
     }
 
-    let db = InstalledDb::open(db_path)
-        .await
-        .map_err(|e| WrightError::context("failed to open database for folio assumptions", e))?;
-    for provide in provides {
-        db.provide_part(&provide.name, &provide.version)
-            .await
-            .map_err(|e| WrightError::context(format!("failed to assume {}", provide.name), e))?;
+    let prompt_line = if provides.is_empty() {
+        crate::util::panel::format_confirmation_prompt(rows)
+    } else {
+        let count = provides.len();
+        let suffix = if count == 1 { "" } else { "s" };
+        let plans = if rows.is_empty() {
+            String::new()
+        } else {
+            format!("{} and ", crate::util::panel::format_plan_breakdown(rows))
+        };
+        format!("Proceed with {plans}{count} external declaration{suffix}? [Y/n] ")
+    };
+    crate::util::progress::term_print(&prompt_line);
+    let mut answer = String::new();
+    let bytes = std::io::stdin().read_line(&mut answer).map_err(|error| {
+        WrightError::diagnostic_with_source(
+            crate::error::Diagnostic::new("failed to read the installation confirmation")
+                .help("run with `--yes` to skip the prompt"),
+            error,
+        )
+    })?;
+    if bytes == 0
+        || !matches!(
+            answer.trim().to_ascii_lowercase().as_str(),
+            "" | "y" | "yes"
+        )
+    {
+        crate::cli_output!("Transaction cancelled.");
+        return Err(WrightError::BuildError(
+            "installation cancelled by user".into(),
+        ));
     }
     Ok(())
 }

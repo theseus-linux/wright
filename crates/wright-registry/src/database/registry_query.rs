@@ -1,5 +1,5 @@
 use super::plans::PlanRecord;
-use super::types::{Dependency, FileEntry, InstalledPart, PartWithPlan};
+use super::types::{Dependency, FileEntry, InstalledPackage, PackageWithPlan};
 use super::{InstalledDb, ReadOnlyDb};
 use crate::error::Result;
 
@@ -24,30 +24,32 @@ pub trait RegistryQuery: Send + Sync {
     fn list_plans(&self) -> impl std::future::Future<Output = Result<Vec<PlanRecord>>> + Send;
 
     /// Retrieve an installed part by its name.
-    fn get_part(
+    fn get_package(
         &self,
         name: &str,
-    ) -> impl std::future::Future<Output = Result<Option<InstalledPart>>> + Send;
+    ) -> impl std::future::Future<Output = Result<Option<InstalledPackage>>> + Send;
 
     /// List all currently installed parts with their originating plan metadata.
-    fn list_parts(&self) -> impl std::future::Future<Output = Result<Vec<PartWithPlan>>> + Send;
+    fn list_packages(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<PackageWithPlan>>> + Send;
 
     /// Retrieve all parts belonging to a specific plan.
-    fn get_parts_by_plan_id(
+    fn get_packages_by_plan_id(
         &self,
         plan_id: i64,
-    ) -> impl std::future::Future<Output = Result<Vec<InstalledPart>>> + Send;
+    ) -> impl std::future::Future<Output = Result<Vec<InstalledPackage>>> + Send;
 
     /// Retrieve all runtime dependencies declared for an installed part.
     fn get_dependencies(
         &self,
-        part_id: i64,
+        package_id: i64,
     ) -> impl std::future::Future<Output = Result<Vec<Dependency>>> + Send;
 
     /// Retrieve all file paths owned by an installed part.
     fn get_files(
         &self,
-        part_id: i64,
+        package_id: i64,
     ) -> impl std::future::Future<Output = Result<Vec<FileEntry>>> + Send;
 }
 
@@ -70,36 +72,38 @@ impl RegistryQuery for ReadOnlyDb {
         ReadOnlyDb::list_plans(self)
     }
 
-    fn get_part(
+    fn get_package(
         &self,
         name: &str,
-    ) -> impl std::future::Future<Output = Result<Option<InstalledPart>>> + Send {
-        ReadOnlyDb::get_part(self, name)
+    ) -> impl std::future::Future<Output = Result<Option<InstalledPackage>>> + Send {
+        ReadOnlyDb::get_package(self, name)
     }
 
-    fn list_parts(&self) -> impl std::future::Future<Output = Result<Vec<PartWithPlan>>> + Send {
-        ReadOnlyDb::list_parts(self)
+    fn list_packages(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<PackageWithPlan>>> + Send {
+        ReadOnlyDb::list_packages(self)
     }
 
-    fn get_parts_by_plan_id(
+    fn get_packages_by_plan_id(
         &self,
         plan_id: i64,
-    ) -> impl std::future::Future<Output = Result<Vec<InstalledPart>>> + Send {
-        ReadOnlyDb::get_parts_by_plan_id(self, plan_id)
+    ) -> impl std::future::Future<Output = Result<Vec<InstalledPackage>>> + Send {
+        ReadOnlyDb::get_packages_by_plan_id(self, plan_id)
     }
 
     fn get_dependencies(
         &self,
-        part_id: i64,
+        package_id: i64,
     ) -> impl std::future::Future<Output = Result<Vec<Dependency>>> + Send {
-        ReadOnlyDb::get_dependencies(self, part_id)
+        ReadOnlyDb::get_dependencies(self, package_id)
     }
 
     fn get_files(
         &self,
-        part_id: i64,
+        package_id: i64,
     ) -> impl std::future::Future<Output = Result<Vec<FileEntry>>> + Send {
-        ReadOnlyDb::get_files(self, part_id)
+        ReadOnlyDb::get_files(self, package_id)
     }
 }
 
@@ -122,35 +126,37 @@ impl RegistryQuery for InstalledDb {
         (**self).list_plans()
     }
 
-    fn get_part(
+    fn get_package(
         &self,
         name: &str,
-    ) -> impl std::future::Future<Output = Result<Option<InstalledPart>>> + Send {
-        (**self).get_part(name)
+    ) -> impl std::future::Future<Output = Result<Option<InstalledPackage>>> + Send {
+        (**self).get_package(name)
     }
 
-    fn list_parts(&self) -> impl std::future::Future<Output = Result<Vec<PartWithPlan>>> + Send {
-        (**self).list_parts()
+    fn list_packages(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<PackageWithPlan>>> + Send {
+        (**self).list_packages()
     }
 
-    fn get_parts_by_plan_id(
+    fn get_packages_by_plan_id(
         &self,
         plan_id: i64,
-    ) -> impl std::future::Future<Output = Result<Vec<InstalledPart>>> + Send {
-        (**self).get_parts_by_plan_id(plan_id)
+    ) -> impl std::future::Future<Output = Result<Vec<InstalledPackage>>> + Send {
+        (**self).get_packages_by_plan_id(plan_id)
     }
 
     fn get_dependencies(
         &self,
-        part_id: i64,
+        package_id: i64,
     ) -> impl std::future::Future<Output = Result<Vec<Dependency>>> + Send {
-        (**self).get_dependencies(part_id)
+        (**self).get_dependencies(package_id)
     }
 
     fn get_files(
         &self,
-        part_id: i64,
+        package_id: i64,
     ) -> impl std::future::Future<Output = Result<Vec<FileEntry>>> + Send {
-        (**self).get_files(part_id)
+        (**self).get_files(package_id)
     }
 }

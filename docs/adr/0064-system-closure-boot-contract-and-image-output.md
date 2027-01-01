@@ -249,5 +249,5 @@ the escape hatch explicit.
   not distribution products
 - [ADR-0044](0044-command-privilege-classes-and-read-only-query-path.md) —
   read-only query path
-- [Launch design](../explanation/launch-design.md)
+- [Provisioning design](../explanation/provision-design.md)
 - [Distribution model](../explanation/distribution-model.md)

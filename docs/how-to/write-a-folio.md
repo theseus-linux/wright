@@ -1,8 +1,8 @@
 # How to Write a Folio
 
 A **folio** is a declarative manifest naming the plans that form a
-coherent system.  `wright launch` reads a folio, resolves and builds every
-plan it names, deploys the outputs into a target root, and verifies an
+coherent system.  `wright provision` reads a folio, resolves and builds every
+plan it names, installs the outputs into a target root, and verifies an
 optional boot contract.
 
 For the full field list see [the reference](../reference/folio-manifest.md).
@@ -30,7 +30,7 @@ combine many parts into a system. They live in the same repository so they
 are versioned, linted, and mirrored together.
 
 When you reference a folio with `@core`, Wright uses the first
-`<root>/folios/core.toml` among the plan roots: `wright launch --plans <DIR>`
+`<root>/folios/core.toml` among the plan roots: `wright provision --plans <DIR>`
 (if given), then configured `[[repos]]` / `repos.d/` in order (or `plans_dir`
 and `extra_plans_dirs` when `[[repos]]` is empty). The file must
 declare `name = "core"`. Run `wright lint` to check that every plan a folio
@@ -85,20 +85,20 @@ deployed. Two stages are supported:
 
 | Stage | Runs | Context |
 |-------|------|---------|
-| `post-launch` | On the host after deployment | `sh -c`; `$ROOT` and `$WRIGHT_ROOT` point at the target |
+| `post-provision` | On the host after deployment | `sh -c`; `$ROOT` and `$WRIGHT_ROOT` point at the target |
 | `finalize` | Inside the target after all plans | chroot with `/dev`, `/proc`, `/sys` bound; requires root |
 
 `finalize` is the supported stage for bootloader installation, initramfs
 generation, and `fstab` writing. Plan-level transaction hooks remain
-transaction-time hooks for a live system and do not run during launch.
+transaction-time hooks for a live system and do not run during provisioning.
 
 Hooks have a timeout (default 600 seconds) and run once per hook script plus
 system identity. A converged rerun skips a completed hook; `--force`
-replays it, and `once = false` opts out for hooks that must run every launch.
+replays it, and `once = false` opts out for hooks that must run on every provision.
 
 ```toml
 [[hook]]
-stage  = "post-launch"
+stage  = "post-provision"
 script = """
 echo "wright" > $ROOT/etc/hostname
 ln -sf ../usr/share/zoneinfo/UTC $ROOT/etc/localtime
@@ -124,7 +124,7 @@ systemd, or OpenRC, the folio author controls the finalization behaviour.
 ## Boot Contract
 
 A bootable target should declare `[boot]`. Paths are absolute inside the
-target. Launch verifies them after hooks and writes
+target. `wright provision` verifies them after hooks and writes
 `/etc/wright/boot.toml` for later `wright doctor` checks.
 
 ```toml
@@ -138,7 +138,7 @@ cmdline = "quiet root=live:CDLABEL=WRIGHT_LIVE"
 
 `kernel` and every `initramfs` entry must be non-empty regular files.
 `bootloader` and `required_paths` may be files or directories. A declared
-contract that is not satisfied fails launch; declaring no contract leaves the
+contract that is not satisfied fails provisioning; declaring no contract leaves the
 target as a userspace-only system.
 
 ## Testing a Folio
@@ -147,16 +147,16 @@ Test against a disposable target root before applying to the live system:
 
 ```bash
 # A test directory is not a mount point; production targets should be mounted.
-wright launch --root /mnt/test --allow-directory --folio ./folios/core.toml
-wright launch --root /mnt/test --allow-directory --plans ./repo @core
-wright launch --root /mnt/test --allow-directory @core vim curl
+wright provision --root /mnt/test --allow-directory --folio ./folios/core.toml
+wright provision --root /mnt/test --allow-directory --plans ./repo @core
+wright provision --root /mnt/test --allow-directory @core vim curl
 ```
 
-`--dry-run` prints the deploy plan without touching the target root or
-the database:
+`--dry-run` previews the resolved plans without touching the target root or
+the database (add `--json` for format-1 structured output):
 
 ```bash
-wright launch --root /mnt/test --allow-directory --plans ./plans @core --dry-run
+wright provision --root /mnt/test --allow-directory --plans ./plans @core --dry-run
 ```
 
 ## Composing Folios
@@ -176,20 +176,20 @@ folios/
 Multiple folios can be layered into one target root in a single command:
 
 ```bash
-wright launch --root /mnt/new --plans ./repo @base @core @desktop
+wright provision --root /mnt/new --plans ./repo @base @core @desktop
 ```
 
 Their `plans`, `[[provide]]`, and `[[hook]]` blocks are merged in order.
 
 ## Self-Contained Targets
 
-`wright launch` mirrors every plan source dir and every referenced folio
+`wright provision` mirrors every plan source dir and every referenced folio
 file into the target under `/var/lib/wright/`, and writes a fresh
 `/etc/wright/config.toml` that points at the target-local paths.  The
-deployed system can therefore run `wright install`, `wright upgrade`, or
-`wright launch` against itself with no reference to the host tree.
+provisioned system can therefore run `wright install`, `wright upgrade`, or
+`wright provision` against itself with no reference to the host tree.
 
-Re-running launch against the same root converges drift: unchanged plans
+Re-running `wright provision` against the same root converges drift: unchanged plans
 are skipped, changed plans are rebuilt, missing plans are added, and the
 synced sources are refreshed.
 
@@ -222,7 +222,7 @@ name    = "linux"
 version = "6.12.0"
 
 [[hook]]
-stage  = "post-launch"
+stage  = "post-provision"
 script = """
 echo "wright-desktop" > $ROOT/etc/hostname
 ln -sf ../usr/share/zoneinfo/Asia/Shanghai $ROOT/etc/localtime

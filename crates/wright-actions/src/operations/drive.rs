@@ -182,7 +182,7 @@ mod tests {
             async move {
                 if task == "b" {
                     // Fail fast; the slower siblings must still finish.
-                    return Err(WrightError::ForgeError("boom".into()));
+                    return Err(WrightError::BuildError("boom".into()));
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 counter.fetch_add(1, Ordering::SeqCst);
@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(completed.load(Ordering::SeqCst), 2);
         // A single failure keeps the legacy report text, with the chain
         // preserved for the terminal report.
-        assert_eq!(err.to_string(), "task 'b' failed: forge error: boom");
+        assert_eq!(err.to_string(), "task 'b' failed: build error: boom");
     }
 
     #[tokio::test]
@@ -209,8 +209,8 @@ mod tests {
             let counter = Arc::clone(&counter);
             async move {
                 match task.as_str() {
-                    "a" => return Err(WrightError::ForgeError("boom a".into())),
-                    "c" => return Err(WrightError::ForgeError("boom c".into())),
+                    "a" => return Err(WrightError::BuildError("boom a".into())),
+                    "c" => return Err(WrightError::BuildError("boom c".into())),
                     _ => {}
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -243,7 +243,7 @@ mod tests {
         tx.send(true).unwrap();
         let sem = Arc::new(Semaphore::new(8));
         let f = Arc::new(tokio::sync::Mutex::new(|_task: String| async move {
-            Err(WrightError::ForgeError("reaped".into()))
+            Err(WrightError::BuildError("reaped".into()))
         }));
 
         let batch = vec!["a".to_string(), "b".to_string()];

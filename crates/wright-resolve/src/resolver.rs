@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::error::{ResolveError, Result};
 use wright_config::GlobalConfig;
-use wright_part::store::LocalPartStore;
+use wright_package::store::LocalPackageStore;
 use wright_plan::discovery::PlanIndex;
 use wright_plan::manifest::PlanManifest;
 
@@ -61,9 +61,9 @@ pub fn folio_search_dirs(config: &GlobalConfig) -> Vec<PathBuf> {
     wright_plan::repo::folio_dirs(&plan_search_dirs(config))
 }
 
-pub fn setup_part_store(config: &GlobalConfig) -> Result<LocalPartStore> {
-    let mut store = LocalPartStore::for_arch(&config.general.arch);
-    store.add_search_dir(config.general.parts_dir.clone());
+pub fn setup_part_store(config: &GlobalConfig) -> Result<LocalPackageStore> {
+    let mut store = LocalPackageStore::for_arch(&config.general.arch);
+    store.add_search_dir(config.general.packages_dir.clone());
     Ok(store)
 }
 

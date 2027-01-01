@@ -58,18 +58,18 @@ impl DepKind {
 /// Coarse cost category of an [`ExecutionRange`] used for styling and prompt counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RangeKind {
-    /// Full build from source (`fetch..deploy`, `fetch..staging`, etc.).
+    /// Full build from source (`fetch..install`, `fetch..staging`, etc.).
     Build,
-    /// Mid-pipeline resume from a valid checkpoint (`compile..deploy`, `seal..deploy`, etc.).
+    /// Mid-pipeline resume from a valid checkpoint (`compile..install`, `package..install`, etc.).
     Resume,
-    /// Direct deployment of an already-sealed part (`deploy`).
-    Deploy,
+    /// Direct installation of an already-packaged archive (`install`).
+    Install,
 }
 
 /// Start-to-end execution range rendered in Column 3 of transaction previews (ADR-0068).
 ///
 /// Uses Wright's standard pipeline step names (`fetch`, `prepare`, `configure`,
-/// `compile`, `check`, `staging`, `seal`, `deploy`) with `..` separating start
+/// `compile`, `check`, `staging`, `package`, `install`) with `..` separating start
 /// and end, collapsing to a single step name when `start == end`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ExecutionRange {
@@ -93,21 +93,21 @@ impl ExecutionRange {
         }
     }
 
-    pub fn deploy_only() -> Self {
-        Self::single("deploy")
+    pub fn install_only() -> Self {
+        Self::single("install")
     }
 
     pub fn full_install() -> Self {
-        Self::span("fetch", "deploy")
+        Self::span("fetch", "install")
     }
 
     pub fn resume_install(stage: impl Into<String>) -> Self {
-        Self::span(stage, "deploy")
+        Self::span(stage, "install")
     }
 
     pub fn kind(&self) -> RangeKind {
-        if self.start == "deploy" && self.end == "deploy" {
-            RangeKind::Deploy
+        if self.start == "install" && self.end == "install" {
+            RangeKind::Install
         } else if self.start == "fetch" {
             RangeKind::Build
         } else {
@@ -221,8 +221,8 @@ pub fn format_version_transition(old_version: Option<&str>, new_version: &str) -
 pub enum PipelineNode {
     Fetch,
     Build,
-    Seal,
-    Deploy,
+    Package,
+    Install,
 }
 
 impl PipelineNode {
@@ -230,17 +230,17 @@ impl PipelineNode {
         match self {
             Self::Fetch => "fetch",
             Self::Build => "build",
-            Self::Seal => "seal",
-            Self::Deploy => "deploy",
+            Self::Package => "package",
+            Self::Install => "install",
         }
     }
 
     /// Priority used when the live deck exceeds its terminal height cap
-    /// (`deploy > seal > build > fetch`).
+    /// (`install > package > build > fetch`).
     pub const fn display_priority(self) -> u8 {
         match self {
-            Self::Deploy => 4,
-            Self::Seal => 3,
+            Self::Install => 4,
+            Self::Package => 3,
             Self::Build => 2,
             Self::Fetch => 1,
         }
@@ -267,7 +267,7 @@ pub fn format_plan_triple(epoch: i64, version: &str, release: i64) -> String {
 pub enum PlanOutcome {
     Fetched,
     Built,
-    Sealed,
+    Packaged,
     Installed,
     Upgraded,
     Replaced,
@@ -283,7 +283,7 @@ impl PlanOutcome {
         match self {
             Self::Fetched => "fetched",
             Self::Built => "built",
-            Self::Sealed => "sealed",
+            Self::Packaged => "packaged",
             Self::Installed => "installed",
             Self::Upgraded => "upgraded",
             Self::Replaced => "replaced",
@@ -326,19 +326,19 @@ mod tests {
 
     #[test]
     fn execution_range_formats_single_and_spans() {
-        assert_eq!(ExecutionRange::deploy_only().format(), "deploy");
-        assert_eq!(ExecutionRange::deploy_only().kind(), RangeKind::Deploy);
+        assert_eq!(ExecutionRange::install_only().format(), "install");
+        assert_eq!(ExecutionRange::install_only().kind(), RangeKind::Install);
 
-        assert_eq!(ExecutionRange::full_install().format(), "fetch..deploy");
+        assert_eq!(ExecutionRange::full_install().format(), "fetch..install");
         assert_eq!(ExecutionRange::full_install().kind(), RangeKind::Build);
 
         let resumed = ExecutionRange::resume_install("compile");
-        assert_eq!(resumed.format(), "compile..deploy");
+        assert_eq!(resumed.format(), "compile..install");
         assert_eq!(resumed.kind(), RangeKind::Resume);
 
         assert_eq!(
-            ExecutionRange::span("seal", "deploy").format(),
-            "seal..deploy"
+            ExecutionRange::span("package", "install").format(),
+            "package..install"
         );
         assert_eq!(ExecutionRange::single("fetch").format(), "fetch");
     }

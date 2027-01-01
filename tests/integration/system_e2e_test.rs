@@ -112,10 +112,10 @@ fn build_reports_only_the_final_requested_result() {
             "fetched",
         ),
         (vec!["build", "hello-e2e"], "built"),
-        (vec!["build", "--seal", "hello-e2e"], "sealed"),
+        (vec!["build", "--package", "hello-e2e"], "packaged"),
         (
-            vec!["build", "--seal", plan_dir.to_str().unwrap()],
-            "sealed",
+            vec!["build", "--package", plan_dir.to_str().unwrap()],
+            "packaged",
         ),
     ] {
         let out = harness.run_ok(&args);
@@ -123,7 +123,12 @@ fn build_reports_only_the_final_requested_result() {
         let results: Vec<_> = log
             .lines()
             .filter_map(|line| line.split_whitespace().next())
-            .filter(|word| matches!(*word, "fetched" | "built" | "sealed" | "installed" | "done"))
+            .filter(|word| {
+                matches!(
+                    *word,
+                    "fetched" | "built" | "packaged" | "installed" | "done"
+                )
+            })
             .collect();
         assert_eq!(results, [verb, "done"], "{log}");
         assert!(
@@ -154,15 +159,15 @@ include = ["/usr/share/**"]
     );
     fs::write(plan_dir.join("plan.toml"), broken).unwrap();
     for target in ["hello-e2e", plan_dir.to_str().unwrap()] {
-        let out = harness.run(&["build", "--seal", target]);
+        let out = harness.run(&["build", "--package", target]);
         let log = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success(), "{log}");
-        assert!(log.contains("seal        hello-e2e"), "{log}");
+        assert!(log.contains("package     hello-e2e"), "{log}");
         assert!(log.contains("failed      1 failed in "), "{log}");
         assert!(
             !log.lines().any(|line| matches!(
                 line.split_whitespace().next(),
-                Some("sealed" | "built" | "done")
+                Some("packaged" | "built" | "done")
             )),
             "{log}"
         );
@@ -182,7 +187,7 @@ fn mixed_archive_install_counts_actual_changes() {
             PLAN.replace("hello-e2e", name).replace("1.0.0", version),
         )
         .unwrap();
-        let out = harness.run_ok(&["build", "--seal", name]);
+        let out = harness.run_ok(&["build", "--package", name]);
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     };
     let first = build("first", "1.0.0");

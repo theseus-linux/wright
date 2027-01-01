@@ -11,9 +11,9 @@ use serde::Serialize;
 
 use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
-use wright_part::archive;
+use wright_package::archive;
 use wright_registry::database::{
-    FileType, InstalledDb, Origin, RebuiltFile, RebuiltPart, RebuiltPlan,
+    FileType, InstalledDb, Origin, RebuiltFile, RebuiltPackage, RebuiltPlan,
 };
 
 /// SQLite's 16-byte file magic. Used to reject an obvious non-database before
@@ -126,7 +126,7 @@ pub fn execute_restore(backup: &Path, db_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Rebuild the registry from archives in `parts_dir` (and, when
+/// Rebuild the registry from archives in `packages_dir` (and, when
 /// `include_store`, orphaned copies in `store_dir`).
 pub async fn execute_repair(
     config: &GlobalConfig,
@@ -137,7 +137,7 @@ pub async fn execute_repair(
     json: bool,
 ) -> Result<()> {
     let archives = collect_archives(
-        &config.general.parts_dir,
+        &config.general.packages_dir,
         include_store,
         &config.general.store_dir,
         &config.general.arch,
@@ -145,7 +145,7 @@ pub async fn execute_repair(
     if archives.is_empty() {
         return Err(WrightError::ValidationError(format!(
             "no archives found under {}; nothing to rebuild from",
-            config.general.parts_dir.display()
+            config.general.packages_dir.display()
         )));
     }
 
@@ -163,20 +163,20 @@ pub async fn execute_repair(
             #[derive(Serialize)]
             struct ReindexPreview<'a> {
                 plans: usize,
-                parts: usize,
+                packages: usize,
                 files: usize,
                 source: &'a str,
             }
             return crate::operations::print_json(&ReindexPreview {
                 plans: plans.len(),
-                parts: part_count,
+                packages: part_count,
                 files: file_count,
-                source: &config.general.parts_dir.display().to_string(),
+                source: &config.general.packages_dir.display().to_string(),
             });
         }
         crate::cli_action!(
             "dry-run",
-            "rebuild registry from {} plan(s), {} part(s), {} file(s)",
+            "rebuild registry from {} plan(s), {} package(s), {} file(s)",
             plans.len(),
             part_count,
             file_count
@@ -186,7 +186,7 @@ pub async fn execute_repair(
                 crate::cli_output!("  {}:{}", plan.name, part.name);
             }
         }
-        for name in wright_part::archive::ARCHIVE_METADATA_FILES {
+        for name in wright_package::archive::ARCHIVE_METADATA_FILES {
             let leaked = root_dir.join(name.trim_start_matches('/'));
             if leaked.is_file() || leaked.is_symlink() {
                 crate::cli_output!("  would remove leaked metadata file: {}", leaked.display());
@@ -196,7 +196,7 @@ pub async fn execute_repair(
     }
 
     // Purge any leaked archive protocol metadata files at the target root.
-    for name in wright_part::archive::ARCHIVE_METADATA_FILES {
+    for name in wright_package::archive::ARCHIVE_METADATA_FILES {
         let leaked = root_dir.join(name.trim_start_matches('/'));
         if leaked.is_file() || leaked.is_symlink() {
             match std::fs::remove_file(&leaked) {
@@ -219,7 +219,7 @@ pub async fn execute_repair(
     // Preserve what the current registry still knows about origins; a damaged
     // database may not answer, in which case every part rebuilds as `manual`.
     let preserve_origins: HashMap<String, Origin> = db
-        .list_parts()
+        .list_packages()
         .await
         .map(|parts| {
             parts
@@ -235,27 +235,27 @@ pub async fn execute_repair(
         #[derive(Serialize)]
         struct ReindexReport {
             plans: usize,
-            parts: usize,
+            packages: usize,
             files: usize,
             dependencies: usize,
         }
         return crate::operations::print_json(&ReindexReport {
             plans: summary.plans,
-            parts: summary.parts,
+            packages: summary.parts,
             files: summary.files,
             dependencies: summary.dependencies,
         });
     }
     crate::cli_action!(
         "reindexed",
-        "registry: {} plan(s), {} part(s), {} file(s), {} dependency edge(s)",
+        "registry: {} plan(s), {} package(s), {} file(s), {} dependency edge(s)",
         summary.plans,
         summary.parts,
         summary.files,
         summary.dependencies
     );
     crate::cli_output!(
-        "  history preserved; installed_at timestamps and per-part build provenance are not recoverable from archives"
+        "  history preserved; installed_at timestamps and per-package build provenance are not recoverable from archives"
     );
     Ok(())
 }
@@ -294,12 +294,12 @@ fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// One archive candidate plus its parsed metadata.
 struct ArchiveCandidate {
-    partinfo: archive::PartInfo,
+    pkginfo: archive::PackageInfo,
     files: Vec<String>,
-    part_hash: Option<String>,
+    package_hash: Option<String>,
 }
 
-/// Collect every readable archive under `parts_dir`, and — when requested —
+/// Collect every readable archive under `packages_dir`, and — when requested —
 /// any `store_dir` entry that is not already represented. Parts take
 /// precedence because their placement is the canonical inventory; the store is
 /// a fingerprint-named cache whose namespace is shared across plans and eras.
@@ -311,11 +311,11 @@ fn collect_archives(
 ) -> Result<Vec<ArchiveCandidate>> {
     let mut candidates = scan_dir(parts_dir, arch)?;
     let mut seen: std::collections::HashSet<(String, String, String, u32, u32)> =
-        candidates.iter().map(|c| part_key(&c.partinfo)).collect();
+        candidates.iter().map(|c| part_key(&c.pkginfo)).collect();
 
     if include_store {
         for candidate in scan_dir(store_dir, arch)? {
-            if seen.insert(part_key(&candidate.partinfo)) {
+            if seen.insert(part_key(&candidate.pkginfo)) {
                 candidates.push(candidate);
             }
         }
@@ -323,7 +323,7 @@ fn collect_archives(
     Ok(candidates)
 }
 
-fn part_key(info: &archive::PartInfo) -> (String, String, String, u32, u32) {
+fn part_key(info: &archive::PackageInfo) -> (String, String, String, u32, u32) {
     (
         info.plan.name.clone(),
         info.name.clone(),
@@ -352,14 +352,14 @@ fn scan_dir(dir: &Path, arch: &str) -> Result<Vec<ArchiveCandidate>> {
         }
         match archive::read_archive_meta(path) {
             Ok(meta) => {
-                if !wright_model::arch_matches(&meta.partinfo.plan.arch, arch) {
+                if !wright_model::arch_matches(&meta.pkginfo.plan.arch, arch) {
                     continue;
                 }
-                let part_hash = wright_part::compression::archive_sha256(path).ok();
+                let package_hash = wright_package::compression::archive_sha256(path).ok();
                 candidates.push(ArchiveCandidate {
-                    partinfo: meta.partinfo,
+                    pkginfo: meta.pkginfo,
                     files: meta.files,
-                    part_hash,
+                    package_hash,
                 });
             }
             Err(e) => {
@@ -377,7 +377,7 @@ fn build_plans(candidates: &[ArchiveCandidate], root_dir: &Path) -> Result<Vec<R
     let mut by_plan: HashMap<String, RebuiltPlan> = HashMap::new();
 
     for candidate in candidates {
-        let info = &candidate.partinfo;
+        let info = &candidate.pkginfo;
         let backup_set: HashSet<&str> = info
             .backup_files
             .iter()
@@ -390,9 +390,9 @@ fn build_plans(candidates: &[ArchiveCandidate], root_dir: &Path) -> Result<Vec<R
             .map(|path| stat_file(root_dir, path, &backup_set))
             .collect::<Vec<_>>();
 
-        let part = RebuiltPart {
+        let part = RebuiltPackage {
             name: info.name.clone(),
-            part_hash: candidate.part_hash.clone(),
+            package_hash: candidate.package_hash.clone(),
             origin: Origin::Manual,
             files,
             dependencies: info.runtime_deps.clone(),

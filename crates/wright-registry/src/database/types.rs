@@ -61,7 +61,7 @@ impl FromSql for FileType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Origin {
     Dependency,
-    Forge,
+    Build,
     Manual,
     /// Registered with `wright db provide` — provided by the host system, not built
     /// or installed by wright. Has no filesystem footprint; managed exclusively
@@ -73,7 +73,7 @@ impl Origin {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Dependency => "dependency",
-            Self::Forge => "forge",
+            Self::Build => "build",
             Self::Manual => "manual",
             Self::External => "external",
         }
@@ -96,7 +96,7 @@ impl FromStr for Origin {
     fn from_str(s: &str) -> Result<Self> {
         match s {
             "dependency" => Ok(Self::Dependency),
-            "forge" => Ok(Self::Forge),
+            "build" => Ok(Self::Build),
             "manual" => Ok(Self::Manual),
             "external" => Ok(Self::External),
             _ => Err(WrightError::DatabaseError(format!("unknown origin: {}", s))),
@@ -358,8 +358,8 @@ impl DeliveryTransaction {
 pub struct TransactionOp {
     pub id: i64,
     pub transaction_id: i64,
-    pub part_name: String,
-    pub part_hash: String,
+    pub package_name: String,
+    pub package_hash: String,
     pub action_type: String,
     pub execution_order: i64,
     pub status: OpStatus,
@@ -372,8 +372,8 @@ impl TransactionOp {
         Ok(Self {
             id: row.get(0)?,
             transaction_id: row.get(1)?,
-            part_name: row.get(2)?,
-            part_hash: row.get(3)?,
+            package_name: row.get(2)?,
+            package_hash: row.get(3)?,
             action_type: row.get(4)?,
             execution_order: row.get(5)?,
             status: row.get(6)?,
@@ -384,24 +384,24 @@ impl TransactionOp {
 }
 
 #[derive(Debug, Clone)]
-pub struct InstalledPart {
+pub struct InstalledPackage {
     pub id: i64,
     pub name: String,
     pub plan_id: i64,
     pub installed_at: Option<String>,
-    pub part_hash: Option<String>,
+    pub package_hash: Option<String>,
     pub deploy_scripts: Option<String>,
     pub origin: Origin,
 }
 
-impl InstalledPart {
+impl InstalledPackage {
     pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             id: row.get(0)?,
             name: row.get(1)?,
             plan_id: row.get(2)?,
             installed_at: row.get(3)?,
-            part_hash: row.get(4)?,
+            package_hash: row.get(4)?,
             deploy_scripts: row.get(5)?,
             origin: row.get(6)?,
         })
@@ -410,12 +410,12 @@ impl InstalledPart {
 
 /// Part combined with its plan metadata for display queries.
 #[derive(Debug, Clone)]
-pub struct PartWithPlan {
+pub struct PackageWithPlan {
     pub id: i64,
     pub name: String,
     pub plan_id: i64,
     pub installed_at: Option<String>,
-    pub part_hash: Option<String>,
+    pub package_hash: Option<String>,
     pub deploy_scripts: Option<String>,
     pub origin: Origin,
     pub plan_name: String,
@@ -425,14 +425,14 @@ pub struct PartWithPlan {
     pub arch: String,
 }
 
-impl PartWithPlan {
+impl PackageWithPlan {
     pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             id: row.get(0)?,
             name: row.get(1)?,
             plan_id: row.get(2)?,
             installed_at: row.get(3)?,
-            part_hash: row.get(4)?,
+            package_hash: row.get(4)?,
             deploy_scripts: row.get(5)?,
             origin: row.get(6)?,
             plan_name: row.get(7)?,
@@ -468,20 +468,20 @@ impl FileEntry {
 }
 
 #[derive(Debug, Clone)]
-pub struct NewPart<'a> {
+pub struct NewPackage<'a> {
     pub name: &'a str,
     pub plan_id: i64,
-    pub part_hash: Option<&'a str>,
+    pub package_hash: Option<&'a str>,
     pub deploy_scripts: Option<&'a str>,
     pub origin: Origin,
 }
 
-impl<'a> Default for NewPart<'a> {
+impl<'a> Default for NewPackage<'a> {
     fn default() -> Self {
         Self {
             name: "",
             plan_id: 0,
-            part_hash: None,
+            package_hash: None,
             deploy_scripts: None,
             origin: Origin::Manual,
         }
@@ -542,7 +542,7 @@ pub struct HistoryRecord {
     pub timestamp: Option<String>,
     pub session_id: String,
     pub command: String,
-    pub part_name: String,
+    pub package_name: String,
     pub action: HistoryAction,
     pub old_version: Option<String>,
     pub new_version: Option<String>,
@@ -558,7 +558,7 @@ impl HistoryRecord {
             timestamp: row.get(0)?,
             session_id: row.get(1)?,
             command: row.get(2)?,
-            part_name: row.get(3)?,
+            package_name: row.get(3)?,
             action: row.get(4)?,
             old_version: row.get(5)?,
             new_version: row.get(6)?,

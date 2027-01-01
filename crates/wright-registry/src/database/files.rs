@@ -10,7 +10,7 @@ impl ReadOnlyDb {
         let path = path.to_string();
         self.read(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT p.name FROM parts p JOIN files f ON p.id = f.part_id WHERE f.path = ?1 AND p.id != ?2",
+                "SELECT p.name FROM packages p JOIN files f ON p.id = f.package_id WHERE f.path = ?1 AND p.id != ?2",
             )?;
             let rows = stmt.query_map(params![path, current_part_id], |row| row.get(0))?;
             let mut result = Vec::new();
@@ -62,13 +62,13 @@ impl ReadOnlyDb {
         .await
     }
 
-    pub async fn get_files(&self, part_id: i64) -> Result<Vec<FileEntry>> {
+    pub async fn get_files(&self, package_id: i64) -> Result<Vec<FileEntry>> {
         self.read(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT path, file_hash, file_type, file_mode, file_size, is_config
-                 FROM files WHERE part_id = ?1 ORDER BY path",
+                 FROM files WHERE package_id = ?1 ORDER BY path",
             )?;
-            let rows = stmt.query_map(params![part_id], FileEntry::from_row)?;
+            let rows = stmt.query_map(params![package_id], FileEntry::from_row)?;
             let mut result = Vec::new();
             for r in rows {
                 result.push(r?);
@@ -82,8 +82,8 @@ impl ReadOnlyDb {
         let path = path.to_string();
         self.read(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT p.name FROM parts p
-                 JOIN files f ON p.id = f.part_id
+                "SELECT p.name FROM packages p
+                 JOIN files f ON p.id = f.package_id
                  WHERE f.path = ?1
                  ORDER BY p.name",
             )?;
@@ -104,7 +104,7 @@ impl ReadOnlyDb {
             for chunk in paths_vec.chunks(500) {
                 let placeholders = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
                 let query = format!(
-                    "SELECT f.path, p.name FROM files f JOIN parts p ON f.part_id = p.id WHERE f.path IN ({})",
+                    "SELECT f.path, p.name FROM files f JOIN packages p ON f.package_id = p.id WHERE f.path IN ({})",
                     placeholders
                 );
                 let mut stmt = conn.prepare(&query)?;
@@ -133,7 +133,7 @@ impl ReadOnlyDb {
             for chunk in paths_vec.chunks(500) {
                 let placeholders = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",");
                 let query = format!(
-                    "SELECT f.path, p.name FROM parts p JOIN files f ON p.id = f.part_id WHERE p.id != ?1 AND f.path IN ({})",
+                    "SELECT f.path, p.name FROM packages p JOIN files f ON p.id = f.package_id WHERE p.id != ?1 AND f.path IN ({})",
                     placeholders
                 );
                 let mut stmt = conn.prepare(&query)?;
@@ -190,9 +190,9 @@ impl ReadOnlyDb {
             let mut stmt = conn.prepare(
                 "SELECT path, GROUP_CONCAT(p.name, ', ') as owners
                  FROM files f
-                 JOIN parts p ON f.part_id = p.id
+                 JOIN packages p ON f.package_id = p.id
                  GROUP BY path
-                 HAVING COUNT(DISTINCT part_id) > 1",
+                 HAVING COUNT(DISTINCT package_id) > 1",
             )?;
             let rows = stmt.query_map([], |row| {
                 let path: String = row.get(0)?;
@@ -233,14 +233,14 @@ impl InstalledDb {
         .await
     }
 
-    pub async fn insert_files(&self, part_id: i64, files: &[FileEntry]) -> Result<()> {
+    pub async fn insert_files(&self, package_id: i64, files: &[FileEntry]) -> Result<()> {
         let files = files.to_vec();
         self.write(move |conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| WrightError::context("failed to begin transaction", e))?;
 
-            insert_file_rows(&tx, part_id, &files)?;
+            insert_file_rows(&tx, package_id, &files)?;
             tx.commit()
                 .map_err(|e| WrightError::context("failed to commit files", e))?;
             Ok(())
@@ -260,17 +260,20 @@ impl InstalledDb {
         .await
     }
 
-    pub async fn replace_files(&self, part_id: i64, files: &[FileEntry]) -> Result<()> {
+    pub async fn replace_files(&self, package_id: i64, files: &[FileEntry]) -> Result<()> {
         let files = files.to_vec();
         self.write(move |conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| WrightError::context("failed to begin replace transaction", e))?;
 
-            tx.execute("DELETE FROM files WHERE part_id = ?1", params![part_id])
-                .map_err(|e| WrightError::context("failed to delete old files", e))?;
+            tx.execute(
+                "DELETE FROM files WHERE package_id = ?1",
+                params![package_id],
+            )
+            .map_err(|e| WrightError::context("failed to delete old files", e))?;
 
-            insert_file_rows(&tx, part_id, &files)?;
+            insert_file_rows(&tx, package_id, &files)?;
             tx.commit()
                 .map_err(|e| WrightError::context("failed to commit replaced files", e))?;
             Ok(())
@@ -281,19 +284,19 @@ impl InstalledDb {
 
 pub(super) fn insert_file_rows(
     tx: &rusqlite::Transaction<'_>,
-    part_id: i64,
+    package_id: i64,
     files: &[FileEntry],
 ) -> Result<()> {
     let mut stmt = tx
                     .prepare(
-                        "INSERT INTO files (part_id, path, file_hash, file_type, file_mode, file_size, is_config)
+                        "INSERT INTO files (package_id, path, file_hash, file_type, file_mode, file_size, is_config)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     )
                     .map_err(|e| WrightError::context("failed to prepare insert file statement", e))?;
 
     for f in files {
         stmt.execute(params![
-            part_id,
+            package_id,
             f.path,
             f.file_hash,
             f.file_type,

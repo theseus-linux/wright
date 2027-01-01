@@ -16,7 +16,7 @@ const WRIGHT_INFO_AFTER_HELP: &str = "\
 Examples:
   wright info zlib                     # compact target overview
   wright info zlib --files             # files owned by zlib
-  wright info zlib --plan              # recorded sealed plan.toml snapshot
+  wright info zlib --plan              # recorded saved plan.toml snapshot
   wright info zlib --source            # installed repository and release provenance
   wright info ./zlib.wright.tar.zst --source # archive declarations, without installation
   wright info zlib --history           # transaction history for zlib
@@ -27,9 +27,9 @@ Examples:
 
 #[derive(Args)]
 #[command(
-    long_about = "Inspect targets, file ownership, sealed plan snapshots, transaction history, and dependency graphs.\n\n\
+    long_about = "Inspect targets, file ownership, recorded plan snapshots, transaction history, and dependency graphs.\n\n\
                   Without mode flags, filesystem paths (starting with `/`, `./`, or `../`) look up \
-                  the owning part while plan/output identifiers print a compact overview. Use \
+                  the owning package while plan/output identifiers print a compact overview. Use \
                   `--files`, `--plan`, `--source`, `--history`, `--owner`, or `--deps`/`--rdeps`/`--tree` to \
                   select a specific view.",
     after_help = WRIGHT_INFO_AFTER_HELP
@@ -43,11 +43,11 @@ pub struct InfoArgs {
     #[arg(long, conflicts_with_all = ["plan", "history", "owner", "deps", "rdeps", "tree", "deps_depth", "rdeps_depth"])]
     pub files: bool,
 
-    /// Print the sealed plan.toml snapshot recorded for the target
+    /// Print the saved plan.toml snapshot recorded for the target
     #[arg(long, conflicts_with_all = ["files", "history", "owner", "deps", "rdeps", "tree", "deps_depth", "rdeps_depth"])]
     pub plan: bool,
 
-    /// Show installed provenance or the source declared by a part archive
+    /// Show installed provenance or the source declared by a package archive
     #[arg(long, conflicts_with_all = ["files", "plan", "history", "owner", "deps", "rdeps", "tree", "deps_depth", "rdeps_depth"])]
     pub source: bool,
 
@@ -55,7 +55,7 @@ pub struct InfoArgs {
     #[arg(long, conflicts_with_all = ["files", "plan", "owner", "deps", "rdeps", "tree", "deps_depth", "rdeps_depth"])]
     pub history: bool,
 
-    /// Look up which deployed part owns each given file path
+    /// Look up which installed package owns each given file path
     #[arg(long, conflicts_with_all = ["files", "plan", "history", "deps", "rdeps", "tree", "deps_depth", "rdeps_depth"])]
     pub owner: bool,
 

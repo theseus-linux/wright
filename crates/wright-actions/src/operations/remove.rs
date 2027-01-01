@@ -3,7 +3,7 @@ use std::io::IsTerminal;
 
 use crate::error::{Diagnostic, Result, WrightError};
 use crate::identify::Identifier;
-use crate::transaction::{self, PartRef, RemovalBatch};
+use crate::transaction::{self, PackageRef, RemovalBatch};
 use wright_registry::database::{InstalledDb, ReadOnlyDb, SessionContext};
 
 /// Execute `wright remove` for one or more targets.
@@ -32,7 +32,7 @@ pub async fn preview_remove(
     let plan = plan_removal(db, parts, recursive, cascade, force).await?;
     if plan.targets.is_empty() {
         return Err(WrightError::ValidationError(
-            "no deployed parts matched the given targets".to_string(),
+            "no installed packages matched the given targets".to_string(),
         ));
     }
     let rows = removal_preview_rows(db, &plan.targets).await;
@@ -40,9 +40,9 @@ pub async fn preview_remove(
         crate::cli_output!("{line}");
     }
     let part_word = if plan.targets.len() == 1 {
-        "part"
+        "package"
     } else {
-        "parts"
+        "packages"
     };
     crate::cli_action!("dry-run", "remove {} {part_word}", plan.targets.len());
     Ok(())
@@ -51,7 +51,7 @@ pub async fn preview_remove(
 async fn removal_preview_rows(db: &ReadOnlyDb, targets: &[String]) -> Vec<(String, String)> {
     let mut rows = Vec::with_capacity(targets.len());
     for name in targets {
-        let ver = match db.get_part_with_plan(name).await {
+        let ver = match db.get_package_with_plan(name).await {
             Ok(Some(part)) => part.version,
             _ => String::new(),
         };
@@ -74,7 +74,7 @@ pub async fn execute_remove(
 
     if plan.targets.is_empty() {
         return Err(WrightError::ValidationError(
-            "no deployed parts matched the given targets".to_string(),
+            "no installed packages matched the given targets".to_string(),
         ));
     }
 
@@ -99,13 +99,17 @@ pub async fn execute_remove(
                 Ok(0) => {
                     crate::cli_output!("");
                     crate::cli_output!("Removal cancelled.");
-                    return Err(WrightError::ForgeError("removal cancelled by user".into()));
+                    return Err(WrightError::ValidationError(
+                        "removal cancelled by user".into(),
+                    ));
                 }
                 Ok(_) => {
                     let answer = answer.trim();
                     if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
                         crate::cli_output!("Removal cancelled.");
-                        return Err(WrightError::ForgeError("removal cancelled by user".into()));
+                        return Err(WrightError::ValidationError(
+                            "removal cancelled by user".into(),
+                        ));
                     }
                 }
                 Err(error) => {
@@ -156,7 +160,7 @@ pub async fn execute_remove(
         .get_ops_for_delivery(tx_id)
         .await?
         .into_iter()
-        .map(|op| (op.part_name.clone(), op.id))
+        .map(|op| (op.package_name.clone(), op.id))
         .collect();
 
     let timing = crate::util::timing::WorkflowTiming::new();
@@ -186,7 +190,7 @@ pub async fn execute_remove(
             }
             let _ = wright_registry::delivery::rollback_delivery(db, tx_id).await;
             let _ = wright_registry::delivery::cleanup_delivery(db, tx_id).await;
-            tracing::debug!(event = "remove.failed", part_name = %name, error = %e, "Removal failed");
+            tracing::debug!(event = "remove.failed", package_name = %name, error = %e, "Removal failed");
             return Err(WrightError::context(format!("remove {}", name), e));
         }
         if let Some(op_id) = op_ids.get(name) {
@@ -234,16 +238,16 @@ struct RemovalPlan {
 }
 
 impl RemovalPlan {
-    async fn part_refs(&self, db: &ReadOnlyDb) -> Result<Vec<PartRef>> {
+    async fn part_refs(&self, db: &ReadOnlyDb) -> Result<Vec<PackageRef>> {
         let mut refs = Vec::new();
         for name in &self.targets {
             let part = db
-                .get_part(name)
+                .get_package(name)
                 .await?
-                .ok_or_else(|| WrightError::PartNotFound(name.clone()))?;
-            refs.push(PartRef {
+                .ok_or_else(|| WrightError::PackageNotFound(name.clone()))?;
+            refs.push(PackageRef {
                 name: name.clone(),
-                hash: part.part_hash,
+                hash: part.package_hash,
             });
         }
         Ok(refs)
@@ -355,7 +359,7 @@ fn interactive_removal() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_registry::database::{Dependency, NewPart, NewPlan};
+    use wright_registry::database::{Dependency, NewPackage, NewPlan};
 
     #[test]
     fn removal_confirmation_requires_tty_multi_part_and_no_yes() {
@@ -378,7 +382,7 @@ mod tests {
             .await
             .unwrap();
         for output in outputs {
-            db.insert_part(NewPart {
+            db.insert_package(NewPackage {
                 name: output,
                 plan_id,
                 ..Default::default()
@@ -389,7 +393,7 @@ mod tests {
     }
 
     async fn link(db: &InstalledDb, from: &str, to: &str) {
-        let part = db.get_part(from).await.unwrap().unwrap();
+        let part = db.get_package(from).await.unwrap().unwrap();
         db.insert_dependencies(
             part.id,
             &[Dependency {

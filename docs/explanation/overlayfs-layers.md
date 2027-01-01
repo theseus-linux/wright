@@ -321,11 +321,11 @@ the same time.
 
 ## References
 
-- `crates/wright-actions/src/foundry/layers.rs` — `LayerManager`, merged
+- `crates/wright-actions/src/builder/layers.rs` — `LayerManager`, merged
   base, populate/harvest/merge machinery, reflink sharing
 - `crates/wright-sandbox/src/native/run.rs` — isolation sandbox
   mount namespace and overlay setup
-- `crates/wright-actions/src/foundry/forge/execute.rs` — stage execution
+- `crates/wright-actions/src/builder/pipeline/execute.rs` — stage execution
   and retry logic
 - [ADR-0012](../adr/0012-overlayfs-per-task-upper.md) — original per-task
   upper layer design (superseded)

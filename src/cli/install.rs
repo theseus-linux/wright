@@ -25,18 +25,19 @@ Examples:
   wright install @core
   wright install ./zlib-1.3.1-1-x86_64.wright.tar.zst
   wright install --no-build zlib
+  wright install --package-set ./release
   wright install zlib --force";
 
 #[derive(Args)]
 #[command(
     long_about = "Install targets onto the system.\n\n\
                   Targets may be plan names, plan directories, folio names prefixed with '@', \
-                  or `.wright.tar.zst` part archive paths. Plan targets resolve missing forward \
-                  dependencies, build what is needed, seal outputs, and deploy onto the target root.\n\n\
+                  or `.wright.tar.zst` package archive paths. Plan targets resolve missing forward \
+                  dependencies, build what is needed, package outputs, and install onto the target root.\n\n\
                   Passing `.wright.tar.zst` archive paths (or `--no-build` with plan/output names) \
-                  deploys pre-built archives directly without invoking the builder.\n\n\
+                  installs pre-built archives directly without invoking the builder.\n\n\
                   Already-installed up-to-date plans are skipped (use `--force` to rebuild and \
-                  redeploy them). Already-installed outdated plans are rejected; use `wright upgrade` \
+                  reinstall them). Already-installed outdated plans are rejected; use `wright upgrade` \
                   to update them.",
     after_help = WRIGHT_INSTALL_AFTER_HELP_FULL
 )]
@@ -44,6 +45,13 @@ pub struct InstallArgs {
     /// Plan names, plan directories, '@folio' names, or `.wright.tar.zst` archive paths
     #[arg(value_name = "TARGET")]
     pub targets: Vec<String>,
+
+    /// Install a trusted local directory produced by build --package --package-set.
+    /// Verify the listed package archives and install exactly those files.
+    #[arg(long, value_name = "DIR", conflicts_with_all = [
+        "targets", "binary", "prefer_binary", "no_build", "fresh", "no_cache", "deps", "deps_depth"
+    ])]
+    pub package_set: Option<std::path::PathBuf>,
 
     /// Use only packages from the pinned [binary] repository, without building
     #[arg(long, conflicts_with_all = ["fresh", "force", "no_cache", "deps_depth", "nodeps", "deps", "no_build"])]
@@ -76,31 +84,31 @@ pub struct InstallArgs {
     )]
     pub deps_depth: Option<usize>,
 
-    /// Deploy pre-built archives from `parts_dir` without forging or pulling dependencies
+    /// Install pre-built archives from `packages_dir` without building or pulling dependencies
     #[arg(long, conflicts_with_all = ["fresh", "no_cache"])]
     pub no_build: bool,
 
-    /// Skip runtime dependency warnings when deploying archives directly
+    /// Skip runtime dependency warnings when installing archives directly
     #[arg(long)]
     pub nodeps: bool,
 
-    /// Force a from-scratch rebuild and redeploy even if matching parts
+    /// Force a from-scratch rebuild and reinstall even if matching packages
     /// already exist. Implies `--fresh` for plan installs.
     #[arg(long, short = 'f')]
     pub force: bool,
 
-    /// Wipe the forge workspace (source and working trees) before building,
-    /// so parts that need building are forged from scratch.
+    /// Wipe the build workspace (source and working trees) before building,
+    /// so packages that need building are built from scratch.
     #[arg(long, short = 'c')]
     pub fresh: bool,
 
-    /// Cold install: transactionally purge the source cache and the CAS store
+    /// Cold install: transactionally purge the source cache and the build cache
     /// (verified pinned http inputs are kept), then rebuild the selected plans
     /// from freshly fetched sources, bypassing all cached artifacts.
     #[arg(long)]
     pub no_cache: bool,
 
-    /// Preview what would be built and deployed without making any changes
+    /// Preview what would be built and installed without making any changes
     #[arg(long, short = 'n')]
     pub dry_run: bool,
 
@@ -120,18 +128,32 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
     let _lock = if args.dry_run {
         None
     } else {
-        Some(ctx.lock_and_recover().await?)
+        Some(ctx.lock_and_recover_if_present().await?)
     };
+
+    if let Some(directory) = args.package_set {
+        return crate::operations::install::archive::install_package_set(
+            &directory,
+            ctx.config(),
+            &ctx.db_path,
+            &ctx.root_dir,
+            &part_store,
+            args.force,
+            args.nodeps,
+            args.dry_run,
+        )
+        .await;
+    }
 
     let targets = collect_stdin_args(args.targets)?;
     if targets.is_empty() {
         use std::io::IsTerminal;
         if !std::io::stdin().is_terminal() {
-            return Err(WrightError::ForgeError(
+            return Err(WrightError::BuildError(
                 "no targets received from stdin".into(),
             ));
         }
-        return Err(WrightError::ForgeError(
+        return Err(WrightError::BuildError(
             "no targets specified (pass plan names, '@folio', paths, or `.wright.tar.zst` archives)"
                 .into(),
         ));
@@ -251,7 +273,7 @@ pub async fn run(args: InstallArgs, ctx: &Context<'_>) -> Result<()> {
         resolved_build_set: None,
         inhibit_rebuild: false,
         reject_outdated_targets: true,
-        prebuilt_dirs: Vec::new(),
+        package_sets: Vec::new(),
         no_build: false,
     })
     .await

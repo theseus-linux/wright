@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
+use wright::builder::{BuildOptions, Builder, FetchOptions};
 use wright::config::GlobalConfig;
 use wright::database::InstalledDb;
 use wright::database::SessionContext;
-use wright::foundry::{FetchOptions, ForgeOptions, Foundry};
-use wright::part::archive;
+use wright::package::archive;
 use wright::plan::manifest::PlanManifest;
 use wright::transaction;
 
@@ -38,19 +38,19 @@ script = "mkdir -p ${{STAGING_DIR}}/usr/bin && echo -n '{}' > ${{STAGING_DIR}}/u
     let build_tmp = tempfile::tempdir().unwrap();
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     let charge = foundry
         .fetch(&manifest, plan_dir.as_ref(), FetchOptions::default())
         .await
         .unwrap();
     let result = foundry
-        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+        .forge(&manifest, &charge, Path::new("/"), BuildOptions::default())
         .await
         .unwrap();
 
     let output_dir = tempfile::tempdir().unwrap();
     let archive =
-        archive::create_part(&result.staging_dir, &manifest, output_dir.path(), None).unwrap();
+        archive::create_package(&result.staging_dir, &manifest, output_dir.path(), None).unwrap();
 
     let persistent = std::env::temp_dir().join(format!(
         "test-diversion-{}-{}.wright.tar.zst",
@@ -70,7 +70,7 @@ async fn test_file_diversion_and_restoration() {
     let archive_b = create_test_archive("part-b", "content-b").await;
 
     // 1. Deploy Part A
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &archive_a,
         root.path(),
@@ -87,7 +87,7 @@ async fn test_file_diversion_and_restoration() {
     assert_eq!(std::fs::read_to_string(&shared_path).unwrap(), "content-a");
 
     // 2. Deploy Part B (conflicts with A)
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &archive_b,
         root.path(),
@@ -111,7 +111,7 @@ async fn test_file_diversion_and_restoration() {
     );
 
     // Check DB
-    let b_part = db.get_part("part-b").await.unwrap().unwrap();
+    let b_part = db.get_package("part-b").await.unwrap().unwrap();
     let diverted = db
         .get_diverted_file("/usr/bin/shared", b_part.id)
         .await
@@ -122,7 +122,7 @@ async fn test_file_diversion_and_restoration() {
     );
 
     // 4. Remove Part B
-    transaction::remove_part(
+    transaction::remove_package(
         &db,
         "part-b",
         root.path(),

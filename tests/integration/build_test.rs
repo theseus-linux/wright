@@ -1,22 +1,22 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use wright::builder::{BuildOptions, BuildResult, Builder, FetchOptions};
 use wright::config::GlobalConfig;
-use wright::foundry::{FetchOptions, ForgeOptions, ForgeResult, Foundry};
-use wright::part::archive;
+use wright::package::archive;
+use wright::package::mold::Mold;
 use wright::plan::manifest::{OutputConfig, PlanManifest};
-use wright::seal::mold::Mold;
 
 async fn fetch_and_forge(
-    foundry: &Foundry,
+    foundry: &Builder,
     manifest: &PlanManifest,
     plan_dir: &Path,
-) -> wright::error::Result<ForgeResult> {
+) -> wright::error::Result<BuildResult> {
     let charge = foundry
         .fetch(manifest, plan_dir, FetchOptions::default())
         .await?;
     foundry
-        .forge(manifest, &charge, Path::new("/"), ForgeOptions::default())
+        .forge(manifest, &charge, Path::new("/"), BuildOptions::default())
         .await
 }
 
@@ -42,7 +42,7 @@ async fn test_build_hello_fixture() {
     let build_tmp = tempfile::tempdir().unwrap();
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
@@ -58,32 +58,33 @@ async fn test_build_and_archive_hello() {
     let build_tmp = tempfile::tempdir().unwrap();
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
     let output_dir = tempfile::tempdir().unwrap();
     let archive_path =
-        archive::create_part(&result.staging_dir, &manifest, output_dir.path(), None).unwrap();
+        archive::create_package(&result.staging_dir, &manifest, output_dir.path(), None).unwrap();
 
     // Verify archive exists
     assert!(archive_path.exists());
     assert!(archive_path.to_string_lossy().ends_with(".wright.tar.zst"));
 
     // Verify we can read PARTINFO from it
-    let partinfo = archive::read_partinfo(&archive_path).unwrap();
-    assert_eq!(partinfo.name, "hello");
-    assert_eq!(partinfo.plan.version, "1.0.0");
-    assert_eq!(partinfo.plan.release, 1);
-    assert_eq!(partinfo.plan.arch, "x86_64");
+    let pkginfo = archive::read_pkginfo(&archive_path).unwrap();
+    assert_eq!(pkginfo.name, "hello");
+    assert_eq!(pkginfo.plan.version, "1.0.0");
+    assert_eq!(pkginfo.plan.release, 1);
+    assert_eq!(pkginfo.plan.arch, "x86_64");
 
     // Verify we can extract it
     let extract_dir = tempfile::tempdir().unwrap();
-    let (extracted_info, _hash) = archive::extract_part(&archive_path, extract_dir.path()).unwrap();
+    let (extracted_info, _hash) =
+        archive::extract_package(&archive_path, extract_dir.path()).unwrap();
     assert_eq!(extracted_info.name, "hello");
     assert!(extract_dir.path().join("usr/bin/hello").exists());
-    assert!(extract_dir.path().join(".PARTINFO").exists());
+    assert!(extract_dir.path().join(".PKGINFO").exists());
     assert!(extract_dir.path().join(".FILELIST").exists());
 }
 
@@ -95,10 +96,10 @@ async fn test_build_and_archive_hello() {
 async fn test_sealed_provenance_addresses_local_sources_by_content() {
     let root = tempfile::tempdir().unwrap();
     let mut config = GlobalConfig::default().rooted_for_target(root.path());
-    config.build.forge_dir = root.path().join("build");
+    config.build.work_dir = root.path().join("build");
     config.general.source_dir = root.path().join("sources");
-    config.general.parts_dir = root.path().join("parts");
-    std::fs::create_dir_all(&config.build.forge_dir).unwrap();
+    config.general.packages_dir = root.path().join("parts");
+    std::fs::create_dir_all(&config.build.work_dir).unwrap();
 
     let plan_dir = root.path().join("plan");
     std::fs::create_dir_all(&plan_dir).unwrap();
@@ -129,20 +130,20 @@ script = "install -Dm644 unit.service ${STAGING_DIR}/etc/unit.service"
     // local source resolves against.
     let manifest = PlanManifest::from_file(&plan_dir.join("plan.toml")).unwrap();
 
-    let foundry = Foundry::new(config.clone());
+    let foundry = Builder::new(config.clone());
     async fn build_and_seal(
-        foundry: &Foundry,
+        foundry: &Builder,
         manifest: &PlanManifest,
         plan_dir: &Path,
         config: &GlobalConfig,
     ) {
         fetch_and_forge(foundry, manifest, plan_dir).await.unwrap();
-        wright::seal::package_manifest(manifest, config, false)
+        wright::package::package_manifest(manifest, config)
             .await
             .unwrap();
     }
 
-    // Each seal writes into its own time-stamped directory under parts_dir, so
+    // Each seal writes into its own time-stamped directory under packages_dir, so
     // take the most recently written archive.
     let sealed_part = || {
         fn collect(dir: &Path, out: &mut Vec<(std::time::SystemTime, PathBuf)>) {
@@ -163,13 +164,13 @@ script = "install -Dm644 unit.service ${STAGING_DIR}/etc/unit.service"
             }
         }
         let mut found = Vec::new();
-        collect(&config.general.parts_dir, &mut found);
+        collect(&config.general.packages_dir, &mut found);
         found.sort();
         found.pop().expect("a sealed part").1
     };
 
     build_and_seal(&foundry, &manifest, &plan_dir, &config).await;
-    let before = archive::read_partinfo(&sealed_part())
+    let before = archive::read_pkginfo(&sealed_part())
         .unwrap()
         .provenance
         .unwrap()
@@ -183,7 +184,7 @@ script = "install -Dm644 unit.service ${STAGING_DIR}/etc/unit.service"
     // Edit only the bundled file; plan.toml is untouched.
     std::fs::write(&unit, "ExecStart=/bin/new\n").unwrap();
     build_and_seal(&foundry, &manifest, &plan_dir, &config).await;
-    let after = archive::read_partinfo(&sealed_part())
+    let after = archive::read_pkginfo(&sealed_part())
         .unwrap()
         .provenance
         .unwrap()
@@ -202,9 +203,9 @@ script = "install -Dm644 unit.service ${STAGING_DIR}/etc/unit.service"
 async fn test_edited_local_source_is_rebuilt_into_staging() {
     let root = tempfile::tempdir().unwrap();
     let mut config = GlobalConfig::default().rooted_for_target(root.path());
-    config.build.forge_dir = root.path().join("build");
+    config.build.work_dir = root.path().join("build");
     config.general.source_dir = root.path().join("sources");
-    std::fs::create_dir_all(&config.build.forge_dir).unwrap();
+    std::fs::create_dir_all(&config.build.work_dir).unwrap();
 
     let plan_dir = root.path().join("plan");
     std::fs::create_dir_all(&plan_dir).unwrap();
@@ -231,8 +232,8 @@ script = "install -Dm644 unit.service ${STAGING_DIR}/etc/local-source.service"
     )
     .unwrap();
 
-    let foundry = Foundry::new(config);
-    async fn build_once(foundry: &Foundry, manifest: &PlanManifest, plan_dir: &Path) -> PathBuf {
+    let foundry = Builder::new(config);
+    async fn build_once(foundry: &Builder, manifest: &PlanManifest, plan_dir: &Path) -> PathBuf {
         fetch_and_forge(foundry, manifest, plan_dir).await.unwrap();
         foundry.build_root(manifest).unwrap()
     }
@@ -272,8 +273,8 @@ script = "install -Dm644 unit.service ${STAGING_DIR}/etc/local-source.service"
 async fn test_failed_first_build_preserves_work_for_stage_resume() {
     let root = tempfile::tempdir().unwrap();
     let mut config = GlobalConfig::default().rooted_for_target(root.path());
-    config.build.forge_dir = root.path().join("build");
-    std::fs::create_dir_all(&config.build.forge_dir).unwrap();
+    config.build.work_dir = root.path().join("build");
+    std::fs::create_dir_all(&config.build.work_dir).unwrap();
 
     let allow_staging = root.path().join("allow-staging");
     let manifest = PlanManifest::parse(&format!(
@@ -305,7 +306,7 @@ install -Dm644 /dev/null ${{STAGING_DIR}}/usr/share/stage-resume
     .unwrap();
 
     let plan_dir = tempfile::tempdir().unwrap();
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
 
     let first = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref()).await;
     assert!(first.is_err(), "first build should fail in staging");
@@ -380,13 +381,13 @@ install -Dm644 /dev/null ${{STAGING_DIR}}/usr/share/staging-cache
 async fn test_successful_rebuild_restores_staging_from_cache_without_rerunning() {
     let root = tempfile::tempdir().unwrap();
     let mut config = GlobalConfig::default().rooted_for_target(root.path());
-    config.build.forge_dir = root.path().join("build");
-    std::fs::create_dir_all(&config.build.forge_dir).unwrap();
+    config.build.work_dir = root.path().join("build");
+    std::fs::create_dir_all(&config.build.work_dir).unwrap();
 
     let counter = root.path().join("staging-counter");
     let manifest = staging_counter_manifest(&counter);
     let plan_dir = tempfile::tempdir().unwrap();
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
 
     // First build — populates staging and writes the snapshot cache.
     let first = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
@@ -424,13 +425,13 @@ async fn test_successful_rebuild_restores_staging_from_cache_without_rerunning()
 async fn test_missing_staging_cache_forces_staging_rerun() {
     let root = tempfile::tempdir().unwrap();
     let mut config = GlobalConfig::default().rooted_for_target(root.path());
-    config.build.forge_dir = root.path().join("build");
-    std::fs::create_dir_all(&config.build.forge_dir).unwrap();
+    config.build.work_dir = root.path().join("build");
+    std::fs::create_dir_all(&config.build.work_dir).unwrap();
 
     let counter = root.path().join("staging-counter");
     let manifest = staging_counter_manifest(&counter);
     let plan_dir = tempfile::tempdir().unwrap();
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
 
     // First build — successful.
     fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
@@ -471,13 +472,13 @@ async fn test_missing_staging_cache_forces_staging_rerun() {
 async fn test_corrupt_staging_cache_forces_staging_rerun() {
     let root = tempfile::tempdir().unwrap();
     let mut config = GlobalConfig::default().rooted_for_target(root.path());
-    config.build.forge_dir = root.path().join("build");
-    std::fs::create_dir_all(&config.build.forge_dir).unwrap();
+    config.build.work_dir = root.path().join("build");
+    std::fs::create_dir_all(&config.build.work_dir).unwrap();
 
     let counter = root.path().join("staging-counter");
     let manifest = staging_counter_manifest(&counter);
     let plan_dir = tempfile::tempdir().unwrap();
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
 
     // First build — successful.
     fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
@@ -520,13 +521,13 @@ async fn test_corrupt_staging_cache_forces_staging_rerun() {
 }
 
 /// A staging script that produces zero output should complete without error,
-/// but the empty-staging guard at the end of Foundry::forge should reject it.
+/// but the empty-staging guard at the end of Builder::forge should reject it.
 #[tokio::test]
 async fn test_empty_staging_output_is_rejected() {
     let root = tempfile::tempdir().unwrap();
     let mut config = GlobalConfig::default().rooted_for_target(root.path());
-    config.build.forge_dir = root.path().join("build");
-    std::fs::create_dir_all(&config.build.forge_dir).unwrap();
+    config.build.work_dir = root.path().join("build");
+    std::fs::create_dir_all(&config.build.work_dir).unwrap();
 
     let manifest = PlanManifest::parse(
         r#"
@@ -546,7 +547,7 @@ script = "true"
     .unwrap();
 
     let plan_dir = tempfile::tempdir().unwrap();
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
 
     let err = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
@@ -590,23 +591,23 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/runtime-link-overlap
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let plan_dir = tempfile::tempdir().unwrap();
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
 
     let output_dir = tempfile::tempdir().unwrap();
     let archive_path =
-        archive::create_part(&result.staging_dir, &manifest, output_dir.path(), None).unwrap();
-    let partinfo = archive::read_partinfo(&archive_path).unwrap();
+        archive::create_package(&result.staging_dir, &manifest, output_dir.path(), None).unwrap();
+    let pkginfo = archive::read_pkginfo(&archive_path).unwrap();
 
-    assert_eq!(partinfo.runtime_deps, vec!["openssl", "zlib"]);
+    assert_eq!(pkginfo.runtime_deps, vec!["openssl", "zlib"]);
 
     let extract_dir = tempfile::tempdir().unwrap();
-    archive::extract_part(&archive_path, extract_dir.path()).unwrap();
-    let partinfo = std::fs::read_to_string(extract_dir.path().join(".PARTINFO")).unwrap();
-    assert!(partinfo.contains("runtime_deps = [\"openssl\", \"zlib\"]"));
-    assert!(!partinfo.contains("link ="));
+    archive::extract_package(&archive_path, extract_dir.path()).unwrap();
+    let pkginfo = std::fs::read_to_string(extract_dir.path().join(".PKGINFO")).unwrap();
+    assert!(pkginfo.contains("runtime_deps = [\"openssl\", \"zlib\"]"));
+    assert!(!pkginfo.contains("link ="));
 }
 
 #[tokio::test]
@@ -645,7 +646,7 @@ include = ["/usr/share/doc/**"]
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let plan_dir = tempfile::tempdir().unwrap();
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
@@ -691,7 +692,7 @@ include = ["/usr/bin/**"]
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let plan_dir = tempfile::tempdir().unwrap();
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
@@ -740,7 +741,7 @@ reason = "documentation is intentionally not packaged"
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let plan_dir = tempfile::tempdir().unwrap();
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
@@ -794,7 +795,7 @@ include = ["/usr/**"]
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
     let plan_dir = tempfile::tempdir().unwrap();
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
@@ -855,7 +856,7 @@ async fn test_build_single_stage() {
     let build_tmp = tempfile::tempdir().unwrap();
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
 
     // First do a full build so src/ directory exists
     fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
@@ -881,7 +882,7 @@ async fn test_build_until_stage_runs_prior_stages_without_prior_workspace() {
     let build_tmp = tempfile::tempdir().unwrap();
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     let result = fetch_and_forge(&foundry, &manifest, plan_dir.as_ref())
         .await
         .unwrap();
@@ -897,17 +898,17 @@ async fn test_build_until_stage_runs_prior_stages_without_prior_workspace() {
 async fn test_package_print_parts_keeps_verbose_build_output_off_stdout() {
     let root = tempfile::tempdir().unwrap();
     let plans_dir = root.path().join("plans");
-    let parts_dir = root.path().join("components");
+    let packages_dir = root.path().join("components");
     let cache_dir = root.path().join("cache");
     let db_dir = root.path().join("wright");
     let logs_dir = root.path().join("logs");
-    let forge_dir = root.path().join("build");
+    let work_dir = root.path().join("build");
     std::fs::create_dir_all(&plans_dir).unwrap();
-    std::fs::create_dir_all(&parts_dir).unwrap();
+    std::fs::create_dir_all(&packages_dir).unwrap();
     std::fs::create_dir_all(&cache_dir).unwrap();
     std::fs::create_dir_all(&db_dir).unwrap();
     std::fs::create_dir_all(&logs_dir).unwrap();
-    std::fs::create_dir_all(&forge_dir).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
 
     let plan_dir = plans_dir.join("verbose-pipe-test");
     std::fs::create_dir_all(&plan_dir).unwrap();
@@ -941,14 +942,14 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/verbose-pipe-test
             r#"[general]
 arch = "x86_64"
 plans_dir = "{}"
-parts_dir = "{}"
+packages_dir = "{}"
 source_dir = "{}"
 db_path = "{}"
 logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
 
 [build]
-forge_dir = "{}"
+work_dir = "{}"
 default_isolation = "none"
 ccache = false
 
@@ -957,11 +958,11 @@ download_timeout = 300
 retry_count = 3
 "#,
             plans_dir.display(),
-            parts_dir.display(),
+            packages_dir.display(),
             cache_dir.display(),
             db_dir.join("wright.db").display(),
             logs_dir.display(),
-            forge_dir.display(),
+            work_dir.display(),
         ),
     )
     .unwrap();
@@ -1000,17 +1001,17 @@ retry_count = 3
 fn test_install_creates_archive_in_parts_dir() {
     let root = tempfile::tempdir().unwrap();
     let plans_dir = root.path().join("plans");
-    let parts_dir = root.path().join("parts");
+    let packages_dir = root.path().join("parts");
     let source_dir = root.path().join("sources");
     let state_dir = root.path().join("wright");
     let logs_dir = root.path().join("logs");
-    let forge_dir = root.path().join("build");
+    let work_dir = root.path().join("build");
     std::fs::create_dir_all(&plans_dir).unwrap();
-    std::fs::create_dir_all(&parts_dir).unwrap();
+    std::fs::create_dir_all(&packages_dir).unwrap();
     std::fs::create_dir_all(&source_dir).unwrap();
     std::fs::create_dir_all(&state_dir).unwrap();
     std::fs::create_dir_all(&logs_dir).unwrap();
-    std::fs::create_dir_all(&forge_dir).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
 
     let plan_dir = plans_dir.join("custom-out-dir");
     std::fs::create_dir_all(&plan_dir).unwrap();
@@ -1043,14 +1044,14 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/custom-out-dir
             r#"[general]
 arch = "x86_64"
 plans_dir = "{}"
-parts_dir = "{}"
+packages_dir = "{}"
 source_dir = "{}"
 db_path = "{}"
 logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
 
 [build]
-forge_dir = "{}"
+work_dir = "{}"
 default_isolation = "none"
 ccache = false
 
@@ -1059,11 +1060,11 @@ download_timeout = 300
 retry_count = 3
 "#,
             plans_dir.display(),
-            parts_dir.display(),
+            packages_dir.display(),
             source_dir.display(),
             state_dir.join("wright.db").display(),
             logs_dir.display(),
-            forge_dir.display(),
+            work_dir.display(),
         ),
     )
     .unwrap();
@@ -1084,10 +1085,10 @@ retry_count = 3
         String::from_utf8_lossy(&install.stderr)
     );
 
-    let archive = parts_dir.join("custom-out-dir/custom-out-dir-1.0.0-1-x86_64.wright.tar.zst");
+    let archive = packages_dir.join("custom-out-dir/custom-out-dir-1.0.0-1-x86_64.wright.tar.zst");
     assert!(
         archive.exists(),
-        "archive should be created in the plan subdirectory of parts_dir"
+        "archive should be created in the plan subdirectory of packages_dir"
     );
 }
 
@@ -1095,17 +1096,17 @@ retry_count = 3
 fn test_until_stage_stops_before_packing_parts() {
     let root = tempfile::tempdir().unwrap();
     let plans_dir = root.path().join("plans");
-    let parts_dir = root.path().join("parts");
+    let packages_dir = root.path().join("parts");
     let cache_dir = root.path().join("cache");
     let db_dir = root.path().join("wright");
     let logs_dir = root.path().join("logs");
-    let forge_dir = root.path().join("build");
+    let work_dir = root.path().join("build");
     std::fs::create_dir_all(&plans_dir).unwrap();
-    std::fs::create_dir_all(&parts_dir).unwrap();
+    std::fs::create_dir_all(&packages_dir).unwrap();
     std::fs::create_dir_all(&cache_dir).unwrap();
     std::fs::create_dir_all(&db_dir).unwrap();
     std::fs::create_dir_all(&logs_dir).unwrap();
-    std::fs::create_dir_all(&forge_dir).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
 
     let plan_dir = plans_dir.join("stop-at-staging");
     std::fs::create_dir_all(&plan_dir).unwrap();
@@ -1149,14 +1150,14 @@ install -Dm755 hello.sh ${STAGING_DIR}/usr/bin/stop-at-staging
             r#"[general]
 arch = "x86_64"
 plans_dir = "{}"
-parts_dir = "{}"
+packages_dir = "{}"
 source_dir = "{}"
 db_path = "{}"
 logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
 
 [build]
-forge_dir = "{}"
+work_dir = "{}"
 default_isolation = "none"
 ccache = false
 
@@ -1165,11 +1166,11 @@ download_timeout = 300
 retry_count = 3
 "#,
             plans_dir.display(),
-            parts_dir.display(),
+            packages_dir.display(),
             cache_dir.display(),
             db_dir.join("wright.db").display(),
             logs_dir.display(),
-            forge_dir.display(),
+            work_dir.display(),
         ),
     )
     .unwrap();
@@ -1197,11 +1198,11 @@ retry_count = 3
         "no part path should be printed when stopping before packing: {stdout:?}"
     );
     assert!(
-        parts_dir.read_dir().unwrap().next().is_none(),
+        packages_dir.read_dir().unwrap().next().is_none(),
         "parts dir should stay empty when build stops after staging"
     );
     assert!(
-        forge_dir
+        work_dir
             .join("stop-at-staging-1.0.0/staging/usr/bin/stop-at-staging")
             .exists(),
         "staged output should remain available for inspection"
@@ -1212,17 +1213,17 @@ retry_count = 3
 fn test_build_resume_skips_already_completed_dependency_tasks() {
     let root = tempfile::tempdir().unwrap();
     let plans_dir = root.path().join("plans");
-    let parts_dir = root.path().join("parts");
+    let packages_dir = root.path().join("parts");
     let source_dir = root.path().join("sources");
     let state_dir = root.path().join("wright");
     let logs_dir = root.path().join("logs");
-    let forge_dir = root.path().join("build");
+    let work_dir = root.path().join("build");
     std::fs::create_dir_all(&plans_dir).unwrap();
-    std::fs::create_dir_all(&parts_dir).unwrap();
+    std::fs::create_dir_all(&packages_dir).unwrap();
     std::fs::create_dir_all(&source_dir).unwrap();
     std::fs::create_dir_all(&state_dir).unwrap();
     std::fs::create_dir_all(&logs_dir).unwrap();
-    std::fs::create_dir_all(&forge_dir).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
 
     let counter_path = root.path().join("dep-counter");
     let signal_path = root.path().join("allow-main");
@@ -1289,14 +1290,14 @@ install -Dm644 /dev/null ${{STAGING_DIR}}/usr/share/resume-main
             r#"[general]
 arch = "x86_64"
 plans_dir = "{}"
-parts_dir = "{}"
+packages_dir = "{}"
 source_dir = "{}"
 db_path = "{}"
 logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
 
 [build]
-forge_dir = "{}"
+work_dir = "{}"
 default_isolation = "none"
 ccache = false
 
@@ -1305,11 +1306,11 @@ download_timeout = 300
 retry_count = 3
 "#,
             plans_dir.display(),
-            parts_dir.display(),
+            packages_dir.display(),
             source_dir.display(),
             state_dir.join("wright.db").display(),
             logs_dir.display(),
-            forge_dir.display(),
+            work_dir.display(),
         ),
     )
     .unwrap();
@@ -1380,7 +1381,7 @@ fn cli_rechecks_staging_inputs_on_rebuild() {
             r#"
 [general]
 plans_dir = "{dir}/plans"
-parts_dir = "{dir}/parts"
+packages_dir = "{dir}/parts"
 source_dir = "{dir}/sources"
 store_dir = "{dir}/store"
 db_path = "{dir}/db/wright.db"
@@ -1388,7 +1389,7 @@ logs_dir = "{dir}/logs"
 ledger_dir = "{dir}/ledger"
 executors_dir = "{dir}/executors"
 [build]
-forge_dir = "{dir}/forge"
+work_dir = "{dir}/forge"
 default_isolation = "none"
 "#,
             dir = dir.display()

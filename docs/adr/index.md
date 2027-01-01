@@ -32,7 +32,7 @@
 | [ADR-0028](0028-single-threaded-isolation-helper.md) | Namespace setup runs in a single-threaded helper process | Accepted |
 | [ADR-0029](0029-engine-owned-boundary-mapping.md) | Engine-owned mapping between sibling workspace crates | Superseded by ADR-0048 |
 | [ADR-0030](0030-single-database.md) | Single database for system state | Accepted |
-| [ADR-0031](0031-folio-manifest-amendments.md) | Folio manifest amendments (hooks, `<name>.toml`, no `[config]`/`arch`) | Accepted |
+| [ADR-0031](0031-folio-manifest-amendments.md) | Folio manifest amendments (hooks, `<name>.toml`, no `[config]`/`arch`) | Accepted (`post-launch` renamed to `post-provision` by ADR-0091) |
 | [ADR-0032](0032-cli-surface-consistency.md) | CLI surface consistency conventions | Accepted (refined by ADR-0040, ADR-0069) |
 | [ADR-0033](0033-plan-source-snapshots.md) | Plan-source snapshots in parts and the registry | Accepted (persistence amended by ADR-0041) |
 | [ADR-0034](0034-plan-output-namespaces-and-part-layout.md) | Plan/output namespaces and plan-qualified part layout | Accepted (bare-name containment refined by ADR-0063) |
@@ -65,19 +65,19 @@
 | [ADR-0061](0061-three-phase-pipeline-viewport-and-gutterless-diagnostics.md) | Three-phase pipeline viewport, causal resolution table, and gutterless diagnostics | Superseded by ADR-0068 |
 | [ADR-0062](0062-install-route-column-in-resolution-table.md) | Install-route column in the resolution table | Superseded by ADR-0068 |
 | [ADR-0063](0063-bare-name-containment-resolution.md) | Bare names that name a plan's own output resolve to the plan | Accepted |
-| [ADR-0064](0064-system-closure-boot-contract-and-image-output.md) | System closure: rooted target state, boot contracts, and image output | Accepted (ISO output superseded by ADR-0071) |
+| [ADR-0064](0064-system-closure-boot-contract-and-image-output.md) | System closure: rooted target state, boot contracts, and image output | Accepted (ISO output superseded by ADR-0071; `launch` renamed to `provision` by ADR-0091) |
 | [ADR-0065](0065-strict-install-upgrade-boundary-and-rdeps-opt-out.md) | Strict command boundary between `install` and `upgrade`, and explicit `--no-rdeps` | Accepted |
 | [ADR-0066](0066-scalable-plan-repository-architecture.md) | Scalable plan repository architecture (flat identity, sharded layout, and tier policy) | Accepted |
 | [ADR-0067](0067-folios-live-in-plan-repositories.md) | Folios live in plan repositories | Accepted |
 | [ADR-0068](0068-compact-ledger-and-live-deck-cli.md) | Compact dual-axis CLI: flat preview, append-only ledger, and live deck | Accepted |
-| [ADR-0069](0069-atomic-orthogonal-cli-surface.md) | Atomic orthogonal 12-command CLI surface and strict privilege separation | Accepted (extended to 13 commands by ADR-0070; ISO removed from `image` by ADR-0071) |
+| [ADR-0069](0069-atomic-orthogonal-cli-surface.md) | Atomic orthogonal 12-command CLI surface and strict privilege separation | Accepted (extended to 13 commands by ADR-0070; ISO removed from `image` by ADR-0071; refined to 14 commands and unified `package` vocabulary by ADR-0091) |
 | [ADR-0070](0070-declarative-plan-repositories-and-sync.md) | Declarative plan repositories (`[[repos]]`) and pure-Rust `wright sync` | Accepted |
 | [ADR-0071](0071-decouple-iso-media-assembly-from-wright-image.md) | Decouple ISO media assembly from `wright image` | Accepted |
-| [ADR-0072](0072-flat-delivery-pipeline-and-seal-owned-slicing.md) | Flat delivery pipeline and seal-owned output slicing | Accepted |
+| [ADR-0072](0072-flat-delivery-pipeline-and-seal-owned-slicing.md) | Flat delivery pipeline and seal-owned output slicing | Accepted (terminology unified around `build`/`package`/`install` by ADR-0091) |
 | [ADR-0073](0073-configuration-layout-and-drop-in-directories.md) | Configuration directory layout (`config.toml`, `conf.d/`, and `repos.d/`) | Accepted (XDG and `./wright.toml` layers removed by ADR-0075) |
 | [ADR-0074](0074-http-downloads-via-netune.md) | HTTP source downloads via `netune` (async streaming, proxy/NO_PROXY, connection reuse) | Accepted |
 | [ADR-0075](0075-single-system-configuration-root.md) | Single system configuration root (`/etc/wright/`) and UID-independent defaults | Accepted |
-| [ADR-0076](0076-isolated-sysroot-build-env-and-offline-launch.md) | Isolated build sysroots, declarative `[build.env]`, and offline prebuilt `launch` | Accepted |
+| [ADR-0076](0076-isolated-sysroot-build-env-and-offline-launch.md) | Isolated build sysroots, declarative `[build.env]`, and offline prebuilt `launch` | Accepted (offline `--prebuilt` replaced by verified `provision --package-set` in ADR-0091) |
 | [ADR-0077](0077-cross-root-target-sysroot.md) | Cross-root target sysroot (`--cross-sysroot` and `--target-sysroot`) | Accepted |
 | [ADR-0078](0078-release-epoch.md) | One release epoch for sources, parts and images | Accepted |
 | [ADR-0079](0079-transactional-repository-sync.md) | Validate repository snapshots before atomic activation | Accepted |
@@ -92,3 +92,4 @@
 | [ADR-0088](0088-tuf-binary-channels-and-trust-roots.md) | TUF-inspired Ed25519 trust roots, signed binary channels, and anti-rollback state | Accepted |
 | [ADR-0089](0089-repository-and-delivery.md) | Keep repository identity across build locations and targets | Accepted |
 | [ADR-0090](0090-remote-repo-paths-seeded-transitions-and-diagnostics.md) | Separate managed remote plan paths, seeded launch transitions, and read-only sync diagnostics | Accepted |
+| [ADR-0091](0091-wright-6-unified-package-model-and-protocols.md) | Wright 6.0: Unified package model, verified package-set provisioning, and versioned protocols | Accepted |

@@ -40,22 +40,22 @@ Wright separates terminal output along two orthogonal axes:
 ## 2. Transaction Preview & Confirmation
 
 ```text
-curl     8.9.1 -> 8.10.0  deploy
-ripgrep  14.1.1           fetch..deploy
-openssl  3.3.1 -> 3.3.2   compile..deploy  link dep of curl
-nghttp2  1.62.0           deploy           link dep of curl
-zlib     1.3.1            seal..deploy     link dep of openssl (for curl)
-perl     5.40.0           fetch..deploy    build dep of c-ares (for curl)
-git      2.46.0           fetch..deploy    links curl
-Proceed with 7 plans (3 build, 2 resume, 2 deploy)? [Y/n] y
+curl     8.9.1 -> 8.10.0  install
+ripgrep  14.1.1           fetch..install
+openssl  3.3.1 -> 3.3.2   compile..install  link dep of curl
+nghttp2  1.62.0           install           link dep of curl
+zlib     1.3.1            package..install  link dep of openssl (for curl)
+perl     5.40.0           fetch..install    build dep of c-ares (for curl)
+git      2.46.0           fetch..install    links curl
+Proceed with 7 plans (3 build, 2 resume, 2 install)? [Y/n] y
 ```
 
 - **Flat 0-indent rows:** No `Resolving dependencies`, `Targets`, `Dependencies`, or `Dependents` headings. Explicit targets render bold; dependencies and dependents are regular. `plan` and `version` columns soft-cap alignment padding at 24 cells.
 - **Execution range column (`<start>..<end>` or `<step>`):**
-  - `deploy` (dim green) when CAS already holds matching sealed parts.
-  - `<stage>..deploy` / `seal..deploy` (dim cyan) when valid forge checkpoints let execution resume mid-pipeline.
-  - `fetch..deploy` (dim) for full from-scratch builds.
-  - Non-deploy workflows use their real endpoint (`fetch..staging`, `compile..seal`, `fetch..configure`, `fetch`).
+  - `install` (dim green) when CAS already holds matching packaged archives.
+  - `<stage>..install` / `package..install` (dim cyan) when valid build checkpoints let execution resume mid-pipeline.
+  - `fetch..install` (dim) for full from-scratch builds.
+  - Non-install workflows use their real endpoint (`fetch..staging`, `compile..package`, `fetch..configure`, `fetch`).
 - **Causal reason column (trailing nullable column):**
   - Targets: empty (or `plan changed` on drift).
   - Forward dependencies: `<domain> dep of <parent>` (1 hop) or `<domain> dep of <parent> (for <target>)` (>1 hop), with domain priority `link > runtime > build`.
@@ -77,8 +77,8 @@ fetch       ripgrep  00:03  ripgrep-14.1.1.tar.gz 3.8/5.4 MiB
 progress    2/7 plans  1m 12s
 ```
 
-- Process verbs (`fetch`, `build`, `seal`, `deploy`, `remove`) are reserved for active work; completed plans append once to scrollback using their actual terminal outcome (`fetched`, `built`, `sealed`, `installed`, `upgraded`, `replaced`, `unchanged`, `removed`, `inhibited`, `failed`) with version or transition info and never move.
-- Active workers render strictly **1 line per worker** in the bottom deck, capped at `min(active, (terminal_height / 2).max(4))` ordered by priority (`deploy > seal > build > fetch`), with overflow folded into `+N active` on the `progress` line.
+- Process verbs (`fetch`, `build`, `package`, `install`, `remove`) are reserved for active work; completed plans append once to scrollback using their actual terminal outcome (`fetched`, `built`, `packaged`, `installed`, `upgraded`, `replaced`, `unchanged`, `removed`, `inhibited`, `failed`) with version or transition info and never move.
+- Active workers render strictly **1 line per worker** in the bottom deck, capped at `min(active, (terminal_height / 2).max(4))` ordered by priority (`install > package > build > fetch`), with overflow folded into `+N active` on the `progress` line.
 - Single-plan runs omit the `progress` line.
 - On completion, the live deck is erased cleanly and every run emits one closing `done` line directly below the final outcome row (no separating blank line) with exact outcome counts (`done        1 installed in 1m 07s`, `done        1 removed in 120ms`, or multi-outcome counts):
 
@@ -94,10 +94,10 @@ built       perl  5.40.0-1  28.4s
 failed      nghttp2  00:19  compile exited with code 2
   nghttp2_http.c:312:18: error: implicit declaration of function 'nghttp2_downcase'
   make[2]: *** [Makefile:894: nghttp2_http.lo] Error 1
-  log       /var/tmp/wright/workshop/nghttp2-1.62.0/logs/compile.log
+  log       /var/tmp/wright/work/nghttp2-1.62.0/logs/compile.log
 built       openssl  3.3.2-1  14.6s
 failed      2 built, 1 failed, 1 installed, 3 blocked in 1m 24s
-  nghttp2   compile exited with code 2 (/var/tmp/wright/workshop/nghttp2-1.62.0/logs/compile.log)
+  nghttp2   compile exited with code 2 (/var/tmp/wright/work/nghttp2-1.62.0/logs/compile.log)
 ```
 
 Standalone fatal diagnostics share the identical column-12 spine:
@@ -114,7 +114,7 @@ Keys pad to 10 visible cells (8-cell key + 2 spaces) **before** ANSI styling. `l
 
 ### Non-TTY / CI and `-v`
 
-- **Non-TTY / CI:** The live deck is disabled; macro lifecycle transitions (`fetch`, `build`, `seal`, `deploy`) and terminal outcomes stream line-by-line immediately.
+- **Non-TTY / CI:** The live deck is disabled; macro lifecycle transitions (`fetch`, `build`, `package`, `install`) and terminal outcomes stream line-by-line immediately.
 - **Verbose (`-v`):** The live deck yields so subprocess output streams uninterrupted.
 
 ---

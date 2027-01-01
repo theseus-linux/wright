@@ -31,7 +31,7 @@ use futures_util::future::BoxFuture;
 /// A part the transaction is removing, used to build the journal header so
 /// recovery can resolve the batch against the registry.
 #[derive(Debug, Clone)]
-pub struct PartRef {
+pub struct PackageRef {
     pub name: String,
     pub hash: Option<String>,
 }
@@ -58,7 +58,7 @@ impl<'a> RemovalBatch<'a> {
         db: &'a InstalledDb,
         root: &Path,
         session: SessionContext,
-        parts: &[PartRef],
+        parts: &[PackageRef],
     ) -> Result<Self> {
         let intents: Vec<FsIntent> = parts
             .iter()
@@ -88,15 +88,15 @@ impl<'a> RemovalBatch<'a> {
     ) -> Result<()> {
         let part = self
             .db
-            .get_part(name)
+            .get_package(name)
             .await?
-            .ok_or_else(|| WrightError::PartNotFound(name.to_string()))?;
+            .ok_or_else(|| WrightError::PackageNotFound(name.to_string()))?;
 
         let plan = self
             .db
             .get_plan_by_id(part.plan_id)
             .await?
-            .ok_or_else(|| WrightError::PartNotFound(format!("plan for {}", name)))?;
+            .ok_or_else(|| WrightError::PackageNotFound(format!("plan for {}", name)))?;
 
         let mut dependents = self.db.get_dependents(name).await?;
         if !ignored_dependents.is_empty() {
@@ -114,7 +114,7 @@ impl<'a> RemovalBatch<'a> {
                 event = "remove.forced",
                 plan_name = name,
                 dependents = dependents.join(", "),
-                "Forcing removal of part with dependents"
+                "Forcing removal of package with dependents"
             );
         }
 
@@ -127,7 +127,7 @@ impl<'a> RemovalBatch<'a> {
                 HistoryAction::Remove,
                 Some(&plan.version),
                 None,
-                part.part_hash.as_deref(),
+                part.package_hash.as_deref(),
                 None,
                 HistoryStatus::Pending,
                 None,
@@ -185,10 +185,13 @@ impl<'a> RemovalBatch<'a> {
     /// deepest-first. A directory must only be removed once its own contents
     /// are gone, and `get_files` orders paths ascending, so iterating the
     /// directory entries in reverse removes children before parents.
-    async fn teardown_files(&mut self, part_id: i64) -> Result<Vec<String>> {
-        let files = self.db.get_files(part_id).await?;
+    async fn teardown_files(&mut self, package_id: i64) -> Result<Vec<String>> {
+        let files = self.db.get_files(package_id).await?;
         let file_paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-        let other_owners = self.db.get_other_owners_batch(part_id, &file_paths).await?;
+        let other_owners = self
+            .db
+            .get_other_owners_batch(package_id, &file_paths)
+            .await?;
         let owns_only = |path: &str| {
             !other_owners
                 .get(path)
@@ -248,8 +251,8 @@ impl<'a> RemovalBatch<'a> {
     }
 
     /// Restore any files this part diverted away from other owners.
-    async fn restore_diversions(&mut self, part_id: i64) {
-        let diversions = match self.db.get_all_diverted_files(part_id).await {
+    async fn restore_diversions(&mut self, package_id: i64) {
+        let diversions = match self.db.get_all_diverted_files(package_id).await {
             Ok(d) => d,
             Err(_) => return,
         };
@@ -308,7 +311,7 @@ impl<'a> RemovalBatch<'a> {
 /// Used directly by `wright remove` for a single target and by the deploy path
 /// when a `replaces` archive supersedes an installed part. The part's
 /// dependents block removal unless `force` is set.
-pub async fn remove_part(
+pub async fn remove_package(
     db: &InstalledDb,
     name: &str,
     root_dir: &Path,
@@ -316,12 +319,12 @@ pub async fn remove_part(
     session: SessionContext,
 ) -> Result<()> {
     let part = db
-        .get_part(name)
+        .get_package(name)
         .await?
-        .ok_or_else(|| WrightError::PartNotFound(name.to_string()))?;
-    let refs = vec![PartRef {
+        .ok_or_else(|| WrightError::PackageNotFound(name.to_string()))?;
+    let refs = vec![PackageRef {
         name: name.to_string(),
-        hash: part.part_hash.clone(),
+        hash: part.package_hash.clone(),
     }];
 
     let mut batch = RemovalBatch::begin(db, root_dir, session, &refs).await?;
@@ -372,9 +375,9 @@ fn visit_removal_target<'a>(
         }
 
         let _ = db
-            .get_part(name)
+            .get_package(name)
             .await?
-            .ok_or_else(|| WrightError::PartNotFound(name.to_string()))?;
+            .ok_or_else(|| WrightError::PackageNotFound(name.to_string()))?;
         let dependents = db.get_dependents(name).await?;
         let mut next: Vec<String> = dependents
             .into_iter()
@@ -427,7 +430,7 @@ fn cascade_collect<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_registry::database::{NewPart, NewPlan};
+    use wright_registry::database::{NewPackage, NewPlan};
 
     async fn test_db() -> InstalledDb {
         InstalledDb::open_in_memory().await.unwrap()
@@ -442,7 +445,7 @@ mod tests {
             .await
             .unwrap();
         for output in outputs {
-            db.insert_part(NewPart {
+            db.insert_package(NewPackage {
                 name: output,
                 plan_id,
                 ..Default::default()
@@ -454,7 +457,7 @@ mod tests {
     }
 
     async fn link(db: &InstalledDb, from: &str, to: &str) {
-        let part = db.get_part(from).await.unwrap().unwrap();
+        let part = db.get_package(from).await.unwrap().unwrap();
         db.insert_dependencies(
             part.id,
             &[wright_registry::database::Dependency {
@@ -493,7 +496,7 @@ mod tests {
             })
             .await
             .unwrap();
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "lib",
             plan_id: lib_plan,
             origin: wright_registry::database::Origin::Dependency,

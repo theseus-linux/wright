@@ -169,7 +169,7 @@ runtime_deps = ["libgcc"]
                 );
                 assert_eq!(sub_manifest.runtime_deps, vec!["libgcc"]);
                 assert_eq!(
-                    sub_manifest.part_filename(),
+                    sub_manifest.package_filename(),
                     "libstdc++-14.2.0-1-x86_64.wright.tar.zst"
                 );
             }

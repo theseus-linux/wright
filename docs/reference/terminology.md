@@ -6,21 +6,22 @@ Wright uses the Ship of Theseus metaphor: the ship keeps sailing while its parts
 
 | Term | Definition |
 |------|------------|
-| **Plan** | A `plan.toml` build definition. Describes how to fetch, build, and produce one or more parts. |
-| **Part** | A built `.wright.tar.zst` archive. The installable unit. |
+| **Plan** | A `plan.toml` build definition. Describes how to fetch, build, and produce one or more packages. |
+| **Package** | A built `.wright.tar.zst` archive — the installable unit, stored under `packages_dir` with `.PKGINFO` metadata (ADR-0091). |
 | **System** | The live machine under management, tracked in `wright.db`. |
-| **Inventory** | The local stock of built part archives in `parts_dir`, scanned on demand — there is no separate catalogue database. Used for reuse, rollback, and audit. See [Local Part Inventory](local-inventory.md). |
-| **Output** | A named sub-part produced by a single plan. A plan can declare multiple outputs (e.g. `gcc` and `libstdc++` from one build). |
-| **Target identifier** | The universal plan/output grammar accepted by commands that act on deployed state: `plan` or `plan:*` addresses every deployed output of a plan, `output` or `plan:output` addresses one output. A bare name that is also one of its plan's outputs resolves to the plan; a bare name shared with a different plan's output is rejected with the absolute forms to use. See [ADR-0034](../adr/0034-plan-output-namespaces-and-part-layout.md) and [ADR-0063](../adr/0063-bare-name-containment-resolution.md). |
-| **Folio** | A `<name>.toml` manifest in a plan repository's `folios/` naming the plans that form a coherent system, plus `[[provide]]` external assumptions, `[[hook]]` post-launch/finalize scripts, and an optional `[boot]` contract. Referenced as `@name` by `wright launch` and `wright install`. See [Folio Manifest](folio-manifest.md). |
+| **Inventory** | The local stock of built package archives in `packages_dir`, scanned on demand — there is no separate catalogue database. Used for reuse, rollback, and audit. See [Local Part Inventory](local-inventory.md). |
+| **Package set** | A standalone directory containing built `.wright.tar.zst` archives and a format-1 `manifest.json` pinning exact sizes and SHA-256 digests (`build --package --package-set` / `install --package-set` / `provision --package-set`). |
+| **Output** | A named sub-package produced by a single plan. A plan can declare multiple outputs (e.g. `gcc` and `libstdc++` from one build). |
+| **Target identifier** | The universal plan/output grammar accepted by commands that act on installed state: `plan` or `plan:*` addresses every installed output of a plan, `output` or `plan:output` addresses one output. A bare name that is also one of its plan's outputs resolves to the plan; a bare name shared with a different plan's output is rejected with the absolute forms to use. See [ADR-0034](../adr/0034-plan-output-namespaces-and-part-layout.md) and [ADR-0063](../adr/0063-bare-name-containment-resolution.md). |
+| **Folio** | A `<name>.toml` manifest in a plan repository's `folios/` naming the plans that form a coherent system, plus `[[provide]]` external assumptions, `[[hook]]` post-provision/finalize scripts, and an optional `[boot]` contract. Referenced as `@name` by `wright provision` and `wright install`. See [Folio Manifest](folio-manifest.md). |
 | **Assembly** | An informal grouping of plans (a directory of plan directories) processed together by `wright install` or `wright build`. |
-| **Pack** | A removed `.wright.pack.tar` artifact that bundled a `pack.toml` manifest, the part archives it referenced, and an optional `overlay/` configuration tree. The format and the `wright pack` command were removed; the **folio** manifest takes its place. See [ADR-0015](../adr/0015-folio-manifest-replaces-pack.md). |
-| **Launch** | The act of converging a target root from a folio manifest or from plan names, performed by `wright launch`. The target gets its own `wright.db`, plan tree, executors, and `/etc/wright/config.toml`. It is self-contained in package state; the `wright` executable is present only if a plan or hook installs it. |
-| **Boot contract** | The optional `[boot]` section of a folio, persisted as `<root>/etc/wright/boot.toml`. Declares the kernel, initramfs, bootloader, and required paths that launch must verify before reporting success. |
-| **Finalize hook** | A `[[hook]]` with `stage = "finalize"` that runs inside the target after deployment. Used for bootloader installation, initramfs generation, and fstab writing. |
-| **System manifest** | `<root>/var/lib/wright/system.toml`, written by launch. Records the resolved plan set with provenance, provided externals, boot contract, architecture, and wright version. Consumed by `wright image`. |
-| **Image** | A read-only squashfs rootfs image and SHA-256 manifest exported by `wright image` from a launched root ([ADR-0071](../adr/0071-decouple-iso-media-assembly-from-wright-image.md)). Bootable media assembly (ISO/GRUB) belongs to downstream tooling. |
-| **Overlay** | An optional `/-rooted` tree that used to ship inside a pack for base config like `/etc/hostname` and `/etc/fstab`. In the folio era, post-install config is handled by folio `[[hook]]` post-launch or finalize scripts instead. |
+| **Pack** | A removed `.wright.pack.tar` artifact that bundled a `pack.toml` manifest, the package archives it referenced, and an optional `overlay/` configuration tree. The format and the `wright pack` command were removed; the **folio** manifest takes its place. See [ADR-0015](../adr/0015-folio-manifest-replaces-pack.md). |
+| **Provision** | The act of converging a target root from a folio manifest or from plan names, performed by `wright provision`. The target gets its own `wright.db`, plan tree, executors, and `/etc/wright/config.toml`. It is self-contained in package state; the `wright` executable is present only if a plan or hook installs it. |
+| **Boot contract** | The optional `[boot]` section of a folio, persisted as `<root>/etc/wright/boot.toml`. Declares the kernel, initramfs, bootloader, and required paths that `wright provision` must verify before reporting success. |
+| **Finalize hook** | A `[[hook]]` with `stage = "finalize"` that runs inside the target after installation. Used for bootloader installation, initramfs generation, and fstab writing. |
+| **System manifest** | `<root>/var/lib/wright/system.toml`, written by `wright provision`. Records the resolved plan set with provenance, provided externals, boot contract, architecture, and wright version. Consumed by `wright image`. |
+| **Image** | A read-only squashfs rootfs image and SHA-256 manifest exported by `wright image` from a provisioned root ([ADR-0071](../adr/0071-decouple-iso-media-assembly-from-wright-image.md)). Bootable media assembly (ISO/GRUB) belongs to downstream tooling. |
+| **Overlay** | An optional `/-rooted` tree that used to ship inside a pack for base config like `/etc/hostname` and `/etc/fstab`. In the folio era, post-install config is handled by folio `[[hook]]` post-provision or finalize scripts instead. |
 
 ## Dependency Terms
 
@@ -69,23 +70,23 @@ See [Execution Hierarchy](../explanation/execution-hierarchy.md) for a full
 discussion.
 
 ```text
-Resolve ──▶ Fetch (Charge) ──▶ Build (Forge) ──▶ Seal (Mold + Pack) ──▶ Deploy
+Resolve ──▶ Fetch ──▶ Build ──▶ Package ──▶ Install
 ```
 
 | Step | Subsystem / Owner | Responsibility |
 |------|-------------------|----------------|
-| **Resolve** | `wright-resolve` | Discover plans, expand dependencies, and compute topological build waves. |
-| **Fetch** | **Charge** (`Foundry::fetch`) | Resolve source content addresses, fetch, verify checksums, and extract into `source/`. |
-| **Build** | **Forge** (`Foundry::forge`) | Execute user-defined `[pipeline.<stage>]` stages (`prepare`, `configure`, `compile`, `check`, `staging`) inside sandboxes with real-directory stage layers and hash-chain checkpoints, producing `staging/`. |
-| **Seal** | **Mold** + Pack (`seal::package_manifest`) | Slice `staging/` into `outputs/<name>/` per `[[output]]` and `[[discard]]` rules, FHS-validate, and pack `.wright.tar.zst` archives. |
-| **Deploy** | `transaction` | Extract archives onto the target root, detect conflicts/shadows, commit to `wright.db` (with WAL crash recovery and permanent **History**), and run deploy hooks. |
+| **Resolve** | `wright-resolve` | Discover plans, expand dependencies, and compute topological build waves without mutating `wright.db`. |
+| **Fetch** | `builder::fetch` (`Fetcher`) | Resolve source content addresses, fetch, verify checksums, and extract into `source/`. |
+| **Build** | `builder::pipeline` (`Builder` / `Pipeline`) | Execute user-defined `[pipeline.<stage>]` stages (`prepare`, `configure`, `compile`, `check`, `staging`) inside sandboxes with real-directory stage layers and hash-chain checkpoints, producing `staging/`. |
+| **Package** | `package` / `Mold` (`package::package_manifest`) | Slice `staging/` into `outputs/<name>/` per `[[output]]` and `[[discard]]` rules, FHS-validate, and pack `.wright.tar.zst` archives with `.PKGINFO`. |
+| **Install** | `transaction` | Extract archives onto the target root, detect conflicts/shadows, commit to `wright.db` (with WAL crash recovery and permanent **History**), and run install hooks. |
 
 - A **Delivery** is the complete lifecycle of a plan across all five steps.
   Commands like `wright install` orchestrate many deliveries across dependency
   boundaries.
-- A **Stage** is a single user-defined script unit inside **Forge**, declared
+- A **Stage** is a single user-defined script unit inside the build pipeline, declared
   in `plan.toml` under `[pipeline.<name>]` (with optional `pre_<stage>` and
-  `post_<stage>` hooks). Plans may declare a custom forge stage order via
+  `post_<stage>` hooks). Plans may declare a custom stage order via
   `pipeline_order` or per-MVP-phase ordering. Stages support checkpoint-based
   resume: a completed stage is not re-run on retry unless `--force-stage` is
   used.
@@ -102,14 +103,12 @@ Resolve ──▶ Fetch (Charge) ──▶ Build (Forge) ──▶ Seal (Mold + 
 | **Source digest** | The content address of a plan's resolved sources: a hash over each source's own content (a `local` file's bytes, an `http` source's checksum, a `git` snapshot's pinned ref). The single source-derived input to every cache key — the charge marker, the build key, and the root of the forge stage hash chain. See [ADR-0054](../adr/0054-content-addressed-source-identity.md). |
 | **Volatile plan** | A plan with a source whose content cannot be known before it is fetched (`git_metadata = true`, or an `http` `sha256 = "SKIP"` source not yet cached). A volatile plan is granted no reuse: charge always re-materializes, no checkpoint is honoured, and the CAS is neither read nor written. See [ADR-0054](../adr/0054-content-addressed-source-identity.md). |
 | **Plan drift** | A deployed plan no longer matching the plan on disk — because `plan.toml` changed, or because a file the plan bundles (`[[sources]] type = "local"`) changed. Selection (`wright upgrade`) and reporting (`wright doctor`) both consider the whole plan, not just `plan.toml`. See [ADR-0055](../adr/0055-plan-drift-covers-bundled-sources.md). |
-| **Cold build** | An explicit `--no-cache` invocation that transactionally purges the unverifiable source cache and the CAS, keeps verified pinned `http` inputs, re-fetches every unproven source, and denies every derived reuse for the selected build set. It never deletes `parts_dir` archives. See [ADR-0057](../adr/0057-transactional-cold-purge-and-trust-boundary.md). |
+| **Cold build** | An explicit `--no-cache` invocation that transactionally purges the unverifiable source cache and the CAS, keeps verified pinned `http` inputs, re-fetches every unproven source, and denies every derived reuse for the selected build set. It never deletes `packages_dir` archives. See [ADR-0057](../adr/0057-transactional-cold-purge-and-trust-boundary.md). |
 
 ## Writing Guidance
 
-- Say **plan** for build definitions, not "package", "formula", or "recipe".
-- Say **part** for built archives, not "package" or "binary".
+- Say **plan** for build definitions, not "formula" or "recipe".
+- Say **package** for built archives across CLI, configuration (`packages_dir`), archive metadata (`.PKGINFO`), database (`packages`), JSON outputs, and progress streams (`jsonl-v2`).
 - Say **system** for the live machine being modified, not "host" or "target".
-- Say **output** when referring to a specific named sub-part from a multi-output plan.
-- Say **build** for the delivery step (the macro operation), **foundry** for the
-  workshop that executes it, and **forge** for the build-execution subsystem
-  inside the foundry.
+- Say **output** when referring to a specific named sub-package from a multi-output plan.
+- Say **fetch**, **build**, **package**, **install**, and **provision** consistently across CLI, code, and documentation (ADR-0091).

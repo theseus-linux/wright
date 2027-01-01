@@ -46,40 +46,42 @@ pub(super) const ROLLBACK_SUBDIR: &str = "var/lib/wright/rollback";
 pub struct FsIntent {
     /// `install`, `upgrade`, or `remove`.
     pub action: String,
-    pub part_name: String,
+    #[serde(alias = "part_name")]
+    pub package_name: String,
     /// The hash this transaction produces (install/upgrade) or removes
     /// (remove). Recovery compares it against the registry.
-    pub part_hash: Option<String>,
+    #[serde(alias = "part_hash")]
+    pub package_hash: Option<String>,
 }
 
 impl FsIntent {
-    pub fn install(part_name: &str, hash: Option<&str>) -> Self {
+    pub fn install(package_name: &str, hash: Option<&str>) -> Self {
         Self {
             action: "install".into(),
-            part_name: part_name.into(),
-            part_hash: hash.map(str::to_string),
+            package_name: package_name.into(),
+            package_hash: hash.map(str::to_string),
         }
     }
 
-    pub fn upgrade(part_name: &str, new_hash: Option<&str>) -> Self {
+    pub fn upgrade(package_name: &str, new_hash: Option<&str>) -> Self {
         Self {
             action: "upgrade".into(),
-            part_name: part_name.into(),
-            part_hash: new_hash.map(str::to_string),
+            package_name: package_name.into(),
+            package_hash: new_hash.map(str::to_string),
         }
     }
 
-    pub fn remove(part_name: &str, hash: Option<&str>) -> Self {
+    pub fn remove(package_name: &str, hash: Option<&str>) -> Self {
         Self {
             action: "remove".into(),
-            part_name: part_name.into(),
-            part_hash: hash.map(str::to_string),
+            package_name: package_name.into(),
+            package_hash: hash.map(str::to_string),
         }
     }
 
     /// Whether this intent is reflected in the registry.
     async fn is_committed(&self, db: &InstalledDb) -> Result<bool> {
-        let installed = db.get_part(&self.part_name).await?;
+        let installed = db.get_package(&self.package_name).await?;
         match self.action.as_str() {
             "remove" => match installed {
                 // Gone from the registry: the removal committed.
@@ -88,8 +90,8 @@ impl FsIntent {
                 // a different hash means the part was re-installed afterward
                 // (so the removal did commit). If we have no recorded hash, the
                 // only safe reading is "still here ⇒ not done".
-                Some(p) => match &self.part_hash {
-                    Some(h) => Ok(p.part_hash.as_deref() != Some(h.as_str())),
+                Some(p) => match &self.package_hash {
+                    Some(h) => Ok(p.package_hash.as_deref() != Some(h.as_str())),
                     None => Ok(false),
                 },
             },
@@ -97,7 +99,7 @@ impl FsIntent {
             // transaction produced.
             _ => Ok(match installed {
                 None => false,
-                Some(p) => p.part_hash.is_some() && p.part_hash == self.part_hash,
+                Some(p) => p.package_hash.is_some() && p.package_hash == self.package_hash,
             }),
         }
     }
@@ -343,7 +345,7 @@ impl FsTransaction {
                 match tokio::fs::symlink_metadata(target).await {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Ok(_) => {
-                        return Err(WrightError::DeployError(format!(
+                        return Err(WrightError::InstallError(format!(
                             "diversion already exists: {}",
                             target.display()
                         )));
@@ -670,7 +672,7 @@ pub async fn recover_all(root_dir: &Path, db: &InstalledDb) -> Result<usize> {
 }
 
 fn malformed(dir: &Path) -> WrightError {
-    WrightError::DeployError(format!("invalid transaction journal in {}", dir.display()))
+    WrightError::InstallError(format!("invalid transaction journal in {}", dir.display()))
 }
 
 fn rebase(path: &mut PathBuf, original: &Path, root: &Path) -> Result<bool> {
@@ -727,7 +729,7 @@ async fn recover_one(root: &Path, dir: &Path, db: &InstalledDb) -> Result<()> {
         if intent.action != "upgrade" {
             return Err(malformed(dir));
         }
-        db.upgrade_committed(id, &intent.part_name, intent.part_hash.as_deref())
+        db.upgrade_committed(id, &intent.package_name, intent.package_hash.as_deref())
             .await?
     } else {
         let mut done = true;
@@ -823,7 +825,7 @@ mod tests {
 
     #[tokio::test]
     async fn forced_upgrade_recovery_uses_commit_marker_and_current_mount() {
-        use wright_registry::database::{HistoryAction, NewPart, NewPlan};
+        use wright_registry::database::{HistoryAction, NewPackage, NewPlan};
         let db = InstalledDb::open_in_memory().await.unwrap();
         let id = db
             .insert_plan(NewPlan {
@@ -832,10 +834,10 @@ mod tests {
             })
             .await
             .unwrap();
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "test",
             plan_id: id,
-            part_hash: Some("same"),
+            package_hash: Some("same"),
             ..Default::default()
         })
         .await

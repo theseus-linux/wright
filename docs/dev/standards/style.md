@@ -34,15 +34,15 @@ This document defines how Wright documentation is written, linked, and formatted
    output goes in a separate `text` block, without shell prompts.
 5. **Tables for facts.** Use a table for flags, fields, defaults, and file paths. Use prose for
    reasoning.
-6. **Paths and identifiers in code.** Write `plan.toml`, `parts_dir`, and `SourceDigest` in
+6. **Paths and identifiers in code.** Write `plan.toml`, `packages_dir`, and `SourceDigest` in
    backticks.
 
 ---
 
 ## 3. Voice
 
-1. **Active and direct.** "The seal step writes the archive", not "the archive is written by
-   the seal step".
+1. **Active and direct.** "The package step writes the archive", not "the archive is written by
+   the package step".
 2. **Imperative procedures.** Start how-to steps with the verb: "Run `wright build hello`".
 3. **Second person in tutorials.** Address the reader as "you" and state the expected result.
 4. **Austere reference.** No introductions, no reassurance, no narrative in reference pages.

@@ -13,8 +13,8 @@ record is [ADR-0013](../../adr/0013-multi-lowerdir-isolation.md).
 ### Symptom
 
 ```
-build error: failed to hard-link /var/tmp/wright/workshop/<name>-<version>/staging/.../file
-to /var/tmp/wright/workshop/<name>-<version>/outputs/default/.../file:
+build error: failed to hard-link /var/tmp/wright/work/<name>-<version>/staging/.../file
+to /var/tmp/wright/work/<name>-<version>/outputs/default/.../file:
 Invalid cross-device link (os error 18)
 ```
 
@@ -42,7 +42,7 @@ This is triggered when:
 
 ### Fix
 
-The `link_or_copy()` helper in `crates/wright-actions/src/seal/mold.rs` catches `EXDEV` from
+The `link_or_copy()` helper in `crates/wright-actions/src/package/mold.rs` catches `EXDEV` from
 `hard_link()` and transparently falls back to `fs::copy`.  This is
 functionally equivalent — the only cost is extra disk space for the
 duplicated data of the affected files.
@@ -91,7 +91,7 @@ during tight parallel exec windows.
 2. **execvp retry loop** (`crates/wright-sandbox/src/native/run.rs`): 8 retries with
    exponential backoff for the top-level `execvp(command)` call.
 
-3. **Stage-level retry** (`crates/wright-actions/src/foundry/forge/execute.rs`): when a pipeline stage
+3. **Stage-level retry** (`crates/wright-actions/src/builder/pipeline/execute.rs`): when a pipeline stage
    exits with code 126 and its output contains "Text file busy", the stage
    is retried up to 10 times with capped exponential backoff (200ms-1000ms
    base) and randomized jitter on each delay.  This catches ETXTBSY from
@@ -120,7 +120,7 @@ during tight parallel exec windows.
 
 ```text
 error: forge abseil-cpp: failed to mount overlay at
-/var/tmp/wright/workshop/abseil-cpp-20260526.0/stages/03-compile: EBUSY: Device or resource busy
+/var/tmp/wright/work/abseil-cpp-20260526.0/stages/03-compile: EBUSY: Device or resource busy
 ```
 
 Happened at stage transitions under heavy parallel load, and reproduced
@@ -171,11 +171,11 @@ overlay design additionally proved incompatible with OverlayFS directory
 ### Symptom
 
 ```text
-build error: failed to clean forge directory /var/tmp/wright/workshop/bison-3.8.2:
+build error: failed to clean build directory /var/tmp/wright/work/bison-3.8.2:
 Device or resource busy (os error 16)
 ```
 
-Happens at the start of a fresh forge, when Wright tries to wipe the build
+Happens at the start of a fresh build, when Wright tries to wipe the build
 root before populating it.
 
 ### Root cause
@@ -190,7 +190,7 @@ you cannot `rmdir` a directory that is itself a mount point.
 
 ### Fix in place
 
-`force_clean_dir` (`crates/wright-actions/src/foundry/layers.rs`) wraps every `Foundry::clean` removal:
+`force_clean_dir` (`crates/wright-actions/src/builder/layers.rs`) wraps every `Builder::clean` removal:
 
 1. Attempt `remove_dir_all`. Return on success or `NotFound`.
 2. On `EBUSY`, call `detach_mounts_under(path)`:
@@ -216,10 +216,10 @@ mode here is exactly that the original process is gone.
 
 ### Prevention
 
-- Do not bypass `Foundry::clean` with a direct `remove_dir_all` of build
-  artifacts. The helper is the right entry point for forge-directory
+- Do not bypass `Builder::clean` with a direct `remove_dir_all` of build
+  artifacts. The helper is the right entry point for build-directory
   cleanup.
-- When adding new mounts under the forge directory, ensure they are
+- When adding new mounts under the build directory, ensure they are
   unmounted on every error path (RAII via `Drop` is the cleanest pattern).
 - The recovery is silent at INFO level — operators do not see a warning
   when self-healing succeeds. If you find a need to debug, set
@@ -231,8 +231,8 @@ mode here is exactly that the original process is gone.
 ### Symptom
 
 ```text
-forge error: failed to clear isolation scratch dir
-/var/tmp/wright/workshop/<name>-<version>/.wright-isolation/<task_id>/work:
+build error: failed to clear isolation scratch dir
+/var/tmp/wright/work/<name>-<version>/.wright-isolation/<task_id>/work:
 Permission denied (os error 13)
 ```
 
@@ -247,14 +247,14 @@ trap remains live for unprivileged builds on resume and cleanup.
 
 ### Fix in place
 
-`remove_tree_force` (`crates/wright-actions/src/foundry/layers.rs`) restores owner `rwx` on every
-directory in a tree before removing it.  All forge-side recursive
+`remove_tree_force` (`crates/wright-actions/src/builder/layers.rs`) restores owner `rwx` on every
+directory in a tree before removing it.  All builder-side recursive
 removals (layer dirs, isolation scratch dirs, `base/`, `force_clean_dir`)
 route through it.
 
 ### Prevention
 
-- Never call bare `remove_dir_all` on forge-owned trees; route through
+- Never call bare `remove_dir_all` on builder-owned trees; route through
   `remove_tree_force` or `force_clean_dir`.
 
 ## Bind-mount ordering vs overlayfs directory shadowing

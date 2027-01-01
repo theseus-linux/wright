@@ -57,9 +57,9 @@ wright upgrade libfoo --force --rdeps=link --rdeps-depth=3
 wright upgrade libfoo --no-rdeps
 ```
 
-Prefer `wright upgrade` over a manual `info --rdeps → build --seal →
+Prefer `wright upgrade` over a manual `info --rdeps → build --package →
 install --no-build` pipeline. When a rebuild fails mid-cascade, the manual pipeline leaves
-uninstalled parts behind; `upgrade` tracks which waves completed and resumes
+uninstalled packages behind; `upgrade` tracks which waves completed and resumes
 from the failure point.
 
 ## Verify the result

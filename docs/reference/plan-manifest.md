@@ -45,7 +45,7 @@ When non-zero, the archive filename includes it: `name-epoch:version-release-arc
 
 When `version` is omitted:
 
-- The field is absent from `.PARTINFO`.
+- The field is absent from `.PKGINFO`.
 - Archive filenames omit the version segment: `name-release-arch.wright.tar.zst`.
 - The build directory uses a `<name>-noversion` suffix.
 - Dependency version constraints automatically treat the part as satisfying all constraints.
@@ -230,7 +230,7 @@ Do not duplicate part metadata, sources, outputs, or hooks in `mvp.toml`.
 
 ## Hooks (`[[output]].hooks`)
 
-Transaction-time scripts that run on the live system. Note that these hooks **do not run** during `wright launch`; use a folio `post-launch` or `finalize` hook for bootstrap-time work.
+Transaction-time scripts that run on the live system. Note that these hooks **do not run** during `wright provision`; use a folio `post-provision` or `finalize` hook for bootstrap-time work.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -358,8 +358,8 @@ Variables use `${VAR_NAME}` syntax and are expanded in scripts, source URIs, and
 
 | Variable | Host value (Default) | Isolation value | Description |
 |----------|----------------------|-----------------|-------------|
-| `${WORKDIR}` | `/var/tmp/wright/workshop/<name>-<version>/target`¹ | `/build` | Stage working tree populated from `base/` |
-| `${STAGING_DIR}` | `/var/tmp/wright/workshop/<name>-<version>/staging`¹ | `/output` | Installation target directory (DESTDIR) |
+| `${WORKDIR}` | `/var/tmp/wright/work/<name>-<version>/target`¹ | `/build` | Stage working tree populated from `base/` |
+| `${STAGING_DIR}` | `/var/tmp/wright/work/<name>-<version>/staging`¹ | `/output` | Installation target directory (DESTDIR) |
 
 ¹ When `version` is omitted, the directory uses `<name>-noversion`.
 
@@ -367,7 +367,7 @@ Inside isolation:
 - `/build` is a read-write mount of the host's build work directory.
 - `/output` is a read-write mount of the host `staging/` directory for build products.
 
-During sealing (`wright build --seal` or `wright install`), Wright slices
+During packaging (`wright build --package` or `wright install`), Wright slices
 `staging/` into `outputs/default/` and `outputs/<name>/` directories according
 to `[[output]]` rules (ADR-0072). Slicing uses hard links, so `staging/`
 remains available for inspection.

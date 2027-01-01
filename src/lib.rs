@@ -1,9 +1,9 @@
 pub mod cli;
 
-pub use wright_actions::{cli_action, cli_output, cli_span, cli_warn, errln, out, outln};
 pub use wright_actions::{
-    config, error, foundry, identify, isolation, ledger, operations, resolve, seal, transaction,
+    builder, config, error, identify, isolation, ledger, operations, resolve, transaction,
 };
+pub use wright_actions::{cli_action, cli_output, cli_span, cli_warn, errln, out, outln};
 
 pub use wright_plan as plan;
 pub use wright_registry as registry;
@@ -14,16 +14,17 @@ pub mod delivery {
     pub use wright_registry::delivery::*;
 }
 
-/// Compatibility facade for part formats and sealing helpers.
-pub mod part {
-    pub use wright_part::{
-        PartError, Result, Version, VersionConstraint, VersionOp, abi, compression, elf, error,
+/// Package slicing, archive formats, folios, stores, and verification helpers.
+pub mod package {
+    pub use wright_actions::package::*;
+    pub use wright_package::{
+        PackageError, Result, Version, VersionConstraint, VersionOp, abi, compression, elf, error,
         fhs, folio, soname, store, system, version,
     };
 
     pub mod archive {
-        pub use wright_actions::seal::{create_part, create_part_with_isolation};
-        pub use wright_part::archive::*;
+        pub use wright_actions::package::{create_package, create_package_with_isolation};
+        pub use wright_package::archive::*;
     }
 
     pub use archive::*;

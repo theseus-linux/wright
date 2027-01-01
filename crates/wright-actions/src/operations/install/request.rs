@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::GlobalConfig;
 use crate::resolve::{BuildPlanOptions, DepDomain, MatchPolicy};
-use wright_part::store::LocalPartStore;
+use wright_package::store::LocalPackageStore;
 
 pub struct InstallRequest<'a> {
     pub targets: Vec<String>,
@@ -32,7 +32,7 @@ pub struct InstallRequest<'a> {
     pub root_dir: &'a Path,
     pub verbose: u8,
     pub quiet: bool,
-    pub part_store: &'a LocalPartStore,
+    pub part_store: &'a LocalPackageStore,
     /// Optional forge options. When provided, the install flow uses these
     /// instead of default BuildPlanOptions (used by `wright build`).
     pub build_opts: Option<BuildPlanOptions>,
@@ -51,10 +51,10 @@ pub struct InstallRequest<'a> {
     /// Reject targets that are already installed and outdated (enforcing the
     /// `wright install` vs `wright upgrade` boundary, ADR-0065).
     pub reject_outdated_targets: bool,
-    /// External read-only directories containing prebuilt `.wright.tar.zst`
-    /// archives that can satisfy plans without forging from source.
-    pub prebuilt_dirs: Vec<PathBuf>,
+    /// Read-only verified package-set directories (format-1 `manifest.json` +
+    /// `.wright.tar.zst` archives) that satisfy plans without building from source.
+    pub package_sets: Vec<PathBuf>,
     /// Refuse to fetch or compile from source; every missing plan in the build
-    /// set must be satisfied from `prebuilt_dirs` or existing caches.
+    /// set must be satisfied from `package_sets` or existing caches.
     pub no_build: bool,
 }

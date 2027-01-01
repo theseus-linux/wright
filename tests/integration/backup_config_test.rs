@@ -7,10 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
+use wright::builder::{BuildOptions, Builder, FetchOptions};
 use wright::config::GlobalConfig;
 use wright::database::{InstalledDb, SessionContext};
-use wright::foundry::{FetchOptions, ForgeOptions, Foundry};
-use wright::part::archive;
+use wright::package::archive;
 use wright::plan::manifest::PlanManifest;
 use wright::transaction;
 
@@ -62,17 +62,17 @@ chmod 0755 ${{STAGING_DIR}}/usr/bin/{name}
     let build_tmp = tempfile::tempdir().unwrap();
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     let charge = foundry
         .fetch(&manifest, plan_dir, FetchOptions::default())
         .await
         .unwrap();
     let result = foundry
-        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+        .forge(&manifest, &charge, Path::new("/"), BuildOptions::default())
         .await
         .unwrap();
 
-    archive::create_part(&result.staging_dir, &manifest, archive_dir, None).unwrap()
+    archive::create_package(&result.staging_dir, &manifest, archive_dir, None).unwrap()
 }
 
 fn session() -> SessionContext {
@@ -108,7 +108,7 @@ async fn test_upgrade_preserves_backup_config_and_writes_wnew() {
     )
     .await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -121,7 +121,7 @@ async fn test_upgrade_preserves_backup_config_and_writes_wnew() {
 
     std::fs::write(&config_path, "user-custom-config").unwrap();
 
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v2,
         root.path(),
@@ -176,7 +176,7 @@ async fn test_upgrade_installs_backup_config_directly_when_missing() {
     )
     .await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -184,7 +184,7 @@ async fn test_upgrade_installs_backup_config_directly_when_missing() {
     let wnew_path = root.path().join("etc/app/config.toml.wnew");
     std::fs::remove_file(&config_path).unwrap();
 
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v2,
         root.path(),
@@ -242,7 +242,7 @@ async fn test_upgrade_preserves_config_across_repeated_upgrades() {
     )
     .await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -250,7 +250,7 @@ async fn test_upgrade_preserves_config_across_repeated_upgrades() {
     let wnew_path = root.path().join("etc/app/config.toml.wnew");
     std::fs::write(&config_path, "user-custom-config").unwrap();
 
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v2,
         root.path(),
@@ -267,7 +267,7 @@ async fn test_upgrade_preserves_config_across_repeated_upgrades() {
     );
     assert_eq!(std::fs::read_to_string(&wnew_path).unwrap(), "default-v2");
 
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v3,
         root.path(),
@@ -311,7 +311,7 @@ async fn test_install_preserves_preexisting_backup_config_after_remove() {
     )
     .await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -319,7 +319,7 @@ async fn test_install_preserves_preexisting_backup_config_after_remove() {
     let wnew_path = root.path().join("etc/app/config.toml.wnew");
     std::fs::write(&config_path, "user-custom-config").unwrap();
 
-    transaction::remove_part(&db, "app", root.path(), false, session())
+    transaction::remove_package(&db, "app", root.path(), false, session())
         .await
         .unwrap();
     assert_eq!(
@@ -327,7 +327,7 @@ async fn test_install_preserves_preexisting_backup_config_after_remove() {
         "user-custom-config"
     );
 
-    transaction::deploy_part(&db, &v2, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v2, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -360,7 +360,7 @@ async fn test_force_redeploy_preserves_backup_config() {
     )
     .await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -368,7 +368,7 @@ async fn test_force_redeploy_preserves_backup_config() {
     let wnew_path = root.path().join("etc/app/config.toml.wnew");
     std::fs::write(&config_path, "user-custom-config").unwrap();
 
-    transaction::deploy_part(&db, &v1, root.path(), true, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), true, session(), ledger.path())
         .await
         .unwrap();
 
@@ -408,7 +408,7 @@ async fn test_upgrade_preserves_config_when_backup_added_in_new_version() {
     )
     .await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -416,7 +416,7 @@ async fn test_upgrade_preserves_config_when_backup_added_in_new_version() {
     let wnew_path = root.path().join("etc/app/config.toml.wnew");
     std::fs::write(&config_path, "user-custom-config").unwrap();
 
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v2,
         root.path(),
@@ -461,7 +461,7 @@ async fn test_second_package_preserves_existing_backup_config_without_diversion(
     )
     .await;
 
-    transaction::deploy_part(&db, &pkg_a, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &pkg_a, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -470,7 +470,7 @@ async fn test_second_package_preserves_existing_backup_config_without_diversion(
     let diverted_path = root.path().join("etc/app/config.toml.wright-diverted");
     std::fs::write(&config_path, "user-custom-config").unwrap();
 
-    transaction::deploy_part(&db, &pkg_b, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &pkg_b, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -534,16 +534,16 @@ chmod 0755 ${{STAGING_DIR}}/usr/bin/app
             let manifest = PlanManifest::from_file(&plan_dir.join("plan.toml")).unwrap();
             let build_tmp = tempfile::tempdir().unwrap();
             let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
-            let foundry = Foundry::new(config);
+            let foundry = Builder::new(config);
             let charge = foundry
                 .fetch(&manifest, plan_dir, FetchOptions::default())
                 .await
                 .unwrap();
             let result = foundry
-                .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+                .forge(&manifest, &charge, Path::new("/"), BuildOptions::default())
                 .await
                 .unwrap();
-            archive::create_part(&result.staging_dir, &manifest, &archive_dir, None).unwrap()
+            archive::create_package(&result.staging_dir, &manifest, &archive_dir, None).unwrap()
         }
     };
 
@@ -551,7 +551,7 @@ chmod 0755 ${{STAGING_DIR}}/usr/bin/app
     let v2 = build_two_config_archive("2.0.0", "default-v2", "z-v2", "bin-v2").await;
     let v3 = build_two_config_archive("3.0.0", "default-v3", "z-v3", "bin-v3").await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -563,7 +563,7 @@ chmod 0755 ${{STAGING_DIR}}/usr/bin/app
     std::fs::write(&config_path, "user-custom-config").unwrap();
     std::fs::write(&zzz_path, "user-custom-zzz").unwrap();
 
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v2,
         root.path(),
@@ -582,7 +582,7 @@ chmod 0755 ${{STAGING_DIR}}/usr/bin/app
     std::fs::remove_file(&zzz_wnew_path).unwrap();
     std::fs::create_dir(&zzz_wnew_path).unwrap();
 
-    let err = transaction::upgrade_part(
+    let err = transaction::upgrade_package(
         &db,
         &v3,
         root.path(),
@@ -619,10 +619,10 @@ async fn test_reindex_preserves_backup_config_on_subsequent_remove() {
     let db = InstalledDb::open_in_memory().await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let ledger = tempfile::tempdir().unwrap();
-    let parts_dir = tempfile::tempdir().unwrap();
+    let packages_dir = tempfile::tempdir().unwrap();
 
     let v1 = build_part_archive(
-        parts_dir.path(),
+        packages_dir.path(),
         "app",
         "1.0.0",
         "default-v1",
@@ -631,21 +631,21 @@ async fn test_reindex_preserves_backup_config_on_subsequent_remove() {
     )
     .await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
     let config_path = root.path().join("etc/app/config.toml");
     std::fs::write(&config_path, "user-custom-config").unwrap();
 
-    // Rebuild the registry from parts_dir (as `wright doctor --reindex` does).
+    // Rebuild the registry from packages_dir (as `wright doctor --reindex` does).
     let mut cfg = GlobalConfig::default().rooted_for_target(root.path());
-    cfg.general.parts_dir = parts_dir.path().to_path_buf();
+    cfg.general.packages_dir = packages_dir.path().to_path_buf();
     wright::operations::db::execute_repair(&cfg, root.path(), Some(&db), false, false, false)
         .await
         .unwrap();
 
-    let part = db.get_part("app").await.unwrap().unwrap();
+    let part = db.get_package("app").await.unwrap().unwrap();
     let files = db.get_files(part.id).await.unwrap();
     assert!(
         files
@@ -654,7 +654,7 @@ async fn test_reindex_preserves_backup_config_on_subsequent_remove() {
         "reindexed registry must keep is_config = true from .PARTINFO"
     );
 
-    transaction::remove_part(&db, "app", root.path(), false, session())
+    transaction::remove_package(&db, "app", root.path(), false, session())
         .await
         .unwrap();
     assert_eq!(
@@ -696,17 +696,17 @@ printf '%s' 'cfg' > ${STAGING_DIR}/etc/app/zzz.conf
     let manifest = PlanManifest::from_file(&plan_dir.join("plan.toml")).unwrap();
     let build_tmp = tempfile::tempdir().unwrap();
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     let charge = foundry
         .fetch(&manifest, plan_dir, FetchOptions::default())
         .await
         .unwrap();
     let result = foundry
-        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+        .forge(&manifest, &charge, Path::new("/"), BuildOptions::default())
         .await
         .unwrap();
     let archive_path =
-        archive::create_part(&result.staging_dir, &manifest, archives.path(), None).unwrap();
+        archive::create_package(&result.staging_dir, &manifest, archives.path(), None).unwrap();
 
     // Pre-populate: a symlink at /etc/app/aaa, a live backup config at /etc/app/zzz.conf,
     // and a directory at /etc/app/zzz.conf.wnew so installation fails right after /etc/app/aaa.
@@ -717,7 +717,7 @@ printf '%s' 'cfg' > ${STAGING_DIR}/etc/app/zzz.conf
     std::fs::write(app_dir.join("zzz.conf"), "live-config").unwrap();
     std::fs::create_dir(app_dir.join("zzz.conf.wnew")).unwrap();
 
-    let err = transaction::deploy_part(
+    let err = transaction::install_package(
         &db,
         &archive_path,
         root.path(),
@@ -768,7 +768,7 @@ async fn test_upgrade_silently_updates_untouched_backup_config() {
     )
     .await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -776,7 +776,7 @@ async fn test_upgrade_silently_updates_untouched_backup_config() {
     let wnew_path = root.path().join("etc/app/config.toml.wnew");
 
     // User never modifies config.toml; upgrade should silently update it.
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v2,
         root.path(),
@@ -825,7 +825,7 @@ async fn test_upgrade_silently_preserves_config_when_default_unchanged() {
     )
     .await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -833,7 +833,7 @@ async fn test_upgrade_silently_preserves_config_when_default_unchanged() {
     let wnew_path = root.path().join("etc/app/config.toml.wnew");
     std::fs::write(&config_path, "user-custom-config").unwrap();
 
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v2,
         root.path(),
@@ -888,7 +888,7 @@ async fn test_install_and_upgrade_silent_when_live_config_matches_incoming() {
     std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
     std::fs::write(&config_path, "default-v1").unwrap();
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
     assert_eq!(std::fs::read_to_string(&config_path).unwrap(), "default-v1");
@@ -899,7 +899,7 @@ async fn test_install_and_upgrade_silent_when_live_config_matches_incoming() {
 
     // User manually updates config to match v2 before upgrading.
     std::fs::write(&config_path, "default-v2").unwrap();
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v2,
         root.path(),
@@ -957,23 +957,23 @@ printf '%s' '{zzz}' > ${{STAGING_DIR}}/etc/app/zzz.conf
             let manifest = PlanManifest::from_file(&plan_dir.join("plan.toml")).unwrap();
             let build_tmp = tempfile::tempdir().unwrap();
             let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
-            let foundry = Foundry::new(config);
+            let foundry = Builder::new(config);
             let charge = foundry
                 .fetch(&manifest, plan_dir, FetchOptions::default())
                 .await
                 .unwrap();
             let result = foundry
-                .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+                .forge(&manifest, &charge, Path::new("/"), BuildOptions::default())
                 .await
                 .unwrap();
-            archive::create_part(&result.staging_dir, &manifest, &archive_dir, None).unwrap()
+            archive::create_package(&result.staging_dir, &manifest, &archive_dir, None).unwrap()
         }
     };
 
     let v1 = build_two_config("1.0.0", "default-v1", "z-v1").await;
     let v2 = build_two_config("2.0.0", "default-v2", "z-v2").await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -986,7 +986,7 @@ printf '%s' '{zzz}' > ${{STAGING_DIR}}/etc/app/zzz.conf
     std::fs::write(&zzz_path, "user-custom-zzz").unwrap();
     std::fs::create_dir(&zzz_wnew).unwrap();
 
-    let err = transaction::upgrade_part(
+    let err = transaction::upgrade_package(
         &db,
         &v2,
         root.path(),
@@ -1017,7 +1017,7 @@ async fn test_upgrade_cleans_obsolete_wnew_when_resolved_and_keeps_when_default_
     let v3 = build_part_archive(archives.path(), "app", "3.0.0", "default-v2", "b3", true).await;
     let v4 = build_part_archive(archives.path(), "app", "4.0.0", "default-v4", "b4", true).await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -1026,7 +1026,7 @@ async fn test_upgrade_cleans_obsolete_wnew_when_resolved_and_keeps_when_default_
     std::fs::write(&config_path, "user-custom").unwrap();
 
     // v1 -> v2: conflict creates .wnew
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v2,
         root.path(),
@@ -1040,7 +1040,7 @@ async fn test_upgrade_cleans_obsolete_wnew_when_resolved_and_keeps_when_default_
     assert_eq!(std::fs::read_to_string(&wnew_path).unwrap(), "default-v2");
 
     // v2 -> v3: default unchanged (still default-v2), user still has custom -> keep .wnew
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v3,
         root.path(),
@@ -1059,7 +1059,7 @@ async fn test_upgrade_cleans_obsolete_wnew_when_resolved_and_keeps_when_default_
 
     // User adopts default-v2 (or matches incoming) and upgrades v3 -> v4 -> obsolete .wnew removed
     std::fs::write(&config_path, "default-v2").unwrap();
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v4,
         root.path(),
@@ -1087,7 +1087,7 @@ async fn test_upgrade_preserves_user_symlink_config_and_writes_wnew() {
     let v1 = build_part_archive(archives.path(), "app", "1.0.0", "default-v1", "b1", true).await;
     let v2 = build_part_archive(archives.path(), "app", "2.0.0", "default-v2", "b2", true).await;
 
-    transaction::deploy_part(&db, &v1, root.path(), false, session(), ledger.path())
+    transaction::install_package(&db, &v1, root.path(), false, session(), ledger.path())
         .await
         .unwrap();
 
@@ -1098,7 +1098,7 @@ async fn test_upgrade_preserves_user_symlink_config_and_writes_wnew() {
     std::fs::remove_file(&config_path).unwrap();
     std::os::unix::fs::symlink(&dotfiles_target, &config_path).unwrap();
 
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &v2,
         root.path(),

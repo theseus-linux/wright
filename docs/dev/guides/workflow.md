@@ -53,7 +53,7 @@ review gate, not a follow-up ticket.
 | Folio manifest (`<name>.toml`) | [`docs/reference/folio-manifest.md`](../../reference/folio-manifest.md) |
 | Configuration key, default, or search path | [`docs/reference/configuration.md`](../../reference/configuration.md) |
 | Registry schema or a new migration | [`docs/reference/database-design.md`](../../reference/database-design.md) |
-| Build, charge, forge, seal, or cache behavior | [`docs/reference/build-mechanics.md`](../../reference/build-mechanics.md) and the relevant explanation page |
+| Fetch, build, package, or cache behavior | [`docs/reference/build-mechanics.md`](../../reference/build-mechanics.md) and the relevant explanation page |
 | On-disk layout or maintenance paths | [`docs/reference/local-inventory.md`](../../reference/local-inventory.md) |
 | Crate boundaries or execution topology | New/amended ADR and [`architecture.md`](../standards/architecture.md) |
 | Contributor build or test workflow | [`contributing.md`](contributing.md) |

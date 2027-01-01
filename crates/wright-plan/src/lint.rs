@@ -53,7 +53,7 @@ pub fn lint_source_inputs(manifest: &PlanManifest) -> Vec<LintDiagnostic> {
     for (idx, source) in manifest.sources.entries.iter().enumerate() {
         let (code, message, help) = match source {
             Source::Http(http) => {
-                // Charge compares the digest as a literal lowercase string.
+                // Fetcher compares the digest as a literal lowercase string.
                 if http.sha256.len() == 64
                     && http
                         .sha256

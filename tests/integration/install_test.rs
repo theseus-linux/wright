@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
+use wright::builder::{BuildOptions, Builder, FetchOptions};
 use wright::cli::common::Context;
 use wright::cli::install::{self, InstallArgs};
 use wright::config::GlobalConfig;
 use wright::database::InstalledDb;
 use wright::database::SessionContext;
-use wright::foundry::{FetchOptions, ForgeOptions, Foundry};
-use wright::part::archive;
-use wright::part::store::LocalPartStore;
+use wright::package::archive;
+use wright::package::store::LocalPackageStore;
 use wright::plan::manifest::{OutputConfig, PlanManifest};
 use wright::transaction;
 
@@ -28,19 +28,19 @@ async fn build_hello_archive() -> PathBuf {
     let build_tmp = tempfile::tempdir().unwrap();
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     let charge = foundry
         .fetch(&manifest, plan_dir.as_ref(), FetchOptions::default())
         .await
         .unwrap();
     let result = foundry
-        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+        .forge(&manifest, &charge, Path::new("/"), BuildOptions::default())
         .await
         .unwrap();
 
     let output_dir = tempfile::tempdir().unwrap();
     let archive =
-        archive::create_part(&result.staging_dir, &manifest, output_dir.path(), None).unwrap();
+        archive::create_package(&result.staging_dir, &manifest, output_dir.path(), None).unwrap();
 
     // Copy to persistent temp location
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -127,7 +127,8 @@ fn create_split_archive_from_manifest(
     let temp_output_dir = tempfile::tempdir().unwrap();
     let output_dir = output_dir.unwrap_or(temp_output_dir.path());
     let archive =
-        archive::create_part(part_dir.path(), &sub_manifest, output_dir, Some(manifest)).unwrap();
+        archive::create_package(part_dir.path(), &sub_manifest, output_dir, Some(manifest))
+            .unwrap();
 
     if output_dir == temp_output_dir.path() {
         let version = manifest.metadata.version.as_deref().unwrap_or("noversion");
@@ -184,7 +185,7 @@ async fn test_end_to_end_install_query_remove() {
     let archive = build_hello_archive().await;
 
     // Deploy
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &archive,
         root.path(),
@@ -202,8 +203,8 @@ async fn test_end_to_end_install_query_remove() {
     let hello_bin = root.path().join("usr/bin/hello");
     assert!(hello_bin.exists());
 
-    // Query part in DB via list_parts (part-centric interface)
-    let parts = db.list_parts().await.unwrap();
+    // Query part in DB via list_packages (part-centric interface)
+    let parts = db.list_packages().await.unwrap();
     assert_eq!(parts.len(), 1);
     let part = &parts[0];
     assert_eq!(part.name, "hello");
@@ -216,13 +217,13 @@ async fn test_end_to_end_install_query_remove() {
     assert!(files.iter().any(|f| f.path == "/usr/bin/hello"));
 
     // Verify integrity
-    let issues = transaction::verify_part(&db, "hello", root.path())
+    let issues = transaction::verify_package(&db, "hello", root.path())
         .await
         .unwrap();
     assert!(issues.is_empty());
 
     // Remove
-    transaction::remove_part(
+    transaction::remove_package(
         &db,
         "hello",
         root.path(),
@@ -239,8 +240,8 @@ async fn test_end_to_end_install_query_remove() {
     assert!(!hello_bin.exists());
 
     // Verify DB is clean
-    assert!(db.get_part("hello").await.unwrap().is_none());
-    assert!(db.list_parts().await.unwrap().is_empty());
+    assert!(db.get_package("hello").await.unwrap().is_none());
+    assert!(db.list_packages().await.unwrap().is_empty());
 
     let _ = std::fs::remove_file(&archive);
 }
@@ -249,11 +250,11 @@ async fn test_end_to_end_install_query_remove() {
 async fn test_install_accepts_same_revision_split_outputs() {
     let db = InstalledDb::open_in_memory().await.unwrap();
     let root = tempfile::tempdir().unwrap();
-    let part_store = LocalPartStore::new();
+    let part_store = LocalPackageStore::new();
     let x = build_split_archive("1.0.0", "x");
     let y = build_split_archive("1.0.0", "y");
 
-    let results = transaction::deploy_parts(
+    let results = transaction::install_packages(
         &db,
         &[x.clone(), y.clone()],
         root.path(),
@@ -274,8 +275,8 @@ async fn test_install_accepts_same_revision_split_outputs() {
     assert_eq!(results["split-plan"].outcome.label(), "installed");
     let plan = db.get_plan("split-plan").await.unwrap().unwrap();
     assert_eq!(plan.version, "1.0.0");
-    assert!(db.get_part("x").await.unwrap().is_some());
-    assert!(db.get_part("y").await.unwrap().is_some());
+    assert!(db.get_package("x").await.unwrap().is_some());
+    assert!(db.get_package("y").await.unwrap().is_some());
 
     let _ = std::fs::remove_file(&x);
     let _ = std::fs::remove_file(&y);
@@ -286,17 +287,17 @@ async fn test_install_command_resolves_plan_name_to_all_outputs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("root");
     let plans_dir = temp.path().join("plans");
-    let parts_dir = temp.path().join("parts");
+    let packages_dir = temp.path().join("parts");
     let state_dir = temp.path().join("state");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&plans_dir).unwrap();
-    std::fs::create_dir_all(&parts_dir).unwrap();
+    std::fs::create_dir_all(&packages_dir).unwrap();
     std::fs::create_dir_all(&state_dir).unwrap();
 
     write_split_plan(&plans_dir, "1.0.0");
     let manifest = split_manifest("1.0.0");
-    let x_archive = create_split_archive_from_manifest(&manifest, "x", Some(&parts_dir));
-    let y_archive = create_split_archive_from_manifest(&manifest, "y", Some(&parts_dir));
+    let x_archive = create_split_archive_from_manifest(&manifest, "x", Some(&packages_dir));
+    let y_archive = create_split_archive_from_manifest(&manifest, "y", Some(&packages_dir));
     assert_eq!(
         x_archive.file_name().and_then(|name| name.to_str()),
         Some("x-1.0.0-1-x86_64.wright.tar.zst")
@@ -309,13 +310,14 @@ async fn test_install_command_resolves_plan_name_to_all_outputs() {
     let db_path = state_dir.join("wright.db");
     let mut config = GlobalConfig::default().rooted_for_target(temp.path());
     config.general.plans_dir = plans_dir;
-    config.general.parts_dir = parts_dir;
+    config.general.packages_dir = packages_dir;
     config.general.db_path = db_path.clone();
-    config.build.forge_dir = temp.path().join("build");
+    config.build.work_dir = temp.path().join("build");
 
     let cmd = InstallArgs {
         binary: false,
         prefer_binary: false,
+        package_set: None,
         targets: vec!["split-plan".to_string()],
         deps: None,
         deps_depth: None,
@@ -334,8 +336,8 @@ async fn test_install_command_resolves_plan_name_to_all_outputs() {
     assert!(root.join("usr/bin/y").exists());
 
     let db = InstalledDb::open(&db_path).await.unwrap();
-    assert!(db.get_part("x").await.unwrap().is_some());
-    assert!(db.get_part("y").await.unwrap().is_some());
+    assert!(db.get_package("x").await.unwrap().is_some());
+    assert!(db.get_package("y").await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -343,28 +345,29 @@ async fn test_install_rejects_outdated_target_and_points_at_upgrade() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("root");
     let plans_dir = temp.path().join("plans");
-    let parts_dir = temp.path().join("parts");
+    let packages_dir = temp.path().join("parts");
     let state_dir = temp.path().join("state");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&plans_dir).unwrap();
-    std::fs::create_dir_all(&parts_dir).unwrap();
+    std::fs::create_dir_all(&packages_dir).unwrap();
     std::fs::create_dir_all(&state_dir).unwrap();
 
     write_split_plan(&plans_dir, "1.0.0");
     let manifest = split_manifest("1.0.0");
-    create_split_archive_from_manifest(&manifest, "x", Some(&parts_dir));
-    create_split_archive_from_manifest(&manifest, "y", Some(&parts_dir));
+    create_split_archive_from_manifest(&manifest, "x", Some(&packages_dir));
+    create_split_archive_from_manifest(&manifest, "y", Some(&packages_dir));
 
     let db_path = state_dir.join("wright.db");
     let mut config = GlobalConfig::default().rooted_for_target(temp.path());
     config.general.plans_dir = plans_dir.clone();
-    config.general.parts_dir = parts_dir;
+    config.general.packages_dir = packages_dir;
     config.general.db_path = db_path.clone();
-    config.build.forge_dir = temp.path().join("build");
+    config.build.work_dir = temp.path().join("build");
 
     let install_args = || InstallArgs {
         binary: false,
         prefer_binary: false,
+        package_set: None,
         targets: vec!["split-plan".to_string()],
         deps: None,
         deps_depth: None,
@@ -406,11 +409,11 @@ async fn test_install_rejects_outdated_target_and_points_at_upgrade() {
 async fn test_install_rejects_mixed_split_plan_revisions() {
     let db = InstalledDb::open_in_memory().await.unwrap();
     let root = tempfile::tempdir().unwrap();
-    let part_store = LocalPartStore::new();
+    let part_store = LocalPackageStore::new();
     let x = build_split_archive("1.0.0", "x");
     let y = build_split_archive("2.0.0", "y");
 
-    let err = transaction::deploy_parts(
+    let err = transaction::install_packages(
         &db,
         &[x.clone(), y.clone()],
         root.path(),
@@ -428,7 +431,7 @@ async fn test_install_rejects_mixed_split_plan_revisions() {
     .unwrap_err();
 
     assert!(err.to_string().contains("mixed revisions"));
-    assert!(db.list_parts().await.unwrap().is_empty());
+    assert!(db.list_packages().await.unwrap().is_empty());
 
     let _ = std::fs::remove_file(&x);
     let _ = std::fs::remove_file(&y);
@@ -438,11 +441,11 @@ async fn test_install_rejects_mixed_split_plan_revisions() {
 async fn test_install_rejects_revision_change_that_leaves_installed_outputs() {
     let db = InstalledDb::open_in_memory().await.unwrap();
     let root = tempfile::tempdir().unwrap();
-    let part_store = LocalPartStore::new();
+    let part_store = LocalPackageStore::new();
     let x_v1 = build_split_archive("1.0.0", "x");
     let y_v2 = build_split_archive("2.0.0", "y");
 
-    transaction::deploy_parts(
+    transaction::install_packages(
         &db,
         std::slice::from_ref(&x_v1),
         root.path(),
@@ -459,7 +462,7 @@ async fn test_install_rejects_revision_change_that_leaves_installed_outputs() {
     .await
     .unwrap();
 
-    let err = transaction::deploy_parts(
+    let err = transaction::install_packages(
         &db,
         std::slice::from_ref(&y_v2),
         root.path(),
@@ -478,8 +481,8 @@ async fn test_install_rejects_revision_change_that_leaves_installed_outputs() {
 
     assert!(err.to_string().contains("deployed output(s)"));
     assert!(err.to_string().contains("x"));
-    assert!(db.get_part("x").await.unwrap().is_some());
-    assert!(db.get_part("y").await.unwrap().is_none());
+    assert!(db.get_package("x").await.unwrap().is_some());
+    assert!(db.get_package("y").await.unwrap().is_none());
 
     let _ = std::fs::remove_file(&x_v1);
     let _ = std::fs::remove_file(&y_v2);
@@ -494,7 +497,7 @@ async fn test_successful_install_removes_rollback_journal() {
     let root = tempfile::tempdir().unwrap();
     let archive = build_hello_archive().await;
 
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &archive,
         root.path(),
@@ -524,7 +527,7 @@ async fn test_file_conflict_detection() {
     let archive = build_hello_archive().await;
 
     // Deploy first copy
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &archive,
         root.path(),
@@ -540,7 +543,7 @@ async fn test_file_conflict_detection() {
 
     // Try to deploy again — should fail because the part is already installed
     let ledger = tempfile::tempdir().unwrap();
-    let result = transaction::deploy_part(
+    let result = transaction::install_package(
         &db,
         &archive,
         root.path(),
@@ -562,7 +565,7 @@ async fn test_verify_detects_modification() {
     let root = tempfile::tempdir().unwrap();
     let archive = build_hello_archive().await;
 
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &archive,
         root.path(),
@@ -579,7 +582,7 @@ async fn test_verify_detects_modification() {
     // Tamper with installed file
     std::fs::write(root.path().join("usr/bin/hello"), b"tampered content").unwrap();
 
-    let issues = transaction::verify_part(&db, "hello", root.path())
+    let issues = transaction::verify_package(&db, "hello", root.path())
         .await
         .unwrap();
     assert!(!issues.is_empty());
@@ -594,7 +597,7 @@ async fn test_verify_detects_missing_file() {
     let root = tempfile::tempdir().unwrap();
     let archive = build_hello_archive().await;
 
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &archive,
         root.path(),
@@ -611,7 +614,7 @@ async fn test_verify_detects_missing_file() {
     // Delete installed file
     std::fs::remove_file(root.path().join("usr/bin/hello")).unwrap();
 
-    let issues = transaction::verify_part(&db, "hello", root.path())
+    let issues = transaction::verify_package(&db, "hello", root.path())
         .await
         .unwrap();
     assert!(!issues.is_empty());
@@ -626,7 +629,7 @@ async fn test_list_installed_parts() {
     let root = tempfile::tempdir().unwrap();
     let archive = build_hello_archive().await;
 
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &archive,
         root.path(),
@@ -640,18 +643,18 @@ async fn test_list_installed_parts() {
     .await
     .unwrap();
 
-    // list_parts returns all installed parts with plan metadata
-    let results = db.list_parts().await.unwrap();
+    // list_packages returns all installed parts with plan metadata
+    let results = db.list_packages().await.unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].name, "hello");
 
-    // get_part returns a single part
-    let part = db.get_part("hello").await.unwrap();
+    // get_package returns a single part
+    let part = db.get_package("hello").await.unwrap();
     assert!(part.is_some());
     assert_eq!(part.unwrap().name, "hello");
 
     // Nonexistent part
-    let part = db.get_part("nonexistent").await.unwrap();
+    let part = db.get_package("nonexistent").await.unwrap();
     assert!(part.is_none());
 
     let _ = std::fs::remove_file(&archive);
@@ -661,13 +664,13 @@ async fn test_list_installed_parts() {
 async fn test_upgrade_retires_stale_outputs_and_cleans_files() {
     let db = InstalledDb::open_in_memory().await.unwrap();
     let root = tempfile::tempdir().unwrap();
-    let part_store = LocalPartStore::new();
+    let part_store = LocalPackageStore::new();
 
     let x_v1 = build_split_archive("1.0.0", "x");
     let y_v1 = build_split_archive("1.0.0", "y");
 
     // Initially deploy split-plan v1 with both x and y
-    transaction::deploy_parts(
+    transaction::install_packages(
         &db,
         &[x_v1.clone(), y_v1.clone()],
         root.path(),
@@ -684,8 +687,8 @@ async fn test_upgrade_retires_stale_outputs_and_cleans_files() {
     .await
     .unwrap();
 
-    assert!(db.get_part("x").await.unwrap().is_some());
-    assert!(db.get_part("y").await.unwrap().is_some());
+    assert!(db.get_package("x").await.unwrap().is_some());
+    assert!(db.get_package("y").await.unwrap().is_some());
     assert!(root.path().join("usr/bin/x").exists());
     assert!(root.path().join("usr/bin/y").exists());
 
@@ -716,7 +719,7 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/x
     let x_v2 = create_split_archive_from_manifest(&v2_manifest, "x", None);
 
     // Deploy v2 batch containing only x
-    transaction::deploy_parts(
+    transaction::install_packages(
         &db,
         std::slice::from_ref(&x_v2),
         root.path(),
@@ -735,7 +738,7 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/x
 
     // Verify x is upgraded to 2.0.0
     let x_part = db
-        .get_part("x")
+        .get_package("x")
         .await
         .unwrap()
         .expect("x should be installed");
@@ -748,13 +751,13 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/x
     assert!(root.path().join("usr/bin/x").exists());
 
     // Verify y was automatically retired: unregistered from db and its files deleted with zero leftovers
-    assert!(db.get_part("y").await.unwrap().is_none());
+    assert!(db.get_package("y").await.unwrap().is_none());
     assert!(
         !root.path().join("usr/bin/y").exists(),
         "stale output file /usr/bin/y must be cleaned up"
     );
 
-    let plan_parts = db.get_parts_by_plan("split-plan").await.unwrap();
+    let plan_parts = db.get_packages_by_plan("split-plan").await.unwrap();
     assert_eq!(plan_parts.len(), 1);
     assert_eq!(plan_parts[0].name, "x");
 
@@ -767,11 +770,11 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/x
 async fn test_upgrade_with_replaces_cleans_replaced_part() {
     let db = InstalledDb::open_in_memory().await.unwrap();
     let root = tempfile::tempdir().unwrap();
-    let part_store = LocalPartStore::new();
+    let part_store = LocalPackageStore::new();
 
     let x_v1 = build_split_archive("1.0.0", "x");
 
-    transaction::deploy_parts(
+    transaction::install_packages(
         &db,
         std::slice::from_ref(&x_v1),
         root.path(),
@@ -788,7 +791,7 @@ async fn test_upgrade_with_replaces_cleans_replaced_part() {
     .await
     .unwrap();
 
-    assert!(db.get_part("x").await.unwrap().is_some());
+    assert!(db.get_package("x").await.unwrap().is_some());
     assert!(root.path().join("usr/bin/x").exists());
 
     // In v2, output is renamed to 'z', which declares replaces = ["x"]
@@ -819,7 +822,7 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/z
 
     let z_v2 = create_split_archive_from_manifest(&v2_manifest, "z", None);
 
-    transaction::deploy_parts(
+    transaction::install_packages(
         &db,
         std::slice::from_ref(&z_v2),
         root.path(),
@@ -836,11 +839,11 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/z
     .await
     .unwrap();
 
-    assert!(db.get_part("z").await.unwrap().is_some());
+    assert!(db.get_package("z").await.unwrap().is_some());
     assert!(root.path().join("usr/bin/z").exists());
 
     // x is cleanly removed
-    assert!(db.get_part("x").await.unwrap().is_none());
+    assert!(db.get_package("x").await.unwrap().is_none());
     assert!(!root.path().join("usr/bin/x").exists());
 
     let _ = std::fs::remove_file(&x_v1);
@@ -851,12 +854,12 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/z
 async fn test_upgrade_stale_output_retirement_blocked_by_dependents_without_force() {
     let db = InstalledDb::open_in_memory().await.unwrap();
     let root = tempfile::tempdir().unwrap();
-    let part_store = LocalPartStore::new();
+    let part_store = LocalPackageStore::new();
 
     let x_v1 = build_split_archive("1.0.0", "x");
     let y_v1 = build_split_archive("1.0.0", "y");
 
-    transaction::deploy_parts(
+    transaction::install_packages(
         &db,
         &[x_v1.clone(), y_v1.clone()],
         root.path(),
@@ -899,7 +902,7 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/dep-app
     .unwrap();
 
     let dep_archive = create_split_archive_from_manifest(&dep_m, "dep-app", None);
-    transaction::deploy_parts(
+    transaction::install_packages(
         &db,
         std::slice::from_ref(&dep_archive),
         root.path(),
@@ -941,7 +944,7 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/x
     let x_v2 = create_split_archive_from_manifest(&v2_manifest, "x", None);
 
     // Deploying without force should fail because 'dep-app' depends on 'y'
-    let err = transaction::deploy_parts(
+    let err = transaction::install_packages(
         &db,
         std::slice::from_ref(&x_v2),
         root.path(),
@@ -962,7 +965,7 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/x
     assert!(err.to_string().contains("dep-app"));
 
     // Deploying WITH force = true should succeed and retire 'y'
-    transaction::deploy_parts(
+    transaction::install_packages(
         &db,
         std::slice::from_ref(&x_v2),
         root.path(),
@@ -979,7 +982,7 @@ install -Dm755 /bin/sh ${STAGING_DIR}/usr/bin/x
     .await
     .unwrap();
 
-    assert!(db.get_part("y").await.unwrap().is_none());
+    assert!(db.get_package("y").await.unwrap().is_none());
     assert!(!root.path().join("usr/bin/y").exists());
 
     let _ = std::fs::remove_file(&x_v1);

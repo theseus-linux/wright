@@ -21,7 +21,7 @@ pub async fn execute_plan(
     };
     let mut checksums = std::collections::BTreeSet::new();
     for part in target.parts() {
-        let checksum = match db.get_part_source(&part.name).await? {
+        let checksum = match db.get_package_source(&part.name).await? {
             Some(delivery) => delivery.plan_checksum,
             None => db
                 .get_plan_by_id(part.plan_id)
@@ -40,12 +40,12 @@ pub async fn execute_plan(
 }
 
 pub fn execute_archive(path: &Path, json: bool) -> Result<()> {
-    let info = wright_part::archive::read_partinfo(path)?;
+    let info = wright_package::archive::read_pkginfo(path)?;
     let checksum = info
         .provenance
         .and_then(|p| p.plan_checksum)
         .ok_or_else(|| WrightError::ValidationError("archive lacks a plan checksum".into()))?;
-    let source = wright_part::archive::read_archive_plansrc(path)?.ok_or_else(|| {
+    let source = wright_package::archive::read_archive_plansrc(path)?.ok_or_else(|| {
         WrightError::ValidationError("archive lacks a .PLANSRC plan snapshot".into())
     })?;
     print_snapshot(&info.plan.name, &checksum, &source, json)
@@ -85,8 +85,8 @@ fn plan_snapshot(
 ) -> Result<(String, String)> {
     let checksum = checksum.ok_or_else(|| {
         WrightError::ValidationError(format!(
-            "plan '{}' has no recorded provenance (parts sealed before ADR-0023); \
-             rebuild and re-deploy to record one",
+            "plan '{}' has no recorded provenance (packages built before ADR-0023); \
+             rebuild and reinstall to record one",
             name
         ))
     })?;
@@ -94,8 +94,8 @@ fn plan_snapshot(
     let source =
         wright_ledger::plan_snapshot_source(ledger_dir, name, &checksum).ok_or_else(|| {
             WrightError::ValidationError(format!(
-                "no plan-source snapshot recorded for '{}' (parts sealed before ADR-0033); \
-                 rebuild and re-deploy to record one",
+                "no plan-source snapshot recorded for '{}' (packages built before ADR-0033); \
+                 rebuild and reinstall to record one",
                 name
             ))
         })?;
@@ -112,7 +112,7 @@ mod tests {
         let plan = db
             .get_plan(name)
             .await?
-            .ok_or_else(|| WrightError::PartNotFound(name.into()))?;
+            .ok_or_else(|| WrightError::PackageNotFound(name.into()))?;
         plan_snapshot(ledger, name, plan.plan_checksum)
     }
 
@@ -168,7 +168,11 @@ mod tests {
         let db = InstalledDb::open_in_memory().await.unwrap();
         let ledger = tempfile::tempdir().unwrap();
         let err = lookup(&db, ledger.path(), "ghost").await.unwrap_err();
-        assert!(matches!(err, WrightError::PartNotFound(_)), "got: {}", err);
+        assert!(
+            matches!(err, WrightError::PackageNotFound(_)),
+            "got: {}",
+            err
+        );
     }
 
     #[tokio::test]

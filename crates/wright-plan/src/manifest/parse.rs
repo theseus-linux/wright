@@ -474,7 +474,7 @@ arch = ["x86_64", "aarch64"]
             assert_eq!(x86.metadata.arch, "x86_64");
             assert_eq!(arm.plan_source.as_ref(), Some(&recipe));
             assert_eq!(arm.plan_checksum, x86.plan_checksum);
-            assert_ne!(arm.part_filename(), x86.part_filename());
+            assert_ne!(arm.package_filename(), x86.package_filename());
             assert!(PlanManifest::from_file_for_arch(&path, "riscv64").is_err());
             for invalid in ["[]", r#"["x86_64", "x86_64"]"#, r#"["any"]"#, r#""../tmp""#] {
                 let bad = recipe.replace(r#"["x86_64", "aarch64"]"#, invalid);

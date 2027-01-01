@@ -13,7 +13,7 @@ pub async fn execute_history(db: &ReadOnlyDb, target: Option<&str>, json: bool) 
                     "timestamp": r.timestamp.as_deref(),
                     "session_id": r.session_id.as_str(),
                     "command": r.command.as_str(),
-                    "part": r.part_name.as_str(),
+                    "package": r.package_name.as_str(),
                     "action": r.action.to_string(),
                     "old_version": r.old_version.as_deref(),
                     "new_version": r.new_version.as_deref(),
@@ -43,7 +43,7 @@ pub async fn execute_history(db: &ReadOnlyDb, target: Option<&str>, json: bool) 
                 "{}  {:<9} {} {}{}",
                 r.timestamp.as_deref().unwrap_or_default(),
                 r.action,
-                r.part_name,
+                r.package_name,
                 version,
                 status
             );
@@ -79,7 +79,9 @@ async fn gather_history(db: &ReadOnlyDb, target: Option<&str>) -> Result<Vec<His
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_registry::database::{HistoryAction, HistoryStatus, InstalledDb, NewPart, NewPlan};
+    use wright_registry::database::{
+        HistoryAction, HistoryStatus, InstalledDb, NewPackage, NewPlan,
+    };
 
     async fn test_db() -> InstalledDb {
         InstalledDb::open_in_memory().await.unwrap()
@@ -94,7 +96,7 @@ mod tests {
             .await
             .unwrap();
         for output in outputs {
-            db.insert_part(NewPart {
+            db.insert_package(NewPackage {
                 name: output,
                 plan_id,
                 ..Default::default()
@@ -104,11 +106,11 @@ mod tests {
         }
     }
 
-    async fn add_history(db: &InstalledDb, part_name: &str) {
+    async fn add_history(db: &InstalledDb, package_name: &str) {
         db.record_history(
             "session-1",
-            &format!("install {}", part_name),
-            part_name,
+            &format!("install {}", package_name),
+            package_name,
             HistoryAction::Install,
             None,
             Some("1.0.0"),
@@ -122,7 +124,7 @@ mod tests {
     }
 
     fn part_names(records: &[HistoryRecord]) -> Vec<&str> {
-        let mut names: Vec<&str> = records.iter().map(|r| r.part_name.as_str()).collect();
+        let mut names: Vec<&str> = records.iter().map(|r| r.package_name.as_str()).collect();
         names.sort_unstable();
         names
     }

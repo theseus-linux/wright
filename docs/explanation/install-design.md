@@ -2,14 +2,14 @@
 
 ## Purpose
 
-`wright install` is not just a thin wrapper around `wright build --seal` and direct archive deployment.
+`wright install` is not just a thin wrapper around `wright build --package` and direct archive installation.
 It is Wright's high-level convergence command: given plan names or plan paths,
 it moves the live system toward the state described by the current plan tree.
 
 The lower-level modes remain important:
 
-- `wright build --seal` forges staging directories and seals archives from plans.
-- `wright install --no-build` (or `wright install <archive.wright.tar.zst>`) deploys sealed archives directly to the live system.
+- `wright build --package` builds staging directories and packages archives from plans (optionally into an exact `--package-set` directory).
+- `wright install --package-set <DIR>`, `wright install --no-build`, or `wright install <archive.wright.tar.zst>` installs pre-built archives directly to the live system.
 
 `wright install` exists because day-to-day maintenance usually wants one higher
 level policy:
@@ -68,10 +68,10 @@ unrelated installed software.
 
 ### Parts-Dir Is Inventory, Not a Build Cache
 
-`wright install` does not use the mere existence of an archive in `parts_dir`
+`wright install` does not use the mere existence of an archive in `packages_dir`
 to skip work.
 
-- `parts_dir` is the hand-off between seal and deploy, and the inventory that
+- `packages_dir` is the hand-off between package and install, and the inventory that
   direct archive deploys and `wright db repair` consult. It is not consulted to decide
   whether to build.
 - Reuse of prior work lives in two content-addressed layers only: the charge
@@ -98,7 +98,7 @@ unverifiable caches, rebuilds the selected plans from freshly fetched sources,
 and denies every derived reuse (charge marker, forge checkpoints, staging cache,
 layers, CAS lookup, deploy hash-skip). A pinned `http` entry whose bytes match
 its declared `sha256` is an input, not a cache, and is kept. It never deletes
-`parts_dir` archives. The purge is staged and journaled under `<db
+`packages_dir` archives. The purge is staged and journaled under `<db
 parent>/purge/`, so a crash restores or finalizes it before the next cache
 decision. `--force` and `--fresh` keep their existing meanings; neither is
 redefined by the new mode.
@@ -158,31 +158,31 @@ resolution preview ([ADR-0068](../adr/0068-compact-ledger-and-live-deck-cli.md))
 
 - plan name
 - version-release
-- execution range (`fetch..deploy`, `compile..deploy`, `seal..deploy`, `deploy`, etc.)
+- execution range (`fetch..install`, `compile..install`, `package..install`, `install`, etc.)
 - causal origin (blank or `plan changed` for explicit targets, `<domain> dep of <parent>` for forward dependencies, etc.)
 
 Dry-run is therefore a plan inspection tool, not only a yes/no preview.
 
-### 5. Fetch, Build, Seal, and Deploy Per Wave
+### 5. Fetch, Build, Package, and Install Per Wave
 
 For every batch:
 
-1. fetch and build each non-CAS task in the batch in parallel (`Foundry::fetch` → `Foundry::forge`)
-2. seal all completed non-bootstrap plans in the batch (`seal::package_manifest`, including `Mold::slice`)
+1. fetch and build each non-CAS task in the batch in parallel (`Builder::fetch` → `Builder::forge`)
+2. package all completed non-bootstrap plans in the batch (`package::package_manifest`, including `Mold::slice`)
 3. deduplicate archive paths within the batch
-4. deploy that batch onto the live system
+4. install that batch onto the live system
 
 This wave-by-wave installation model is the defining behavior of `install`.
 
-#### Why the entire batch is sealed and deployed together
+#### Why the entire batch is packaged and installed together
 
 Within a single batch, all tasks are forged in parallel against the **same
-system state** — the state left by the previous fully-deployed wave.  If a
-task were sealed and deployed as soon as it finished compiling, the live
+system state** — the state left by the previous fully-installed wave.  If a
+task were packaged and installed as soon as it finished compiling, the live
 system would change while other tasks in the same batch were still building.
 Those later tasks would then observe a partially-updated system, breaking the
 guarantee that every task in a batch sees a consistent snapshot of its
-dependencies.  Batch-level seal and deploy preserves this consistency:
+dependencies.  Batch-level package and install preserves this consistency:
 either the whole wave succeeds and the system advances atomically, or none
 of it is deployed and the system remains unchanged.
 
@@ -223,7 +223,7 @@ promotion.
 `wright install` is intentionally not:
 
 - a replacement for deep reverse-dependency rebuild workflows
-- a hidden alias for `wright build --seal && wright install --no-build`
+- a hidden alias for `wright build --package && wright install --no-build`
 - a global rollback boundary across all dependency waves
 - a fully user-programmable policy engine
 
@@ -235,8 +235,8 @@ explicitly.
 
 Use this rule of thumb:
 
-- use `wright build` when you want staging directories (`staging/`); add `--seal` when you also want sliced `outputs/` and `.wright.tar.zst` archives ([ADR-0072](../adr/0072-flat-delivery-pipeline-and-seal-owned-slicing.md))
-- use `wright install --no-build` or `wright install <archive.wright.tar.zst>` when you already have archives and want to deploy them without building
+- use `wright build` when you want staging directories (`staging/`); add `--package` when you also want sliced `outputs/` and `.wright.tar.zst` archives, or `--package --package-set <DIR>` for an exact handoff ([ADR-0072](../adr/0072-flat-delivery-pipeline-and-seal-owned-slicing.md))
+- use `wright install --package-set <DIR>`, `wright install --no-build`, or `wright install <archive.wright.tar.zst>` when you already have archives and want to install them without building
 - use `wright install` when you want to install new plans and their missing
   dependencies; use `wright upgrade` to update already-installed plans and
   rebuild affected reverse dependents

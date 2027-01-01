@@ -54,7 +54,7 @@ pub async fn execute_provide(
     let count = entries.len();
     for (n, v) in entries {
         crate::cli_action!("provide", "{} {}", n, v);
-        db.provide_part(&n, &v)
+        db.provide_package(&n, &v)
             .await
             .map_err(|e| WrightError::DatabaseError(format!("providing {}: {:#}", n, e)))?;
     }

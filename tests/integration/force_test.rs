@@ -1,5 +1,5 @@
 use wright::config::GlobalConfig;
-use wright::database::{InstalledDb, NewPart, NewPlan, Origin};
+use wright::database::{InstalledDb, NewPackage, NewPlan, Origin};
 use wright::resolve::{MatchPolicy, ResolveOptions, resolve_build_set};
 
 #[tokio::test]
@@ -21,10 +21,10 @@ async fn test_apply_force_always_includes_explicit_targets() {
         .await
         .unwrap();
     // 1. Simulate a part 'a' already installed
-    db.insert_part(NewPart {
+    db.insert_package(NewPackage {
         name: "a",
         plan_id,
-        part_hash: Some("oldhash"),
+        package_hash: Some("oldhash"),
         deploy_scripts: None,
         origin: Origin::Manual,
     })

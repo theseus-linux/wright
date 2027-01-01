@@ -28,12 +28,6 @@ script = "make"
 script = "make DESTDIR=$STAGING_DIR install"
 ```
 
-## Fetch Checksums Automatically
-
-```bash
-wright build zlib --checksum
-```
-
 ## Build
 
 ```bash
@@ -72,7 +66,7 @@ To run a normal build from the start but stop after a stage so you can inspect t
 
 ```bash
 wright build mypart --until-stage=staging
-# Inspect /var/tmp/wright/workshop/mypart-<version>/staging/
+# Inspect /var/tmp/wright/work/mypart-<version>/staging/
 ```
 
 To iterate on a subset of stages and inspect the result:

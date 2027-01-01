@@ -2,17 +2,17 @@ use std::collections::HashMap;
 
 use crate::error::{Diagnostic, Result, WrightError};
 use crate::identify::{Identifier, resolve};
-use wright_registry::database::{Origin, PartWithPlan, ReadOnlyDb};
+use wright_registry::database::{Origin, PackageWithPlan, ReadOnlyDb};
 
 /// One `wright list` invocation.
 pub struct ListRequest<'a> {
-    /// Optional deployed target that narrows the row set before projection.
+    /// Optional installed target that narrows the row set before projection.
     pub target: Option<&'a str>,
     pub long: bool,
     pub filter: Option<&'a str>,
     pub json: bool,
     pub plan_only: bool,
-    pub part_only: bool,
+    pub package_only: bool,
 }
 
 pub async fn execute_list(db: &ReadOnlyDb, request: ListRequest<'_>) -> Result<()> {
@@ -57,9 +57,9 @@ pub async fn execute_list(db: &ReadOnlyDb, request: ListRequest<'_>) -> Result<(
         // instead of claiming the registry is empty.
         if request.filter.is_none() && request.target.is_none() {
             if request.plan_only {
-                crate::cli_output!("no plans deployed");
+                crate::cli_output!("no plans installed");
             } else {
-                crate::cli_output!("no parts deployed");
+                crate::cli_output!("no packages installed");
             }
         }
         return Ok(());
@@ -67,14 +67,14 @@ pub async fn execute_list(db: &ReadOnlyDb, request: ListRequest<'_>) -> Result<(
 
     let lines = if request.plan_only {
         format_plans(&unique_plans(&parts), request.long)
-    } else if request.part_only {
+    } else if request.package_only {
         format_parts(&parts, request.long)
     } else {
         let plan_counts =
             if request.target.is_none() && request.filter.unwrap_or("").trim().is_empty() {
                 plan_output_counts(&parts)
             } else {
-                plan_output_counts(&db.list_parts().await?)
+                plan_output_counts(&db.list_packages().await?)
             };
         format_targets(&parts, &plan_counts, request.long)
     };
@@ -86,13 +86,13 @@ pub async fn execute_list(db: &ReadOnlyDb, request: ListRequest<'_>) -> Result<(
 
 /// Resolve the optional target, apply the graph filter, and return the rows
 /// the projection renders.
-async fn select_parts(db: &ReadOnlyDb, request: &ListRequest<'_>) -> Result<Vec<PartWithPlan>> {
+async fn select_parts(db: &ReadOnlyDb, request: &ListRequest<'_>) -> Result<Vec<PackageWithPlan>> {
     let scoped_parts = match request.target {
         Some(target) => {
             let ident = Identifier::parse(target)?;
             let resolved = resolve(db, &ident).await.map_err(|error| match error {
-                WrightError::PartNotFound(message) => WrightError::diagnostic(
-                    Diagnostic::new(message).help("run `wright list` to see deployed targets"),
+                WrightError::PackageNotFound(message) => WrightError::diagnostic(
+                    Diagnostic::new(message).help("run `wright list` to see installed targets"),
                 ),
                 other => other,
             })?;
@@ -109,13 +109,13 @@ async fn select_parts(db: &ReadOnlyDb, request: &ListRequest<'_>) -> Result<Vec<
 
     let filter_str = request.filter.unwrap_or("").trim().to_lowercase();
     let mut parts = if filter_str == "provided" {
-        db.get_provided_parts().await?
+        db.get_provided_packages().await?
     } else if filter_str == "orphan" || filter_str == "orphans" {
-        db.get_orphan_parts().await?
+        db.get_orphan_packages().await?
     } else if filter_str == "leaf" || filter_str == "roots" || filter_str == "root" {
-        db.get_root_parts().await?
+        db.get_root_packages().await?
     } else {
-        let all = db.list_parts().await?;
+        let all = db.list_packages().await?;
         if filter_str.is_empty() {
             all
         } else {
@@ -149,7 +149,7 @@ struct PlanSummary<'a> {
 /// One entry per plan, ordered by plan name. A plan is dropped from the
 /// registry when its last part is removed, so the part list is the source
 /// of truth for which plans are deployed.
-fn unique_plans<'a>(parts: &'a [PartWithPlan]) -> Vec<PlanSummary<'a>> {
+fn unique_plans<'a>(parts: &'a [PackageWithPlan]) -> Vec<PlanSummary<'a>> {
     let mut plans: Vec<PlanSummary<'a>> = Vec::new();
     for part in parts {
         if plans.iter().any(|plan| plan.name == part.plan_name) {
@@ -175,7 +175,7 @@ fn ver_rel_arch(version: &str, release: i64, arch: &str) -> String {
     }
 }
 
-fn plan_output_counts(parts: &[PartWithPlan]) -> HashMap<String, usize> {
+fn plan_output_counts(parts: &[PackageWithPlan]) -> HashMap<String, usize> {
     let mut counts = HashMap::new();
     for part in parts {
         *counts.entry(part.plan_name.clone()).or_insert(0) += 1;
@@ -187,7 +187,7 @@ fn plan_output_counts(parts: &[PartWithPlan]) -> HashMap<String, usize> {
 /// to bare `plan` when the plan has exactly one deployed output sharing its own
 /// name (consistent with ADR-0063); keep `plan:output` for split plans and
 /// differently named outputs.
-fn format_target_id(part: &PartWithPlan, plan_counts: &HashMap<String, usize>) -> String {
+fn format_target_id(part: &PackageWithPlan, plan_counts: &HashMap<String, usize>) -> String {
     if part.plan_name == part.name && plan_counts.get(&part.plan_name).copied() == Some(1) {
         part.name.clone()
     } else {
@@ -198,7 +198,7 @@ fn format_target_id(part: &PartWithPlan, plan_counts: &HashMap<String, usize>) -
 /// Default view: target identifiers (`plan` for single-output same-named plans,
 /// `plan:output` for multi-output plans or differently named outputs).
 fn format_targets(
-    parts: &[PartWithPlan],
+    parts: &[PackageWithPlan],
     plan_counts: &HashMap<String, usize>,
     long: bool,
 ) -> Vec<String> {
@@ -264,7 +264,7 @@ fn format_plans(plans: &[PlanSummary<'_>], long: bool) -> Vec<String> {
 }
 
 /// Flat part names, one per line (pipe-friendly).
-fn format_parts(parts: &[PartWithPlan], long: bool) -> Vec<String> {
+fn format_parts(parts: &[PackageWithPlan], long: bool) -> Vec<String> {
     if !long {
         return parts.iter().map(|part| part.name.clone()).collect();
     }
@@ -312,7 +312,7 @@ fn format_parts(parts: &[PartWithPlan], long: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_registry::database::{InstalledDb, NewPart, NewPlan};
+    use wright_registry::database::{InstalledDb, NewPackage, NewPlan};
 
     async fn test_db() -> InstalledDb {
         InstalledDb::open_in_memory().await.unwrap()
@@ -330,7 +330,7 @@ mod tests {
             .await
             .unwrap();
         for output in outputs {
-            db.insert_part(NewPart {
+            db.insert_package(NewPackage {
                 name: output,
                 plan_id,
                 ..Default::default()
@@ -354,7 +354,7 @@ mod tests {
         add_plan(&db, "optics", "0.2.0", &["flux"]).await;
         add_plan(&db, "zlib", "1.3.1", &["zlib"]).await;
 
-        let parts = db.list_parts().await.unwrap();
+        let parts = db.list_packages().await.unwrap();
         let counts = plan_output_counts(&parts);
         let lines = format_targets(&parts, &counts, false);
         assert_eq!(
@@ -381,7 +381,7 @@ mod tests {
         )
         .await;
 
-        let all = db.list_parts().await.unwrap();
+        let all = db.list_packages().await.unwrap();
         let counts = plan_output_counts(&all);
         let narrowed = select_parts(&db, &request(Some("networkmanager:networkmanager"), None))
             .await
@@ -395,7 +395,7 @@ mod tests {
         let db = test_db().await;
         add_plan(&db, "zlib", "1.3.1", &["zlib"]).await;
 
-        let parts = db.list_parts().await.unwrap();
+        let parts = db.list_packages().await.unwrap();
         let counts = plan_output_counts(&parts);
         let lines = format_targets(&parts, &counts, true);
         assert_eq!(lines.len(), 1);
@@ -411,7 +411,7 @@ mod tests {
         add_plan(&db, "llvm", "20.1.0", &["clang", "lld"]).await;
         add_plan(&db, "zlib", "1.3.1", &["zlib"]).await;
 
-        let parts = db.list_parts().await.unwrap();
+        let parts = db.list_packages().await.unwrap();
         let lines = format_plans(&unique_plans(&parts), false);
         assert_eq!(lines, ["llvm", "zlib"]);
 
@@ -426,7 +426,7 @@ mod tests {
         add_plan(&db, "llvm", "20.1.0", &["clang", "lld"]).await;
         add_plan(&db, "zlib", "1.3.1", &["zlib"]).await;
 
-        let parts = db.list_parts().await.unwrap();
+        let parts = db.list_packages().await.unwrap();
         let lines = format_parts(&parts, false);
         assert_eq!(lines, ["clang", "lld", "zlib"]);
 
@@ -442,7 +442,7 @@ mod tests {
             filter,
             json: false,
             plan_only: false,
-            part_only: false,
+            package_only: false,
         }
     }
 
@@ -452,7 +452,7 @@ mod tests {
         add_plan(&db, "llvm", "20.1.0", &["clang", "lld"]).await;
 
         for json in [false, true] {
-            for (plan_only, part_only) in [(false, false), (true, false), (false, true)] {
+            for (plan_only, package_only) in [(false, false), (true, false), (false, true)] {
                 for long in [false, true] {
                     execute_list(
                         &db,
@@ -462,7 +462,7 @@ mod tests {
                             filter: None,
                             json,
                             plan_only,
-                            part_only,
+                            package_only,
                         },
                     )
                     .await
@@ -537,7 +537,7 @@ mod tests {
     #[tokio::test]
     async fn execute_list_on_empty_database_is_quiet() {
         let db = test_db().await;
-        for (plan_only, part_only) in [(false, false), (true, false), (false, true)] {
+        for (plan_only, package_only) in [(false, false), (true, false), (false, true)] {
             execute_list(
                 &db,
                 ListRequest {
@@ -546,7 +546,7 @@ mod tests {
                     filter: None,
                     json: false,
                     plan_only,
-                    part_only,
+                    package_only,
                 },
             )
             .await

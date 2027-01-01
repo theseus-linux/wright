@@ -9,7 +9,7 @@ use crate::error::Result;
 #[command(
     long_about = "Validate plan.toml syntax, schema, and dependency graph invariants statically.\n\n\
                   Purely static: never touches the installed-state database or live filesystem. \
-                  For live deployed-file checksum verification, use `wright doctor --verify`."
+                  For live installed-file checksum verification, use `wright doctor --verify`."
 )]
 pub struct LintArgs {
     /// Plan names, paths or @folios to validate (all plans if omitted)

@@ -15,8 +15,8 @@ use super::{
     SYNC_IN_PROGRESS_FILE, SyncState, apply_repo_non_interactive_defaults, read_sync_state,
     update_head, write_sync_state,
 };
+use crate::builder::fetch::git::os_str_from_bytes;
 use crate::error::{Result, WrightError};
-use crate::foundry::charge::git::os_str_from_bytes;
 
 const PREVIOUS: &str = "refs/wright-rollback/previous";
 
@@ -379,7 +379,7 @@ pub(super) fn activate(tmp: &TempDir, path: &Path, existing: bool) -> Result<()>
 
 /// Build an independent, deterministic Git baseline from the *generated*
 /// mirror. Never import host history, hooks, credentials or untracked files.
-pub(in crate::operations) fn seed_launch(
+pub(in crate::operations) fn seed_provision(
     path: &Path,
     sync: &RepoSyncConfig,
     mirror: impl FnOnce(&Path) -> Result<()>,
@@ -412,12 +412,12 @@ pub(in crate::operations) fn seed_launch(
             message: "Wright launch mirror\n".into(),
             extra_headers: Vec::new(),
         })
-        .map_err(|e| WrightError::context("cannot commit launch mirror", e))?
+        .map_err(|e| WrightError::context("cannot commit offline mirror", e))?
         .detach();
     repo.index_from_tree(&tree)
-        .map_err(|e| WrightError::context("cannot index launch mirror", e))?
+        .map_err(|e| WrightError::context("cannot index offline mirror", e))?
         .write(Default::default())
-        .map_err(|e| WrightError::context("cannot write launch index", e))?;
+        .map_err(|e| WrightError::context("cannot write offline mirror index", e))?;
     record(&repo, sync, current.as_ref(), commit, true)?;
     inspect(tmp.path(), false)?;
     if inspect(path, false)? != current {
@@ -464,7 +464,7 @@ fn write_tree(repo: &gix::Repository, dir: &Path) -> Result<gix::ObjectId> {
             (
                 mode,
                 repo.write_blob(bytes)
-                    .map_err(|e| WrightError::context("cannot write launch blob", e))?
+                    .map_err(|e| WrightError::context("cannot write offline mirror blob", e))?
                     .detach(),
             )
         };
@@ -477,7 +477,7 @@ fn write_tree(repo: &gix::Repository, dir: &Path) -> Result<gix::ObjectId> {
     entries.sort();
     Ok(repo
         .write_object(&gix::objs::Tree { entries })
-        .map_err(|e| WrightError::context("cannot write launch tree", e))?
+        .map_err(|e| WrightError::context("cannot write offline mirror tree", e))?
         .detach())
 }
 
@@ -494,7 +494,7 @@ mod tests {
         };
         let snapshot = |name: &str| {
             let path = temp.path().join(name);
-            seed_launch(&path, &sync, |root| {
+            seed_provision(&path, &sync, |root| {
                 fs::write(
                     root.join("repo.toml"),
                     "name = 'test'\nlayout = 'sharded-v1'\n",

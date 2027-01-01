@@ -110,7 +110,7 @@ pub fn lint_with_policy(
 ) -> Result<LintReport> {
     let plan_dirs = plan_search_dirs(config);
     let index = PlanIndex::discover(&plan_dirs)?;
-    let expanded = wright_part::folio::expand(targets, &folio_search_dirs(config))?;
+    let expanded = wright_package::folio::expand(targets, &folio_search_dirs(config))?;
     let selected: HashSet<PathBuf> = if targets.is_empty() {
         index.catalog()?.paths().map(plan_path).collect()
     } else {
@@ -246,7 +246,7 @@ fn folio_diagnostics(
 
     let mut diagnostics = Vec::new();
     for folio in index.catalog()?.folios() {
-        let manifest = match wright_part::folio::FolioManifest::load(&folio.path) {
+        let manifest = match wright_package::folio::FolioManifest::load(&folio.path) {
             Ok(manifest) => manifest,
             Err(e) => {
                 diagnostics.push(error(

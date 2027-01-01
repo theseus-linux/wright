@@ -21,8 +21,8 @@ pub(crate) use esp::check_esp;
 use index::{Catalog, Package};
 use wright_model::pipeline::format_plan_triple;
 use wright_model::version::Version;
-use wright_part::store::LocalPartStore;
-use wright_registry::database::{FileType, Origin, PartWithPlan, ReadOnlyDb};
+use wright_package::store::LocalPackageStore;
+use wright_registry::database::{FileType, Origin, PackageWithPlan, ReadOnlyDb};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -36,7 +36,12 @@ fn invalid(message: impl Into<String>) -> WrightError {
     WrightError::ValidationError(message.into())
 }
 
-fn compare(pkg: &Package, current: &PartWithPlan, arch: &str, transfer: bool) -> Result<Ordering> {
+fn compare(
+    pkg: &Package,
+    current: &PackageWithPlan,
+    arch: &str,
+    transfer: bool,
+) -> Result<Ordering> {
     if current.origin == Origin::External || current.plan_name != pkg.name || current.arch != arch {
         return Err(invalid(format!(
             "cannot replace external or foreign package {}",
@@ -52,7 +57,7 @@ fn compare(pkg: &Package, current: &PartWithPlan, arch: &str, transfer: bool) ->
     if order == Ordering::Equal
         && !transfer
         && (current.version != pkg.version
-            || current.part_hash.as_deref() != Some(pkg.sha256.as_str()))
+            || current.package_hash.as_deref() != Some(pkg.sha256.as_str()))
     {
         return Err(invalid(format!(
             "{} has different bytes at the same revision",
@@ -73,7 +78,7 @@ struct Selection {
 
 struct TargetState {
     db: Option<ReadOnlyDb>,
-    installed: BTreeMap<String, PartWithPlan>,
+    installed: BTreeMap<String, PackageWithPlan>,
     split: BTreeSet<String>,
 }
 
@@ -87,7 +92,7 @@ async fn inspect_target(config: &GlobalConfig, db_path: &Path) -> Result<TargetS
     let mut split = BTreeSet::new();
     if let Some(db) = &db {
         db.check_target_arch(&config.general.arch).await?;
-        for part in db.list_parts().await? {
+        for part in db.list_packages().await? {
             if part.name != part.plan_name {
                 split.insert(part.plan_name.clone());
             }
@@ -134,7 +139,7 @@ async fn resolve(
     let mut sources = BTreeMap::new();
     if let Some(db) = &db {
         for name in installed.keys() {
-            if let Some(source) = db.get_part_source(name).await? {
+            if let Some(source) = db.get_package_source(name).await? {
                 sources.insert(name.clone(), source);
             }
         }
@@ -189,7 +194,7 @@ async fn resolve(
             let previous = sources.get(&name);
             let from_source = previous.is_some_and(|s| s.kind == SourceKind::Source);
             let transfer = action == Action::Switch
-                && (follow_consumers || current.part_hash.as_ref() != Some(&pkg.sha256))
+                && (follow_consumers || current.package_hash.as_ref() != Some(&pkg.sha256))
                 && previous.is_some_and(|s| s.kind != SourceKind::Binary);
             let same_version = compare(pkg, current, arch, transfer)? == Ordering::Equal;
             // A legacy row can adopt a verified, identical part explicitly.
@@ -253,7 +258,7 @@ async fn resolve(
             changes.insert(name.clone(), "install");
         }
         if let Some(db) = &db {
-            let conflicts = db.find_conflicting_parts(&name).await?;
+            let conflicts = db.find_conflicting_packages(&name).await?;
             if !conflicts.is_empty() {
                 return Err(invalid(format!(
                     "{name} conflicts with {}",
@@ -271,7 +276,11 @@ async fn resolve(
 
 // Account files and fstab may have been changed by the installer. Never
 // silently replace those bytes, or update an EFI tree on the root partition.
-async fn local_changes(root: &Path, db: &ReadOnlyDb, part: &PartWithPlan) -> Result<Vec<String>> {
+async fn local_changes(
+    root: &Path,
+    db: &ReadOnlyDb,
+    part: &PackageWithPlan,
+) -> Result<Vec<String>> {
     let mut edits = Vec::new();
     let mut checked_esp = false;
     for file in db.get_files(part.id).await? {
@@ -797,7 +806,7 @@ pub async fn execute(
     config: &GlobalConfig,
     db_path: &Path,
     root: &Path,
-    store: &LocalPartStore,
+    store: &LocalPackageStore,
     dry_run: bool,
     yes: bool,
 ) -> Result<Outcome> {

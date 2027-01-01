@@ -24,7 +24,7 @@ impl SourceKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PartSource {
+pub struct PackageSource {
     pub kind: SourceKind,
     pub repo: Option<String>,
     /// Each output retains its own snapshot key across a partially committed
@@ -41,7 +41,7 @@ pub struct PartSource {
     pub snapshot: Option<String>,
 }
 
-impl PartSource {
+impl PackageSource {
     pub fn archive(arch: &str) -> Self {
         Self {
             kind: SourceKind::Archive,
@@ -57,27 +57,29 @@ impl PartSource {
     }
 
     pub(super) fn encode(&self) -> Result<String> {
-        serde_json::to_string(self).map_err(|e| WrightError::context("serialize part source", e))
+        serde_json::to_string(self).map_err(|e| WrightError::context("serialize package source", e))
     }
 }
 
 impl ReadOnlyDb {
     /// Legacy records and external placeholders have no delivery information.
-    pub async fn get_part_source(&self, name: &str) -> Result<Option<PartSource>> {
+    pub async fn get_package_source(&self, name: &str) -> Result<Option<PackageSource>> {
         if self.schema_version < 21 {
             return Ok(None);
         }
         let name = name.to_owned();
         self.read(move |conn| {
             let text: Option<String> = conn
-                .query_row("SELECT part_source FROM parts WHERE name=?1", [name], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    "SELECT package_source FROM packages WHERE name=?1",
+                    [name],
+                    |r| r.get(0),
+                )
                 .optional()?
                 .flatten();
             text.map(|s| {
                 serde_json::from_str(&s)
-                    .map_err(|e| WrightError::context("invalid installed part source", e))
+                    .map_err(|e| WrightError::context("invalid installed package source", e))
             })
             .transpose()
         })
@@ -88,7 +90,7 @@ impl ReadOnlyDb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database::{InstalledDb, NewPart, NewPlan, Origin, RebuiltPart, RebuiltPlan};
+    use crate::database::{InstalledDb, NewPackage, NewPlan, Origin, RebuiltPackage, RebuiltPlan};
     use std::collections::HashMap;
 
     #[tokio::test]
@@ -102,16 +104,16 @@ mod tests {
             })
             .await
             .unwrap();
-        let source = PartSource {
+        let source = PackageSource {
             kind: SourceKind::Binary,
             repo: Some("repo".into()),
-            ..PartSource::archive("x86_64")
+            ..PackageSource::archive("x86_64")
         };
-        db.insert_part_with_source(
-            NewPart {
+        db.insert_package_with_source(
+            NewPackage {
                 name: "demo",
                 plan_id,
-                part_hash: Some("v1"),
+                package_hash: Some("v1"),
                 ..Default::default()
             },
             Some(&source),
@@ -128,9 +130,9 @@ mod tests {
             source_checksums: vec![],
             wright_version: None,
             isolation: None,
-            parts: vec![RebuiltPart {
+            parts: vec![RebuiltPackage {
                 name: "demo".into(),
-                part_hash: Some("v1".into()),
+                package_hash: Some("v1".into()),
                 origin: Origin::Manual,
                 files: vec![],
                 dependencies: vec![],
@@ -141,11 +143,11 @@ mod tests {
         db.rebuild_registry(vec![plan.clone()], HashMap::new())
             .await
             .unwrap();
-        assert_eq!(db.get_part_source("demo").await.unwrap(), Some(source));
-        plan.parts[0].part_hash = Some("v2".into());
+        assert_eq!(db.get_package_source("demo").await.unwrap(), Some(source));
+        plan.parts[0].package_hash = Some("v2".into());
         db.rebuild_registry(vec![plan], HashMap::new())
             .await
             .unwrap();
-        assert_eq!(db.get_part_source("demo").await.unwrap(), None);
+        assert_eq!(db.get_package_source("demo").await.unwrap(), None);
     }
 }

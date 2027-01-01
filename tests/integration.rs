@@ -17,7 +17,6 @@ mod integration {
     mod install_pipeline_test;
     mod install_test;
     mod isolation_test;
-    mod launch_test;
     mod layering_test;
     #[cfg(target_os = "linux")]
     mod live_upgrade_test;
@@ -27,6 +26,7 @@ mod integration {
     mod permission_boundary_test;
     mod plan_repository_test;
     mod plan_snapshot_test;
+    mod provision_test;
     mod remove_test;
     mod support;
     mod sync_test;

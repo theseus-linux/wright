@@ -6,9 +6,9 @@ use wright_registry::database::ReadOnlyDb;
 
 #[derive(serde::Serialize)]
 struct Record {
-    part: String,
+    package: String,
     plan: String,
-    part_hash: Option<String>,
+    package_hash: Option<String>,
     plan_checksum: Option<String>,
     source_checksums: Option<Vec<String>>,
     kind: &'static str,
@@ -26,11 +26,11 @@ async fn records(db: &ReadOnlyDb, target: &str) -> Result<Vec<Record>> {
     let resolved = resolve(db, &Identifier::parse(target)?).await?;
     let mut records = Vec::new();
     for part in resolved.parts() {
-        let source = db.get_part_source(&part.name).await?;
+        let source = db.get_package_source(&part.name).await?;
         let plan = db
             .get_plan_by_id(part.plan_id)
             .await?
-            .ok_or_else(|| WrightError::PartNotFound(part.plan_name.clone()))?;
+            .ok_or_else(|| WrightError::PackageNotFound(part.plan_name.clone()))?;
         let kind = source.as_ref().map_or("unknown", |s| s.kind.as_str());
         let plan_checksum = match &source {
             Some(delivery) => delivery.plan_checksum.clone(),
@@ -42,11 +42,11 @@ async fn records(db: &ReadOnlyDb, target: &str) -> Result<Vec<Record>> {
             None
         };
         let source =
-            source.unwrap_or_else(|| wright_registry::database::PartSource::archive(&part.arch));
+            source.unwrap_or_else(|| wright_registry::database::PackageSource::archive(&part.arch));
         records.push(Record {
-            part: part.name.clone(),
+            package: part.name.clone(),
             plan: plan.name,
-            part_hash: part.part_hash.clone(),
+            package_hash: part.package_hash.clone(),
             plan_checksum,
             source_checksums,
             kind,
@@ -70,12 +70,12 @@ pub async fn execute_source(db: &ReadOnlyDb, target: &str, json: bool) -> Result
 /// A standalone archive can describe its recipe, but has no independently
 /// authenticated repository binding, channel, or release.
 pub fn execute_archive(path: &std::path::Path, json: bool) -> Result<()> {
-    let info = wright_part::archive::read_partinfo(path)?;
+    let info = wright_package::archive::read_pkginfo(path)?;
     let provenance = info.provenance.as_ref();
     let record = Record {
-        part: info.name,
+        package: info.name,
         plan: info.plan.name,
-        part_hash: Some(crate::util::checksum::sha256_file(path)?),
+        package_hash: Some(crate::util::checksum::sha256_file(path)?),
         plan_checksum: provenance.and_then(|p| p.plan_checksum.clone()),
         source_checksums: provenance.map(|p| p.source_checksums.clone()),
         kind: "archive",
@@ -102,7 +102,7 @@ fn print_records(records: Vec<Record>, json: bool) -> Result<()> {
         if i > 0 {
             crate::outln!("");
         }
-        crate::outln!("{:<14}  {}", "part", record.part);
+        crate::outln!("{:<14}  {}", "package", record.package);
         crate::outln!("{:<14}  {}", "plan", record.plan);
         crate::outln!("{:<14}  {}", "source", record.kind);
         if record.declared {
@@ -121,7 +121,7 @@ fn print_records(records: Vec<Record>, json: bool) -> Result<()> {
             ("release", &record.release),
             ("snapshot", &record.snapshot),
             ("plan_checksum", &record.plan_checksum),
-            ("part_hash", &record.part_hash),
+            ("package_hash", &record.package_hash),
         ] {
             if let Some(value) = value {
                 crate::outln!("{:<14}  {}", key, value);

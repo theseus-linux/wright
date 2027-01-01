@@ -71,7 +71,7 @@ use crate::database::{InstalledDb, ReadOnlyDb};
 #[cfg(with_handlers)]
 use crate::error::{Result, WrightError};
 #[cfg(with_handlers)]
-use crate::part::store::LocalPartStore;
+use crate::package::store::LocalPackageStore;
 #[cfg(with_handlers)]
 use crate::util::lock::ProcessLock;
 
@@ -151,7 +151,7 @@ impl<'a> Context<'a> {
             .map_err(|e| WrightError::context("failed to open database", e))
     }
 
-    pub fn part_store(&self) -> Result<LocalPartStore> {
+    pub fn part_store(&self) -> Result<LocalPackageStore> {
         Ok(crate::resolve::setup_part_store(self.config())?)
     }
 
@@ -182,10 +182,29 @@ impl<'a> Context<'a> {
     /// A database restore deliberately takes the bare lock instead.
     pub async fn lock_and_recover(&self) -> Result<ProcessLock> {
         let lock = self.exclusive_command_lock()?;
+        self.recover().await?;
+        Ok(lock)
+    }
+
+    /// A first install must not initialize an empty database before validation
+    /// and confirmation. Check existence under the same lock as recovery.
+    pub async fn lock_and_recover_if_present(&self) -> Result<ProcessLock> {
+        let lock = self.exclusive_command_lock()?;
+        if self
+            .db_path
+            .try_exists()
+            .map_err(|e| WrightError::context("check installed database", e))?
+        {
+            self.recover().await?;
+        }
+        Ok(lock)
+    }
+
+    async fn recover(&self) -> Result<()> {
         let db = self.open_db().await?;
         crate::delivery::recover_if_needed(&db).await?;
         crate::transaction::recover_transactions(&self.root_dir, &db).await?;
-        Ok(lock)
+        Ok(())
     }
 }
 

@@ -12,9 +12,9 @@
 
    ```sh
    WRIGHT_GENERAL__ARCH=aarch64 wright build --dry-run demo
-   WRIGHT_GENERAL__ARCH=aarch64 wright build --seal demo
+   WRIGHT_GENERAL__ARCH=aarch64 wright build --package demo
    ```
 
 4. Inspect the archive name and test the resulting package on the selected target. Use separate installation roots for different architectures. Keep each target's binary mirror and trust root together in its [configuration](../reference/configuration.md#binary-repository).
 
-5. For a shared UEFI folio, use a [boot path placeholder](../reference/folio-manifest.md#boot-optional) such as `/boot/efi/EFI/BOOT/BOOT${EFI_ARCH_UPPER}.EFI`. Launch records the resolved path for future `wright doctor` checks.
+5. For a shared UEFI folio, use a [boot path placeholder](../reference/folio-manifest.md#boot-optional) such as `/boot/efi/EFI/BOOT/BOOT${EFI_ARCH_UPPER}.EFI`. `wright provision` records the resolved path for future `wright doctor` checks.

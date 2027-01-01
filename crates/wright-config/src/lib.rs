@@ -39,7 +39,7 @@ pub struct GlobalConfig {
     #[serde(default = "default_general")]
     pub general: GeneralConfig,
     #[serde(default)]
-    pub build: ForgeConfig,
+    pub build: BuildConfig,
     #[serde(default)]
     pub network: NetworkConfig,
     /// Opt-in prebuilt package source, pinned independently of plan sync.
@@ -171,8 +171,8 @@ pub struct GeneralConfig {
     /// runtime.
     #[serde(default)]
     pub extra_plans_dirs: Vec<PathBuf>,
-    #[serde(default = "default_parts_dir")]
-    pub parts_dir: PathBuf,
+    #[serde(default = "default_packages_dir")]
+    pub packages_dir: PathBuf,
     #[serde(default = "default_store_dir")]
     pub store_dir: PathBuf,
     #[serde(default = "default_source_dir")]
@@ -194,9 +194,9 @@ pub struct GeneralConfig {
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct ForgeConfig {
-    #[serde(default = "default_forge_dir")]
-    pub forge_dir: PathBuf,
+pub struct BuildConfig {
+    #[serde(default = "default_work_dir")]
+    pub work_dir: PathBuf,
     #[serde(default = "default_isolation")]
     pub default_isolation: String,
     #[serde(default)]
@@ -264,7 +264,7 @@ fn default_general() -> GeneralConfig {
         arch: default_arch(),
         plans_dir: default_plans_dir(),
         extra_plans_dirs: Vec::new(),
-        parts_dir: default_parts_dir(),
+        packages_dir: default_packages_dir(),
         store_dir: default_store_dir(),
         source_dir: default_source_dir(),
         db_path: default_db_path(),
@@ -418,8 +418,8 @@ fn default_arch() -> String {
 fn default_plans_dir() -> PathBuf {
     PathBuf::from("/var/lib/wright/repo")
 }
-fn default_parts_dir() -> PathBuf {
-    PathBuf::from("/var/lib/wright/parts")
+fn default_packages_dir() -> PathBuf {
+    PathBuf::from("/var/lib/wright/packages")
 }
 fn default_store_dir() -> PathBuf {
     PathBuf::from("/var/lib/wright/store")
@@ -439,8 +439,8 @@ fn default_ledger_dir() -> PathBuf {
 fn default_executors_dir() -> PathBuf {
     PathBuf::from("/etc/wright/executors")
 }
-fn default_forge_dir() -> PathBuf {
-    PathBuf::from("/var/tmp/wright/workshop")
+fn default_work_dir() -> PathBuf {
+    PathBuf::from("/var/tmp/wright/work")
 }
 fn default_true() -> bool {
     true
@@ -498,7 +498,7 @@ impl Default for GlobalConfig {
     fn default() -> Self {
         Self {
             general: default_general(),
-            build: ForgeConfig::default(),
+            build: BuildConfig::default(),
             network: NetworkConfig::default(),
             binary: None,
             repos: Vec::new(),
@@ -506,7 +506,7 @@ impl Default for GlobalConfig {
     }
 }
 
-impl ForgeConfig {
+impl BuildConfig {
     pub fn source_date_epoch(&self) -> Result<Option<u32>> {
         self.env
             .get(SOURCE_DATE_EPOCH)
@@ -538,10 +538,10 @@ impl ForgeConfig {
     }
 }
 
-impl Default for ForgeConfig {
+impl Default for BuildConfig {
     fn default() -> Self {
         Self {
-            forge_dir: default_forge_dir(),
+            work_dir: default_work_dir(),
             default_isolation: default_isolation(),
             ccache: false,
             memory_limit: None,
@@ -873,8 +873,8 @@ impl GlobalConfig {
 
         let mut protected: Vec<(String, PathBuf, Overlap)> = vec![
             (
-                "general.parts_dir".to_string(),
-                self.general.parts_dir.clone(),
+                "general.packages_dir".to_string(),
+                self.general.packages_dir.clone(),
                 Overlap::Symmetric,
             ),
             (
@@ -893,8 +893,8 @@ impl GlobalConfig {
                 Overlap::Symmetric,
             ),
             (
-                "build.forge_dir".to_string(),
-                self.build.forge_dir.clone(),
+                "build.work_dir".to_string(),
+                self.build.work_dir.clone(),
                 Overlap::Symmetric,
             ),
             (
@@ -984,7 +984,7 @@ impl GlobalConfig {
     pub fn rooted_for_target(&self, root: &Path) -> Self {
         let mut out = self.clone();
         out.general.plans_dir = root.join("var/lib/wright/repo");
-        out.general.parts_dir = root.join("var/lib/wright/parts");
+        out.general.packages_dir = root.join("var/lib/wright/packages");
         out.general.store_dir = root.join("var/lib/wright/store");
         out.general.source_dir = root.join("var/lib/wright/sources");
         out.general.db_path = root.join("var/lib/wright/wright.db");
@@ -993,27 +993,27 @@ impl GlobalConfig {
         out.general.executors_dir = root.join("etc/wright/executors");
         out.general.extra_plans_dirs.clear();
         out.repos.clear();
-        out.build.forge_dir = root.join("var/tmp/wright/workshop");
+        out.build.work_dir = root.join("var/tmp/wright/work");
         out
     }
 
     /// Rebase build artifacts and the registry under `root`, while keeping
     /// plan, folio, and executor sources on the host.
     ///
-    /// `wright launch` consumes host plan sources and mirrors them into the
+    /// `wright provision` consumes host plan sources and mirrors them into the
     /// target. Its build must therefore read plans from the host but write every
-    /// artifact, the forge workspace, logs, the ledger, and the database into
-    /// the target. Using [`Self::rooted_for_target`] here would make launch read
+    /// artifact, the build workspace, logs, the ledger, and the database into
+    /// the target. Using [`Self::rooted_for_target`] here would make provision read
     /// the target's empty plan tree instead of the source of truth.
-    pub fn rooted_for_launch(&self, root: &Path) -> Self {
+    pub fn rooted_for_provision(&self, root: &Path) -> Self {
         let mut out = self.clone();
-        out.general.parts_dir = root.join("var/lib/wright/parts");
+        out.general.packages_dir = root.join("var/lib/wright/packages");
         out.general.store_dir = root.join("var/lib/wright/store");
         out.general.source_dir = root.join("var/lib/wright/sources");
         out.general.db_path = root.join("var/lib/wright/wright.db");
         out.general.logs_dir = root.join("var/log/wright");
         out.general.ledger_dir = root.join("var/lib/wright/ledger");
-        out.build.forge_dir = root.join("var/tmp/wright/workshop");
+        out.build.work_dir = root.join("var/tmp/wright/work");
         out
     }
 }
@@ -1102,7 +1102,7 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{ForgeConfig, GlobalConfig, Result, SOURCE_DATE_EPOCH, default_db_path};
+    use super::{BuildConfig, GlobalConfig, Result, SOURCE_DATE_EPOCH, default_db_path};
     use std::path::Path;
 
     #[test]
@@ -1115,7 +1115,7 @@ mod tests {
 
     #[test]
     fn release_epoch_is_validated_and_canonicalized_once() {
-        let mut build = ForgeConfig::default();
+        let mut build = BuildConfig::default();
         build.resolve_epoch(None).unwrap();
         assert_eq!(build.source_date_epoch().unwrap(), None);
         build.resolve_epoch(Some("000000".into())).unwrap();
@@ -1159,7 +1159,7 @@ mod tests {
         let mut config = GlobalConfig::default();
         config.general.source_dir = root.path().join("cache");
         config.general.store_dir = root.path().join("store");
-        config.general.parts_dir = root.path().join("cache/parts");
+        config.general.packages_dir = root.path().join("cache/parts");
 
         let error = config
             .validate_storage_layout(&root.path().join("wright.db"))
@@ -1167,7 +1167,7 @@ mod tests {
             .to_string();
         assert!(error.contains("storage layout conflict"));
         assert!(error.contains("general.source_dir"));
-        assert!(error.contains("general.parts_dir"));
+        assert!(error.contains("general.packages_dir"));
     }
 
     #[test]
@@ -1176,7 +1176,7 @@ mod tests {
         let mut config = GlobalConfig::default();
         config.general.source_dir = root.path().join("cache");
         config.general.store_dir = root.path().join("cache");
-        config.general.parts_dir = root.path().join("parts");
+        config.general.packages_dir = root.path().join("parts");
 
         let error = config
             .validate_storage_layout(&root.path().join("wright.db"))
@@ -1192,7 +1192,7 @@ mod tests {
         let mut config = GlobalConfig::default();
         config.general.source_dir = root.path().join("sources");
         config.general.store_dir = root.path().join("store");
-        config.general.parts_dir = root.path().join("parts");
+        config.general.packages_dir = root.path().join("parts");
 
         let error = config
             .validate_storage_layout(&root.path().join("sources/wright.db"))
@@ -1207,7 +1207,7 @@ mod tests {
         let mut config = GlobalConfig::default();
         config.general.source_dir = root.path().join("cache");
         config.general.store_dir = root.path().join("store");
-        config.general.parts_dir = root.path().join("parts");
+        config.general.packages_dir = root.path().join("parts");
         config.general.plans_dir = root.path().join("cache/plans");
 
         let error = config
@@ -1222,13 +1222,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut config = GlobalConfig::default();
         config.general.plans_dir = root.path().join("plans");
-        config.general.parts_dir = root.path().join("parts");
+        config.general.packages_dir = root.path().join("parts");
         config.general.store_dir = root.path().join("store");
         config.general.source_dir = root.path().join("plans/.wright/sources");
         config.general.logs_dir = root.path().join("logs");
         config.general.ledger_dir = root.path().join("ledger");
         config.general.executors_dir = root.path().join("executors");
-        config.build.forge_dir = root.path().join("forge");
+        config.build.work_dir = root.path().join("forge");
 
         config
             .validate_storage_layout(&root.path().join("wright.db"))
@@ -1247,7 +1247,7 @@ mod tests {
         let mut config = GlobalConfig::default();
         config.general.source_dir = source_link;
         config.general.store_dir = root.path().join("store");
-        config.general.parts_dir = real_parts;
+        config.general.packages_dir = real_parts;
 
         let error = config
             .validate_storage_layout(&root.path().join("wright.db"))
@@ -1270,7 +1270,7 @@ mod tests {
         // tree; the purge must not be allowed to walk it.
         config.general.source_dir = link.join("sources");
         config.general.store_dir = root.path().join("store");
-        config.general.parts_dir = real.join("sources/parts");
+        config.general.packages_dir = real.join("sources/parts");
 
         let error = config
             .validate_storage_layout(&root.path().join("wright.db"))
@@ -1287,7 +1287,7 @@ mod tests {
             jail.create_file(
                 "wright.toml",
                 &format!(
-                    "[general]\nsource_dir = \"{}\"\nparts_dir = \"{}\"\nstore_dir = \"{}\"\ndb_path = \"{}\"\n",
+                    "[general]\nsource_dir = \"{}\"\npackages_dir = \"{}\"\nstore_dir = \"{}\"\ndb_path = \"{}\"\n",
                     parts.display(),
                     parts.display(),
                     root.join("store").display(),
@@ -1319,6 +1319,8 @@ mod tests {
         for (section, key) in [
             ("general", "folios_dir"),
             ("general", "components_dir"),
+            ("general", "parts_dir"),
+            ("build", "forge_dir"),
             ("network", "proxy"),
             ("bogus", "x"),
         ] {
@@ -1336,7 +1338,7 @@ mod tests {
         figment::Jail::expect_with(|jail| {
             jail.create_file("wright.toml", "")?;
             jail.set_env("WRIGHT_GENERAL__PLANS_DIR", "/env/repo");
-            jail.set_env("WRIGHT_BUILD__FORGE_DIR", "/env/forge");
+            jail.set_env("WRIGHT_BUILD__WORK_DIR", "/env/forge");
             jail.set_env("WRIGHT_NETWORK__RETRY_COUNT", "7");
             // Not configuration: no section separator.
             jail.set_env("WRIGHT_LOG", "debug");
@@ -1344,7 +1346,7 @@ mod tests {
             jail.set_env("WRIGHT_BUILD_PHASE", "mvp");
             let config = load_jailed().unwrap();
             assert_eq!(config.general.plans_dir, Path::new("/env/repo"));
-            assert_eq!(config.build.forge_dir, Path::new("/env/forge"));
+            assert_eq!(config.build.work_dir, Path::new("/env/forge"));
             assert_eq!(config.network.retry_count, 7);
             Ok(())
         });
@@ -1366,7 +1368,10 @@ mod tests {
         let root = std::path::Path::new("/mnt/target");
         let config = GlobalConfig::default().rooted_for_target(root);
         assert_eq!(config.general.plans_dir, root.join("var/lib/wright/repo"));
-        assert_eq!(config.general.parts_dir, root.join("var/lib/wright/parts"));
+        assert_eq!(
+            config.general.packages_dir,
+            root.join("var/lib/wright/packages")
+        );
         assert_eq!(config.general.store_dir, root.join("var/lib/wright/store"));
         assert_eq!(
             config.general.source_dir,
@@ -1385,18 +1390,21 @@ mod tests {
             config.general.executors_dir,
             root.join("etc/wright/executors")
         );
-        assert_eq!(config.build.forge_dir, root.join("var/tmp/wright/workshop"));
+        assert_eq!(config.build.work_dir, root.join("var/tmp/wright/work"));
         assert!(config.general.extra_plans_dirs.is_empty());
     }
 
     #[test]
-    fn rooted_launch_keeps_plan_sources_on_the_host() {
+    fn rooted_provision_keeps_plan_sources_on_the_host() {
         let root = std::path::Path::new("/mnt/target");
         let host = GlobalConfig::default();
-        let config = host.rooted_for_launch(root);
+        let config = host.rooted_for_provision(root);
         assert_eq!(config.general.plans_dir, host.general.plans_dir);
         assert_eq!(config.general.executors_dir, host.general.executors_dir);
-        assert_eq!(config.general.parts_dir, root.join("var/lib/wright/parts"));
+        assert_eq!(
+            config.general.packages_dir,
+            root.join("var/lib/wright/packages")
+        );
         assert_eq!(
             config.general.db_path,
             root.join("var/lib/wright/wright.db")
@@ -1518,8 +1526,8 @@ path = "/tmp/r1"
         let cfg = GlobalConfig::default();
         assert_eq!(cfg.general.plans_dir, PathBuf::from("/var/lib/wright/repo"));
         assert_eq!(
-            cfg.general.parts_dir,
-            PathBuf::from("/var/lib/wright/parts")
+            cfg.general.packages_dir,
+            PathBuf::from("/var/lib/wright/packages")
         );
         assert_eq!(
             cfg.general.store_dir,
@@ -1727,7 +1735,7 @@ path = "/tmp/r1"
         let mut config = GlobalConfig::default();
         config.general.source_dir = root.path().join("cache");
         config.general.store_dir = root.path().join("store");
-        config.general.parts_dir = root.path().join("parts");
+        config.general.packages_dir = root.path().join("parts");
         config.build.sysroot = Some(root.path().join("cache/sysroot"));
 
         let err = config

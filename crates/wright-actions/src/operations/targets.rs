@@ -25,7 +25,7 @@ pub(super) fn load_manifest(target: &str, index: &PlanIndex, arch: &str) -> Resu
         return PlanManifest::from_file_for_arch(&path, arch).map_err(Into::into);
     }
 
-    Err(WrightError::PartNotFound(format!(
+    Err(WrightError::PackageNotFound(format!(
         "plan manifest not found for '{target}'"
     )))
 }

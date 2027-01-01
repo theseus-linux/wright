@@ -7,9 +7,9 @@ mod files;
 mod image;
 mod meta;
 mod migrations;
-mod parts;
+mod packages;
 mod source;
-pub use source::{PartSource, SourceKind};
+pub use source::{PackageSource, SourceKind};
 mod plans;
 pub mod registry_query;
 mod reindex;
@@ -17,18 +17,18 @@ pub mod schema;
 mod types;
 mod upgrade;
 
-use core::PART_COLUMNS;
+use core::PACKAGE_COLUMNS;
 pub use core::{InstalledDb, ReadOnlyDb};
 pub use image::export_image_registry;
 pub use plans::PlanRecord;
 pub use registry_query::RegistryQuery;
-pub use reindex::{RebuildSummary, RebuiltFile, RebuiltPart, RebuiltPlan};
+pub use reindex::{RebuildSummary, RebuiltFile, RebuiltPackage, RebuiltPlan};
 pub use types::{
     DeliveryStatus, DeliveryTransaction, Dependency, FileEntry, FileType, HistoryAction,
-    HistoryRecord, HistoryStatus, InstalledPart, NewPart, NewPlan, NewPlanProvenance, OpStatus,
-    Origin, PartWithPlan, RegisterPlan, SessionContext, TransactionOp,
+    HistoryRecord, HistoryStatus, InstalledPackage, NewPackage, NewPlan, NewPlanProvenance,
+    OpStatus, Origin, PackageWithPlan, RegisterPlan, SessionContext, TransactionOp,
 };
-pub use upgrade::PartUpgrade;
+pub use upgrade::PackageUpgrade;
 
 #[cfg(test)]
 mod tests {
@@ -53,7 +53,7 @@ mod tests {
     async fn test_insert_and_get_package() {
         let db = test_db().await;
         let id = db
-            .insert_part(NewPart {
+            .insert_package(NewPackage {
                 name: "hello",
                 plan_id: 1,
                 ..Default::default()
@@ -62,7 +62,7 @@ mod tests {
             .unwrap();
         assert!(id > 0);
 
-        let part = db.get_part("hello").await.unwrap().unwrap();
+        let part = db.get_package("hello").await.unwrap().unwrap();
         assert_eq!(part.name, "hello");
         assert!(part.deploy_scripts.is_none());
     }
@@ -70,21 +70,21 @@ mod tests {
     #[tokio::test]
     async fn test_list_packages() {
         let db = test_db().await;
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "alpha",
             plan_id: 1,
             ..Default::default()
         })
         .await
         .unwrap();
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "beta",
             plan_id: 1,
             ..Default::default()
         })
         .await
         .unwrap();
-        let parts = db.list_parts().await.unwrap();
+        let parts = db.list_packages().await.unwrap();
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].name, "alpha");
         assert_eq!(parts[1].name, "beta");
@@ -93,22 +93,22 @@ mod tests {
     #[tokio::test]
     async fn test_remove_package() {
         let db = test_db().await;
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "hello",
             plan_id: 1,
             ..Default::default()
         })
         .await
         .unwrap();
-        db.remove_part("hello").await.unwrap();
-        assert!(db.get_part("hello").await.unwrap().is_none());
+        db.remove_package("hello").await.unwrap();
+        assert!(db.get_package("hello").await.unwrap().is_none());
     }
 
     #[tokio::test]
     async fn test_remove_cascades_files() {
         let db = test_db().await;
         let id = db
-            .insert_part(NewPart {
+            .insert_package(NewPackage {
                 name: "hello",
                 plan_id: 1,
                 ..Default::default()
@@ -129,7 +129,7 @@ mod tests {
         .await
         .unwrap();
 
-        db.remove_part("hello").await.unwrap();
+        db.remove_package("hello").await.unwrap();
         let files = db.get_files(id).await.unwrap();
         assert!(files.is_empty());
     }
@@ -138,7 +138,7 @@ mod tests {
     async fn test_insert_and_get_files() {
         let db = test_db().await;
         let id = db
-            .insert_part(NewPart {
+            .insert_package(NewPackage {
                 name: "hello",
                 plan_id: 1,
                 ..Default::default()
@@ -175,7 +175,7 @@ mod tests {
     async fn test_find_owners_batch() {
         let db = test_db().await;
         let hello_id = db
-            .insert_part(NewPart {
+            .insert_package(NewPackage {
                 name: "hello",
                 plan_id: 1,
                 ..Default::default()
@@ -183,7 +183,7 @@ mod tests {
             .await
             .unwrap();
         let world_id = db
-            .insert_part(NewPart {
+            .insert_package(NewPackage {
                 name: "world",
                 plan_id: 1,
                 ..Default::default()
@@ -231,7 +231,7 @@ mod tests {
     #[tokio::test]
     async fn test_duplicate_package() {
         let db = test_db().await;
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "hello",
             plan_id: 1,
             ..Default::default()
@@ -239,7 +239,7 @@ mod tests {
         .await
         .unwrap();
         let result = db
-            .insert_part(NewPart {
+            .insert_package(NewPackage {
                 name: "hello",
                 plan_id: 1,
                 ..Default::default()
@@ -251,7 +251,7 @@ mod tests {
     #[tokio::test]
     async fn test_check_dependency() {
         let db = test_db().await;
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "openssl",
             plan_id: 1,
             ..Default::default()
@@ -289,7 +289,7 @@ mod tests {
     #[tokio::test]
     async fn test_update_package() {
         let db = test_db().await;
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "hello",
             plan_id: 1,
             ..Default::default()
@@ -297,7 +297,7 @@ mod tests {
         .await
         .unwrap();
 
-        db.update_part(NewPart {
+        db.update_package(NewPackage {
             name: "hello",
             plan_id: 1,
             deploy_scripts: Some("post_install() { echo hi; }"),
@@ -306,7 +306,7 @@ mod tests {
         .await
         .unwrap();
 
-        let part = db.get_part("hello").await.unwrap().unwrap();
+        let part = db.get_package("hello").await.unwrap().unwrap();
         assert_eq!(
             part.deploy_scripts.as_deref(),
             Some("post_install() { echo hi; }")
@@ -317,7 +317,7 @@ mod tests {
     async fn test_replace_files() {
         let db = test_db().await;
         let id = db
-            .insert_part(NewPart {
+            .insert_package(NewPackage {
                 name: "hello",
                 plan_id: 1,
                 ..Default::default()
@@ -362,7 +362,7 @@ mod tests {
     async fn test_replace_dependencies() {
         let db = test_db().await;
         let id = db
-            .insert_part(NewPart {
+            .insert_package(NewPackage {
                 name: "hello",
                 plan_id: 1,
                 ..Default::default()
@@ -398,7 +398,7 @@ mod tests {
     async fn test_deploy_scripts_field() {
         let db = test_db().await;
         let id = db
-            .insert_part(NewPart {
+            .insert_package(NewPackage {
                 name: "hello",
                 plan_id: 1,
                 deploy_scripts: Some("post_install() { echo done; }"),
@@ -407,7 +407,7 @@ mod tests {
             .await
             .unwrap();
 
-        let part = db.get_part("hello").await.unwrap().unwrap();
+        let part = db.get_package("hello").await.unwrap().unwrap();
         assert_eq!(
             part.deploy_scripts.as_deref(),
             Some("post_install() { echo done; }")
@@ -447,7 +447,7 @@ mod tests {
             .await
             .unwrap();
         let id = db
-            .insert_part(NewPart {
+            .insert_package(NewPackage {
                 name: "hello",
                 plan_id,
                 ..Default::default()
@@ -455,10 +455,10 @@ mod tests {
             .await
             .unwrap();
 
-        let part = db.get_part("hello").await.unwrap().unwrap();
+        let part = db.get_package("hello").await.unwrap().unwrap();
         assert_eq!(part.plan_id, plan_id);
 
-        // update_part should preserve plan_id
+        // update_package should preserve plan_id
         let new_plan_id = db
             .insert_plan(NewPlan {
                 name: "hello-plan-v2",
@@ -466,7 +466,7 @@ mod tests {
             })
             .await
             .unwrap();
-        db.update_part(NewPart {
+        db.update_package(NewPackage {
             name: "hello",
             plan_id: new_plan_id,
             ..Default::default()
@@ -474,7 +474,7 @@ mod tests {
         .await
         .unwrap();
 
-        let updated = db.get_part("hello").await.unwrap().unwrap();
+        let updated = db.get_package("hello").await.unwrap().unwrap();
         assert_eq!(updated.plan_id, new_plan_id);
 
         let _ = id;
@@ -498,7 +498,7 @@ mod tests {
             .await
             .unwrap();
 
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "gcc",
             plan_id: toolchain_id,
             ..Default::default()
@@ -506,7 +506,7 @@ mod tests {
         .await
         .unwrap();
 
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "binutils",
             plan_id: toolchain_id,
             ..Default::default()
@@ -514,7 +514,7 @@ mod tests {
         .await
         .unwrap();
 
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "nginx",
             plan_id: webstack_id,
             ..Default::default()
@@ -525,7 +525,7 @@ mod tests {
         // Plan-level queries back the universal plan/output identifier used
         // by `wright info --files` and `wright remove`; the parts above exercise
         // the lookup across two plans.
-        let toolchain_parts = db.get_parts_by_plan("toolchain").await.unwrap();
+        let toolchain_parts = db.get_packages_by_plan("toolchain").await.unwrap();
         assert_eq!(toolchain_parts.len(), 2);
         assert_eq!(toolchain_parts[0].plan_name, "toolchain");
     }
@@ -541,7 +541,7 @@ mod tests {
             .await
             .unwrap();
         for output in ["clang", "lld"] {
-            db.insert_part(NewPart {
+            db.insert_package(NewPackage {
                 name: output,
                 plan_id,
                 ..Default::default()
@@ -552,9 +552,9 @@ mod tests {
 
         // Plan row survives while any output remains, and is removed with
         // the last one — keyed by plan_id, not by the part's name.
-        db.remove_part("clang").await.unwrap();
+        db.remove_package("clang").await.unwrap();
         assert!(db.get_plan("llvm").await.unwrap().is_some());
-        db.remove_part("lld").await.unwrap();
+        db.remove_package("lld").await.unwrap();
         assert!(db.get_plan("llvm").await.unwrap().is_none());
     }
 
@@ -570,7 +570,7 @@ mod tests {
             })
             .await
             .unwrap();
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "x",
             plan_id: a_id,
             ..Default::default()
@@ -584,7 +584,7 @@ mod tests {
             })
             .await
             .unwrap();
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "y",
             plan_id: x_id,
             ..Default::default()
@@ -594,10 +594,10 @@ mod tests {
 
         // Removing part `x` (of plan `a`) must clean up plan `a` — which
         // just lost its last output — and leave plan `x` untouched.
-        db.remove_part("x").await.unwrap();
+        db.remove_package("x").await.unwrap();
         assert!(db.get_plan("a").await.unwrap().is_none());
         assert!(db.get_plan("x").await.unwrap().is_some());
-        assert!(db.get_part("y").await.unwrap().is_some());
+        assert!(db.get_package("y").await.unwrap().is_some());
     }
 
     #[tokio::test]
@@ -682,7 +682,7 @@ mod tests {
             })
             .await
             .unwrap();
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "real-output",
             plan_id,
             ..Default::default()
@@ -693,13 +693,13 @@ mod tests {
         // Providing the name of a plan with a genuinely deployed output would
         // rewrite that plan's version and provenance, so it must be refused —
         // and the plan row must keep its version.
-        let result = db.provide_part("real-plan", "9.9.9").await;
+        let result = db.provide_package("real-plan", "9.9.9").await;
         assert!(
             matches!(
                 result,
-                Err(crate::error::StateError::PartAlreadyInstalled(_))
+                Err(crate::error::StateError::PackageAlreadyInstalled(_))
             ),
-            "expected PartAlreadyInstalled, got: {:?}",
+            "expected PackageAlreadyInstalled, got: {:?}",
             result
         );
         let plan = db.get_plan("real-plan").await.unwrap().unwrap();
@@ -709,22 +709,22 @@ mod tests {
     #[tokio::test]
     async fn test_provide_part_allows_external_only_plan_shell() {
         let db = test_db().await;
-        db.provide_part("host-lib", "1.0").await.unwrap();
+        db.provide_package("host-lib", "1.0").await.unwrap();
         // Re-providing a name whose plan shell only holds the external
         // placeholder keeps working and updates the version.
-        db.provide_part("host-lib", "2.0").await.unwrap();
+        db.provide_package("host-lib", "2.0").await.unwrap();
 
         let plan = db.get_plan("host-lib").await.unwrap().unwrap();
         assert_eq!(plan.version, "2.0");
-        let part = db.get_part("host-lib").await.unwrap().unwrap();
+        let part = db.get_package("host-lib").await.unwrap().unwrap();
         assert_eq!(part.origin, Origin::External);
     }
 
     #[tokio::test]
     async fn test_get_leaked_metadata_conflicts() {
         let db = test_db().await;
-        let part_id = db
-            .insert_part(NewPart {
+        let package_id = db
+            .insert_package(NewPackage {
                 name: "pkg-a",
                 plan_id: 1,
                 ..Default::default()
@@ -733,7 +733,7 @@ mod tests {
             .unwrap();
 
         let conflicts = db
-            .get_leaked_metadata_conflicts(&[".ABIINFO", ".PARTINFO"])
+            .get_leaked_metadata_conflicts(&[".ABIINFO", ".PKGINFO"])
             .await
             .unwrap();
         assert!(conflicts.is_empty());
@@ -756,10 +756,10 @@ mod tests {
                 is_config: false,
             },
         ];
-        db.insert_files(part_id, &files).await.unwrap();
+        db.insert_files(package_id, &files).await.unwrap();
 
         let conflicts = db
-            .get_leaked_metadata_conflicts(&[".ABIINFO", ".PARTINFO"])
+            .get_leaked_metadata_conflicts(&[".ABIINFO", ".PKGINFO"])
             .await
             .unwrap();
         assert_eq!(conflicts.len(), 1);

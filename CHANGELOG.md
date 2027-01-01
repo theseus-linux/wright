@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [6.0.0] - 2027-01-01
+
+### Breaking Changes
+- Unify the pipeline, CLI, archive format, registry schema, crate APIs, and machine protocols around `package` and `provision` (ADR-0091):
+  - Remove legacy CLI aliases and flags: `wright launch` (use `wright provision`), `wright build --seal` (use `wright build --package`), `wright list --part-only` (use `wright list --package-only`), `wright provision --prebuilt` (use `wright provision --package-set`), and the dead `wright build --checksum` flag.
+  - Rename archive metadata member `.PARTINFO` (`[part]`) to `.PKGINFO` (`[package]`).
+  - Replace `[general].parts_dir` (`/var/lib/wright/parts`) with `[general].packages_dir` (`/var/lib/wright/packages`) and `[build].forge_dir` (`/var/tmp/wright/workshop`) with `[build].work_dir` (`/var/tmp/wright/work`); legacy keys are rejected by `#[serde(deny_unknown_fields)]`.
+  - Rename folio hook stage `"post-launch"` to `"post-provision"` and advance `wright provision --dry-run --json` from `format: 1` (`hooks.post_launch`) to `format: 2` (`hooks.post_provision`).
+  - Advance machine-readable progress from `WRIGHT_PROGRESS=jsonl-v1` to `WRIGHT_PROGRESS=jsonl-v2` (`{"phase":"install"|"verify","package":"...","completed":N,"total":M,"done":bool}`); `jsonl-v1` is ignored.
+  - Unify `--json` query outputs (`info`, `info --files`, `info --history`, `info --source`, `doctor`, `doctor --verify`, `doctor --drift`, `db repair`) to `package`, `package_hash`, `packages`, and `external_packages`.
+  - Rename workspace crate `wright-part` to `wright-package`, unify `wright::part` into `wright::package`, align `wright-package` / `wright-registry` / `wright-actions` (`builder/`, `package/`, `transaction/install.rs`) public APIs, and standardize user-facing error prefixes (`build error:`, `package error:`, `install error:`, `package not found:`, `package already installed:`).
+
+### Added
+- Lossless SQLite migration v21 → v22 (`022_package_terminology.sql`) renaming `parts` → `packages` and normalizing `package_id`, `package_hash`, `package_source`, and `package_name` inside one transaction after an automatic `VACUUM INTO` snapshot.
+- Verified local package-set provisioning via `wright provision --package-set <DIR>` (repeatable), sharing `openat2(BENEATH | NO_SYMLINKS)`, exact byte-size + SHA-256 + `.PKGINFO` + fail-closed `plan_checksum` verification, and TOCTOU-immune private copies with `build --package --package-set` and `install --package-set`.
+- ADR-0091 documenting Wright 6.0's unified package model, verified package-set provisioning, and versioned protocols.
+
+### Fixed
+- Align `Origin::Build` (`"build"`) in `wright-registry` with the SQLite `CHECK(origin IN ('dependency', 'build', 'manual', 'external'))` constraint (replacing mismatched `Origin::Forge`).
+- Fix `verb_style_code("installed")` terminal styling and align rollback journal `FsIntent` fields (`package_name` / `package_hash`, retaining pre-6.0 read aliases for crash recovery).
+
 ## [5.15.0] - 2026-12-30
 
 - Retain verified recipe paths and allow explicit adoption of identical legacy parts.

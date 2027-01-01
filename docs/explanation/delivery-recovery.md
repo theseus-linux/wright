@@ -1,8 +1,8 @@
 # Delivery Recovery Design
 
-Wright's delivery workflow (`wright install`, `wright upgrade`, `wright launch`)
+Wright's delivery workflow (`wright install`, `wright upgrade`, `wright provision`)
 runs four execution phases for each DAG wave: **fetch** (charge), **build**
-(forge), **seal** (mold + archive), and **deploy** (install to system).  A crash
+(forge), **package** (mold + archive), and **install** (apply to system).  A crash
 during delivery must not leave the system corrupted or require the user to
 manually undo half-finished work.
 
@@ -10,8 +10,8 @@ The recovery architecture has two layers, each with a different source of truth:
 
 | Layer | Phase | Source of truth | Mechanism |
 |-------|-------|----------------|-----------|
-| 1 | Forge + Seal | File system (CAS store) | Content-addressed `.part` lookup |
-| 2 | Deploy | SQLite (WAL) | `delivery_transactions` + `transaction_ops` |
+| 1 | Build + Package | File system (CAS store) | Content-addressed `.part` lookup |
+| 2 | Install | SQLite (WAL) | `delivery_transactions` + `transaction_ops` |
 
 Layer 1 is purely file-system based — if a `.part` archive exists, the build
 is done.  Layer 2 uses a Write-Ahead Log in the database because system
@@ -58,8 +58,8 @@ store/
 
 When `execute_install` plans a delivery, it computes fingerprints for every
 plan in the build set, then queries the store.  If a part's CAS entry exists
-and is non-empty, the entire forge+seal phase for that plan is skipped.  The
-CAS archive is copied to `parts_dir` and treated exactly like a freshly-sealed
+and is non-empty, the entire build+package phase for that plan is skipped.  The
+CAS archive is copied to `packages_dir` and treated exactly like a freshly-packaged
 part.
 
 ### Why file system, not database?
@@ -73,7 +73,7 @@ irrecoverably.  The file system is the only invariant-proof source of truth.
 
 ## Layer 2: WAL (Write-Ahead Log)
 
-Once all forge+seal work is complete, delivery enters the dangerous phase:
+Once all build+package work is complete, delivery enters the dangerous phase:
 mutating the target root filesystem.  The database acts as a Write-Ahead Log.
 
 ### Schema
@@ -144,7 +144,7 @@ database, and a query must never write (ADR-0044). A crashed delivery therefore
 stays visible to `wright info --history` until the next System-class command settles
 it.
 
-On re-run, CAS provides pre-built parts for completed forge+seal work, so the
+On re-run, CAS provides pre-built parts for completed build+package work, so the
 user only pays the cost of re-deploying.
 
 ---

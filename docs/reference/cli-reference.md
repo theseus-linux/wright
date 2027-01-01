@@ -1,7 +1,7 @@
 # CLI Reference
 
 Wright provides a single unified `wright` binary. All functionality is accessed
-through **13 atomic, orthogonal subcommands** organized strictly by privilege
+through **14 atomic, orthogonal subcommands** organized strictly by privilege
 class ([ADR-0044](../adr/0044-command-privilege-classes-and-read-only-query-path.md),
 [ADR-0069](../adr/0069-atomic-orthogonal-cli-surface.md),
 [ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md)):
@@ -16,7 +16,7 @@ Every command belongs to **exactly one** class, with no mixed-privilege flags:
 
 | Class | Guarantee | Commands |
 |-------|-----------|----------|
-| **System** | Mutates the live/target root and/or the installed-state database; runs crash recovery and migrations (except dry runs). Requires privilege. | `install`, `upgrade`, `switch`, `remove`, `launch`, `db` |
+| **System** | Mutates the live/target root and/or the installed-state database; runs crash recovery and migrations (except dry runs). Requires privilege. | `install`, `upgrade`, `switch`, `remove`, `provision`, `db` |
 | **Local** | Writes only local build workspaces, part archives, source/CAS caches, plan repositories, logs, or explicit image files. Never mutates live root or `wright.db`, runs no crash recovery. | `build`, `image`, `clean`, `sync` |
 | **Read** | Never writes. Opens the database strictly read-only, creates no files, takes no process lock, runs no migrations or crash recovery. Safe for unprivileged users and concurrent with builds. | `list`, `info`, `doctor`, `lint` |
 
@@ -29,7 +29,7 @@ one; run an install or `wright db snapshot` to initialize state first.
 |------|-------------|
 | `--config <PATH>` | Load configuration from this file instead of `/etc/wright/` |
 | `--db <PATH>` | Override the system database path |
-| `--root <DIR>` | Alternate target root directory (required for `launch` and `image`) |
+| `--root <DIR>` | Alternate target root directory (required for `provision` and `image`) |
 | `-v`, `-vv` | Increase log verbosity (`-v` = debug / subprocess stream, `-vv` = trace; default is info) |
 | `--quiet` | Reduce log output to warnings and errors only |
 | `--color <MODE>` | ANSI colour policy: `auto`, `always`, or `never`; `auto` requires a TTY and an unset `NO_COLOR` |
@@ -37,11 +37,11 @@ one; run an install or `wright db snapshot` to initialize state first.
 All global options may appear before or after the subcommand. `-v` and
 `--quiet` conflict.
 
-`--root` semantics are explicit: `launch` populates a target root from host
+`--root` semantics are explicit: `provision` populates a target root from host
 plan sources, while read commands (`list`, `info`, `doctor`) and `db` maintenance
-read that target's own plans, parts, and registry. `install`, `upgrade`, `switch`, and
-`remove` root their deployment and registry while using host plan sources and
-part inventory unless `--config` overrides them.
+read that target's own plans, packages, and registry. `install`, `upgrade`, `switch`, and
+`remove` root their installation and registry while using host plan sources and
+package inventory unless `--config` overrides them.
 
 Short flags are allocated globally and stay unique across commands:
 `-f` = `--force`, `-n` = `--dry-run`, `-c` = `--fresh`, `-y` = `--yes`,
@@ -68,15 +68,16 @@ Two read commands carry explicit machine exit contracts:
 
 ### `wright install <TARGET...>`
 
-Install targets onto the system (`fetch → build → seal → deploy`). Targets may
+Install targets onto the system (`fetch → build → package → install`). Targets may
 be plan names, plan directories, folio names prefixed with `@`, or pre-built
 `.wright.tar.zst` archive paths.
 
-Passing `.wright.tar.zst` archive paths (or `--no-build` with plan/output names)
-deploys sealed archives directly without invoking the builder. Already-installed
-up-to-date plans are skipped (use `--force` to rebuild and redeploy);
-already-installed outdated plans are rejected with a prompt to run
-`wright upgrade`.
+Passing `.wright.tar.zst` archive paths, `--package-set <DIR>`, or `--no-build`
+with plan/output names installs pre-built archives directly without invoking the
+builder. Already-installed up-to-date plans are skipped (use `--force` to
+rebuild and reinstall); already-installed outdated plans are rejected with a
+prompt to run `wright upgrade`. Planning, preview, and folio `[[provide]]`
+validation stay strictly read-only until confirmation succeeds.
 
 ```bash
 wright install zlib
@@ -86,17 +87,19 @@ wright install zlib --no-cache
 wright install @core
 wright install ./zlib-1.3.1-1-x86_64.wright.tar.zst
 wright install --no-build zlib
+wright install --package-set ./release
 wright install --binary zlib --dry-run
 wright install zlib --force
 ```
 
 | Flag | Description |
 |------|-------------|
+| `--package-set <DIR>` | Verify and install an exact package set produced by `wright build --package --package-set <DIR>` |
 | `-d`, `--deps [link\|runtime\|build\|all]` | Forward dependency domain to expand; omitting the flag follows all domains |
 | `--deps-depth [N]` | Maximum depth for forward dependency expansion (`0` means unlimited; bare `--deps-depth` defaults to `0`) |
 | `--prefer-binary` | For one name, allow a build from the same repository if a verified release lacks that name. All verification and transport errors stop the install. |
 | `--binary` | Resolve package names and dependencies from the [pinned binary repository](../how-to/use-binary-packages.md) |
-| `--no-build` | Deploy pre-built archives from `parts_dir` without forging or expanding dependencies |
+| `--no-build` | Install pre-built archives from `packages_dir` without building or expanding dependencies |
 | `--nodeps` | Skip runtime dependency warnings when deploying archives or using `--no-build` |
 | `-c`, `--fresh` | Wipe the forge workspace before building plans that need an install |
 | `--no-cache` | Cold install: transactionally purge `source_dir` and CAS `store_dir` (keeping verified pinned `http` inputs), then rebuild from freshly fetched sources (ADR-0057) |
@@ -170,7 +173,7 @@ wright remove zlib --cascade
 | `-n`, `--dry-run` | Preview the ordered removal plan without mutating anything |
 | `-y`, `--yes` | Skip the multi-part removal confirmation |
 
-### `wright launch`
+### `wright provision`
 
 Fill and converge a target rootfs from a folio manifest or explicit targets,
 verifying the `[boot]` contract and running finalize hooks
@@ -178,22 +181,23 @@ verifying the `[boot]` contract and running finalize hooks
 Requires global `--root <DIR>`.
 
 ```bash
-wright launch --root /mnt/new --folio ./core.toml
-wright launch --root /mnt/new --plans ./plans @core
-wright launch --root /mnt/new --plans ./plans --no-cache glibc
+wright provision --root /mnt/new --folio ./core.toml
+wright provision --root /mnt/new --plans ./plans @core
+wright provision --root /mnt/new --plans ./plans --dry-run --json @core
+wright provision --root /mnt/new --plans ./plans --no-cache glibc
 ```
 
-For installer progress, set `WRIGHT_PROGRESS=jsonl-v1` on `wright launch`
-and `wright doctor --verify`. Wright flushes one JSON object per line to
-stdout as each part starts and finishes. Diagnostics stay on stderr.
+For installer progress, set `WRIGHT_PROGRESS=jsonl-v2` on `wright provision`
+and `wright doctor --verify`. Wright flushes one JSON object
+per line to stdout as each package starts and finishes. Diagnostics stay on stderr.
 
 ```json
-{"phase":"deploy","part":"musl","completed":0,"total":26,"done":false}
-{"phase":"deploy","part":"musl","completed":1,"total":26,"done":true}
+{"phase":"install","package":"musl","completed":0,"total":26,"done":false}
+{"phase":"install","package":"musl","completed":1,"total":26,"done":true}
 ```
 
-`phase` is `deploy` or `verify`. The counters track processed parts within
-that phase across dependency batches. `done` refers to the named part.
+`phase` is `install` or `verify`. The counters track processed packages within
+that phase across dependency batches. `done` refers to the named package.
 Check the command exit status for the overall result, since hooks or
 integrity checks can still fail. `doctor --verify --json` always writes a
 single report and suppresses progress.
@@ -203,33 +207,34 @@ single report and suppresses progress.
 | `--folio <FILE>` | Path to a single folio manifest (conflicts with `--plans`, `--isolated-plans`, and positional targets) |
 | `--plans <DIR>` | Plan repository searched before configured repositories (repeatable) |
 | `--isolated-plans` | Search only `--plans` repositories without appending host-configured repositories |
-| `--prebuilt <DIR>` | Read-only directory containing prebuilt `.wright.tar.zst` archives (repeatable) |
-| `--no-build` | Offline launch: deploy strictly from `--prebuilt` archives or existing caches without forging |
+| `--package-set <DIR>` | Read-only verified package-set directory (`manifest.json` + `.wright.tar.zst` archives, repeatable) |
+| `--no-build` | Offline provisioning: install strictly from `--package-set` archives or existing caches without building |
 | `--sysroot <DIR>` | Isolated build sysroot used as the OverlayFS lower layer instead of host `/` |
 | `--cross-sysroot` | Cross-bootstrap mode: mount `--root` read-only at `/sysroot` (`WRIGHT_SYSROOT=/sysroot`) inside host-tool isolation |
-| `-n`, `--dry-run` | Print deploy order, hooks, and boot contract without touching the target |
-| `-f`, `--force` | Reforge, redeploy, and replay completed hooks |
-| `-c`, `--fresh` | Wipe forge workspaces before building |
-| `--no-cache` | Cold launch: purge the target root's source cache and CAS store |
+| `-n`, `--dry-run` | Preview selected plans, hooks, and boot contract without touching the target |
+| `--json` | Emit a versioned format-2 JSON preview on stdout (requires `--dry-run`) |
+| `-f`, `--force` | Rebuild, reinstall, and replay completed hooks |
+| `-c`, `--fresh` | Wipe build workspaces before building |
+| `--no-cache` | Cold provisioning: purge the target root's source cache and build cache |
 | `--allow-directory` | Permit a plain directory that is not a mount point |
 | `--allow-nonempty` | Permit a non-empty directory that is not already a Wright target |
 | `--min-free-mib <MIB>` | Minimum free space required in MiB (`0` disables; default `64`) |
-| `--exact` | Fail if the target contains deployed plans outside the folio closure |
-| `--prune` | Remove deployed plans outside the folio closure |
+| `--exact` | Fail if the target contains installed plans outside the folio closure |
+| `--prune` | Remove installed plans outside the folio closure |
 
 ### `wright db <SUBCOMMAND>`
 
 Registry database administration and disaster recovery (ADR-0043, ADR-0069):
 
 - **`wright db repair [--from-store] [-n] [--json]`** — Rebuild the registry
-  index from sealed archives in `parts_dir` (and optionally orphaned CAS copies
+  index from package archives in `packages_dir` (and optionally orphaned CAS copies
   with `--from-store`).
 - **`wright db snapshot [PATH] [--json]`** — Write a consistent standalone
   snapshot of `wright.db` (defaults to `<db>.backup`).
 - **`wright db restore <BACKUP>`** — Replace `wright.db` with a previously
   written snapshot.
-- **`wright db provide [PART] [VERSION] [--file <FILE>]`** — Register
-  externally provided host parts (with no filesystem footprint) to satisfy
+- **`wright db provide [PACKAGE] [VERSION] [--file <FILE>]`** — Register
+  externally provided host packages (with no filesystem footprint) to satisfy
   dependency checks.
 
 ```bash
@@ -246,13 +251,15 @@ wright db provide glibc 2.41
 
 ### `wright build <TARGET...>`
 
-Build plans in sandboxed workspaces under `forge_dir` without touching the live
-root or database. Pass `--seal` to seal completed staging trees into
-`.wright.tar.zst` archives in `parts_dir`.
+Build plans in sandboxed workspaces under `work_dir` without touching the live
+root or database. Pass `--package` to package completed staging
+trees into `.wright.tar.zst` archives in `packages_dir`, or combine with
+`--package-set <DIR>` to publish a standalone directory and format-1 `manifest.json`.
 
 ```bash
 wright build zlib
-wright build zlib --seal
+wright build --package zlib
+wright build --package --package-set ./release zlib openssl
 wright build zlib --force --fresh
 wright build zlib --no-cache --dry-run
 wright build freetype --until-stage=staging
@@ -261,9 +268,9 @@ wright info openssl --rdeps | wright build
 
 | Flag | Description |
 |------|-------------|
-| `-c`, `--fresh` | Wipe the forge workspace before building |
+| `-c`, `--fresh` | Wipe the build workspace before building |
 | `-f`, `--force` | Bypass stage checkpoints and re-run all pipeline stages |
-| `--no-cache` | Cold build: purge source cache and CAS store, bypassing all reuse |
+| `--no-cache` | Cold build: purge source cache and build cache, bypassing all reuse |
 | `-n`, `--dry-run` | Preview the execution plan (and cold-build purge set) without building |
 | `--stage <NAME>` | Run only the specified pipeline stages (repeatable) |
 | `--force-stage <NAME>` | Force re-run of a specific stage even if its checkpoint is valid |
@@ -271,14 +278,14 @@ wright info openssl --rdeps | wright build
 | `--skip-check` | Skip the `check` stage |
 | `--mvp` | Build using the MVP dependency set from `mvp.toml` |
 | `--fetch` | Download sources only; do not build |
-| `--seal` | Seal built staging trees into `.wright.tar.zst` part archives in `parts_dir` |
-| `--checksum` | Compute and update SHA-256 checksums in `plan.toml` |
+| `--package` | Package built staging trees into `.wright.tar.zst` archives and print their paths on success |
+| `--package-set <DIR>` | With `--package`, write archives and a format-1 `manifest.json` into a new directory outside managed storage |
 | `--sysroot <DIR>` | Isolated build sysroot used as the OverlayFS lower layer instead of host `/` |
 | `--target-sysroot <DIR>` | Read-only target sysroot mounted at `/sysroot` inside host-tool isolation |
 
 ### `wright image`
 
-Export a launched staging root (containing `var/lib/wright/system.toml`) into
+Export a provisioned staging root (containing `var/lib/wright/system.toml`) into
 a read-only rootfs image
 ([ADR-0064](../adr/0064-system-closure-boot-contract-and-image-output.md),
 [ADR-0071](../adr/0071-decouple-iso-media-assembly-from-wright-image.md)).
@@ -316,7 +323,7 @@ wright clean --all -n
 
 | Flag | Description |
 |------|-------------|
-| `--archives` | Also remove sealed part archives for the scoped plans |
+| `--archives` | Also remove package archives for the scoped plans |
 | `--stale` | Remove only superseded (non-latest) archive versions; skips workspaces |
 | `--store` | Remove orphaned CAS store entries not hard-linked to any archive |
 | `--sources` | Remove cached source files |
@@ -375,7 +382,7 @@ unmanaged directories remain protected even with `--force`.
 
 ### `wright list [TARGET]`
 
-List deployed targets, plans, and parts. Single-output plans whose output
+List installed targets, plans, and packages. Single-output plans whose output
 matches the plan name print as `plan`; multi-output plans print as
 `plan:output`.
 
@@ -393,14 +400,14 @@ wright list --json
 | `TARGET` | Narrow to `plan`, `plan:*`, `output`, or `plan:output` |
 | `-l`, `--long` | Show origin, version, release, and architecture |
 | `--plan-only` | Output only plan names (one per line) |
-| `--part-only` | Output only bare part names (one per line) |
+| `--package-only` | Output only bare package names (one per line) |
 | `--filter <EXPR>` | Filter by DAG query (`leaf`, `orphan`, `provided`, `deps(target)`) |
 | `--json` | Emit a machine-readable JSON array of records |
 
 ### `wright info [TARGET...]`
 
-Unified read-only inspector for deployed/available targets, file ownership,
-sealed plan snapshots, transaction history, and dependency topology.
+Unified read-only inspector for installed/available targets, file ownership,
+recorded plan snapshots, transaction history, and dependency topology.
 
 Without mode flags, arguments starting with `/`, `./`, or `../` automatically
 perform file ownership lookup; plan/output identifiers print a compact target
@@ -409,7 +416,7 @@ overview (version, status, footprint, direct deps, and reverse dependents).
 ```bash
 wright info zlib                      # compact target overview
 wright info zlib --files              # files owned by zlib
-wright info zlib --plan               # recorded sealed plan.toml snapshot
+wright info zlib --plan               # recorded plan.toml snapshot
 wright info zlib --source --json      # deployment source and checksums
 wright info ./zlib.wright.tar.zst --source --json  # builder-declared recipe location
 wright info ./zlib.wright.tar.zst --plan           # check and print embedded recipe
@@ -424,9 +431,9 @@ wright info openssl --rdeps=link      # reverse link dependents (one per line)
 |------|-------------|
 | `--files` | List files recorded as owned by the target |
 | `--plan` | Resolve an installed output or plan and verify its saved `plan.toml` before printing it (ADR-0033) |
-| `--source` | Show recorded deployment details offline for one target. JSON returns an object for one part and an array for several. |
+| `--source` | Show recorded delivery details offline for one target. JSON returns an object for one package and an array for several. |
 | `--history` | Show transaction history (global when no target is passed) |
-| `--owner` | Explicitly treat arguments as file paths and look up owning parts |
+| `--owner` | Explicitly treat arguments as file paths and look up owning packages |
 | `-d`, `--deps [link\|runtime\|build\|all]` | Expand forward dependencies (default output: one plan per line) |
 | `-r`, `--rdeps [link\|runtime\|build\|all]` | Expand reverse dependents (default: `link`) |
 | `-t`, `--tree` | Render the dependency graph as a visual forest |
@@ -445,8 +452,8 @@ With `--source`, `kind` identifies how the output arrived. The separate
 | `archive` | Local archive or offline pool. An offline pool with a matching plan checksum can identify the selected recipe repository. This does not attest to the builder's Git revision. |
 | `unknown` | No delivery record, including installations predating schema v21. |
 
-An archive path works without a database or a checkout. When the sealing
-repository is known, `.PARTINFO` carries `recipe_repo` and `recipe_path` in
+An archive path works without a database or a checkout. When the packaging
+repository is known, `.PKGINFO` carries `recipe_repo` and `recipe_path` in
 `[provenance]`. Archive inspection returns those fields as `repo` and `path`
 with `declared: true`. They come from the builder, carry no authenticated
 revision and cannot select an update repository. For archive paths, `--plan`
@@ -536,12 +543,13 @@ listed by selected folios. Omit targets to check every plan. See
 
 ## Common Workflows
 
-Separated unprivileged build and privileged deploy:
+Separated unprivileged build and privileged install:
 
 ```bash
-wright build --seal zlib
-sudo wright install --no-build zlib
-# or directly from a sealed archive path:
+wright build --package --package-set ./release zlib
+sudo wright install --package-set ./release
+# or directly from a single archive path:
+wright build --package zlib
 sudo wright install ./parts/zlib/zlib-1.3.1-1-x86_64.wright.tar.zst
 ```
 

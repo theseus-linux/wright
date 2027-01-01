@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 use crate::error::{Result, WrightError};
-use wright_part::elf;
-use wright_registry::database::{FileType, InstalledPart, Origin, ReadOnlyDb};
+use wright_package::elf;
+use wright_registry::database::{FileType, InstalledPackage, Origin, ReadOnlyDb};
 
 /// A single structured finding from the standard checks. Serialized as an
 /// element of the `issues` array in `wright doctor --json` output; the `check`
@@ -21,21 +21,21 @@ pub(super) enum CheckIssue {
     CheckError { message: String },
     /// A deployed file is missing from disk or has the wrong type.
     MissingFile {
-        part: String,
+        package: String,
         path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
-    /// A part's recorded dependency edge is not satisfied.
+    /// A package's recorded dependency edge is not satisfied.
     BrokenDependency {
-        part: String,
+        package: String,
         requires: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         constraint: Option<String>,
     },
-    /// An ELF binary needs a SONAME that no deployed part provides.
+    /// An ELF binary needs a SONAME that no installed package provides.
     UnresolvedSoname {
-        part: String,
+        package: String,
         binary: String,
         soname: String,
     },
@@ -97,7 +97,7 @@ pub(super) async fn run_standard_checks(
         registry_findings
             .iter()
             .map(|b| CheckIssue::BrokenDependency {
-                part: b.part.clone(),
+                package: b.part.clone(),
                 requires: b.required_name.clone(),
                 constraint: b.version_constraint.clone(),
             }),
@@ -107,7 +107,7 @@ pub(super) async fn run_standard_checks(
             .missing
             .iter()
             .map(|m| CheckIssue::UnresolvedSoname {
-                part: m.part.clone(),
+                package: m.part.clone(),
                 binary: m.binary.clone(),
                 soname: m.soname.clone(),
             }),
@@ -200,7 +200,7 @@ pub(super) async fn metadata_leak_check(
     crate::cli_action!("check", "protocol metadata isolation");
 
     match db
-        .get_leaked_metadata_conflicts(wright_part::archive::ARCHIVE_METADATA_FILES)
+        .get_leaked_metadata_conflicts(wright_package::archive::ARCHIVE_METADATA_FILES)
         .await
     {
         Ok(list) if list.is_empty() => {}
@@ -226,7 +226,7 @@ pub(super) async fn metadata_leak_check(
     }
 
     let mut root_leaks = Vec::new();
-    for name in wright_part::archive::ARCHIVE_METADATA_FILES {
+    for name in wright_package::archive::ARCHIVE_METADATA_FILES {
         let path = root_dir.join(name.trim_start_matches('/'));
         if path.is_file() || path.is_symlink() {
             root_leaks.push(format!(
@@ -275,7 +275,7 @@ async fn registry_check(db: &ReadOnlyDb, only_parts: Option<&[String]>) -> Resul
 
 /// Check all deployed parts for unsatisfied runtime dependencies (ADR-0016).
 async fn check_dependencies_structured(db: &ReadOnlyDb) -> Result<Vec<BrokenDep>> {
-    let all_parts = db.list_parts().await?;
+    let all_parts = db.list_packages().await?;
     let mut broken = Vec::new();
 
     for part in all_parts {
@@ -295,16 +295,16 @@ async fn check_dependencies_structured(db: &ReadOnlyDb) -> Result<Vec<BrokenDep>
 
 async fn is_dep_satisfied(db: &ReadOnlyDb, required: &str) -> Result<bool> {
     let target = wright_model::version::dep_output_name(required);
-    if db.get_part(target).await?.is_some() {
+    if db.get_package(target).await?.is_some() {
         return Ok(true);
     }
     if !required.contains(':')
         && let Some(plan_id) = db.get_plan_id_by_name(target).await?
-        && !db.get_parts_by_plan_id(plan_id).await?.is_empty()
+        && !db.get_packages_by_plan_id(plan_id).await?.is_empty()
     {
         return Ok(true);
     }
-    let parts = db.list_parts().await?;
+    let parts = db.list_packages().await?;
     for p in parts {
         let replaces = db.get_replaces(p.id).await?;
         if replaces.iter().any(|n| n == target) {
@@ -359,15 +359,15 @@ async fn elf_check(
         Some(names) => {
             let mut selected = Vec::with_capacity(names.len());
             for name in names {
-                match db.get_part(name).await? {
+                match db.get_package(name).await? {
                     Some(p) => selected.push((p.id, p.name)),
-                    None => return Err(WrightError::PartNotFound(name.clone())),
+                    None => return Err(WrightError::PackageNotFound(name.clone())),
                 }
             }
             selected
         }
         None => db
-            .list_parts()
+            .list_packages()
             .await?
             .into_iter()
             .map(|p| (p.id, p.name))
@@ -376,8 +376,8 @@ async fn elf_check(
 
     let mut soname_owner_cache: BTreeMap<String, Option<String>> = BTreeMap::new();
 
-    for (part_id, part_name) in &parts {
-        let files = db.get_files(*part_id).await?;
+    for (package_id, package_name) in &parts {
+        let files = db.get_files(*package_id).await?;
         for f in &files {
             if f.file_type != FileType::File || is_device_firmware(&f.path) {
                 continue;
@@ -400,10 +400,10 @@ async fn elf_check(
                     }
                 };
                 match owner {
-                    Some(owner_name) if owner_name != *part_name => {}
+                    Some(owner_name) if owner_name != *package_name => {}
                     Some(_) => {}
                     None => report.missing.push(DeepMissing {
-                        part: part_name.clone(),
+                        part: package_name.clone(),
                         binary: f.path.clone(),
                         soname,
                     }),
@@ -468,7 +468,7 @@ async fn resolve_soname_owner(
             .and_then(|_| owners.get(soname))
             .cloned());
     }
-    let parts = db.list_parts().await?;
+    let parts = db.list_packages().await?;
     for p in parts {
         let files = db.get_files(p.id).await?;
         for f in files {
@@ -510,7 +510,7 @@ struct FilesReport {
 }
 
 struct PartMissing {
-    part_name: String,
+    package_name: String,
     paths: Vec<MissingPath>,
 }
 
@@ -524,29 +524,29 @@ async fn files_check(
     root_dir: &Path,
     only_parts: Option<&[String]>,
 ) -> Result<(usize, Vec<CheckIssue>)> {
-    crate::cli_action!("check", "deployed file existence");
+    crate::cli_action!("check", "installed file existence");
 
-    let parts: Vec<InstalledPart> = match only_parts {
+    let parts: Vec<InstalledPackage> = match only_parts {
         Some(names) => {
             let mut selected = Vec::with_capacity(names.len());
             for name in names {
-                match db.get_part(name).await? {
+                match db.get_package(name).await? {
                     Some(p) => selected.push(p),
-                    None => return Err(WrightError::PartNotFound(name.clone())),
+                    None => return Err(WrightError::PackageNotFound(name.clone())),
                 }
             }
             selected
         }
         None => db
-            .list_parts()
+            .list_packages()
             .await?
             .into_iter()
-            .map(|p| InstalledPart {
+            .map(|p| InstalledPackage {
                 id: p.id,
                 name: p.name,
                 plan_id: p.plan_id,
                 installed_at: p.installed_at,
-                part_hash: p.part_hash,
+                package_hash: p.package_hash,
                 deploy_scripts: p.deploy_scripts,
                 origin: p.origin,
             })
@@ -614,7 +614,7 @@ async fn files_check(
         if !missing_paths.is_empty() {
             total_missing += missing_paths.len();
             report.missing.push(PartMissing {
-                part_name: part.name.clone(),
+                package_name: part.name.clone(),
                 paths: missing_paths,
             });
         }
@@ -635,7 +635,7 @@ async fn files_check(
         let count = pm.paths.len();
         let render = |mp: &MissingPath| {
             let suffix = mp.detail.map(|d| format!(" ({})", d)).unwrap_or_default();
-            format!("{}: {}{}", pm.part_name, mp.path, suffix)
+            format!("{}: {}{}", pm.package_name, mp.path, suffix)
         };
         if count <= 5 {
             for mp in &pm.paths {
@@ -645,7 +645,7 @@ async fn files_check(
             for mp in pm.paths.iter().take(3) {
                 lines.push(render(mp));
             }
-            lines.push(format!("{}: ... and {} more", pm.part_name, count - 3));
+            lines.push(format!("{}: ... and {} more", pm.package_name, count - 3));
         }
     }
     emit_bullets(&lines);
@@ -655,7 +655,7 @@ async fn files_check(
         .into_iter()
         .flat_map(|pm| {
             pm.paths.into_iter().map(move |mp| CheckIssue::MissingFile {
-                part: pm.part_name.clone(),
+                package: pm.package_name.clone(),
                 path: mp.path,
                 detail: mp.detail.map(str::to_string),
             })
@@ -670,7 +670,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::symlink;
-    use wright_registry::database::{FileEntry, InstalledDb, NewPart, NewPlan};
+    use wright_registry::database::{FileEntry, InstalledDb, NewPackage, NewPlan};
 
     #[test]
     fn firmware_is_distinct_from_multilib_and_cross_root_userspace() {
@@ -709,8 +709,8 @@ mod tests {
             })
             .await
             .unwrap();
-        let part_id = db
-            .insert_part(NewPart {
+        let package_id = db
+            .insert_package(NewPackage {
                 name: "sqlite",
                 plan_id,
                 ..Default::default()
@@ -726,7 +726,7 @@ mod tests {
             is_config: false,
         };
         db.insert_files(
-            part_id,
+            package_id,
             &[
                 entry(name, FileType::Symlink),
                 entry("/usr/lib/libsqlite3.so.3", FileType::File),
@@ -762,5 +762,30 @@ mod tests {
         fs::remove_file(&link).unwrap();
         symlink("../../../outside", &link).unwrap();
         assert_eq!(owner(name).await.unwrap(), None);
+    }
+
+    #[test]
+    fn check_issue_serializes_package_field() {
+        for issue in [
+            CheckIssue::MissingFile {
+                package: "zlib".into(),
+                path: "/usr/lib/libz.so".into(),
+                detail: None,
+            },
+            CheckIssue::BrokenDependency {
+                package: "curl".into(),
+                requires: "zlib".into(),
+                constraint: None,
+            },
+            CheckIssue::UnresolvedSoname {
+                package: "curl".into(),
+                binary: "/usr/bin/curl".into(),
+                soname: "libz.so.1".into(),
+            },
+        ] {
+            let value = serde_json::to_value(&issue).unwrap();
+            assert!(value.get("package").is_some(), "{value}");
+            assert!(value.get("part").is_none(), "{value}");
+        }
     }
 }

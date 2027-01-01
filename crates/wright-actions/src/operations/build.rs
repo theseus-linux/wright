@@ -7,9 +7,11 @@ use tracing::info;
 
 use tokio::sync::Semaphore;
 
+use crate::builder::{BuildOptions, Builder, FETCH_STAGES, FetchOptions};
 use crate::config::GlobalConfig;
-use crate::foundry::{CHARGE_STAGES, FetchOptions, ForgeOptions, Foundry};
 use crate::operations::drive::drive_batches;
+use crate::operations::package_set::PendingSet;
+use crate::package::PackageArchive;
 use crate::resolve::{BuildExecutionPlan, BuildPlanOptions, DepDomain, create_execution_plan};
 use crate::util::progress::{LiveDeckGuard, deck_fail_plan, deck_finish_plan, deck_start_node};
 use wright_model::pipeline::{PipelineNode, PlanOutcome, format_plan_triple};
@@ -19,19 +21,19 @@ async fn finish_build(
     manifest: &PlanManifest,
     config: &GlobalConfig,
     fetch_only: bool,
-    seal: bool,
-) -> Result<()> {
+    package: bool,
+) -> Result<Vec<PackageArchive>> {
     let meta = &manifest.metadata;
-    let outcome = if fetch_only {
-        PlanOutcome::Fetched
-    } else if seal {
-        deck_start_node(&meta.name, PipelineNode::Seal);
-        crate::seal::package_manifest(manifest, config, true)
+    let (outcome, packages) = if fetch_only {
+        (PlanOutcome::Fetched, Vec::new())
+    } else if package {
+        deck_start_node(&meta.name, PipelineNode::Package);
+        let packages = crate::package::package_manifest(manifest, config)
             .await
-            .map_err(|e| WrightError::context(format!("seal {}", meta.name), e))?;
-        PlanOutcome::Sealed
+            .map_err(|e| WrightError::context(format!("package {}", meta.name), e))?;
+        (PlanOutcome::Packaged, packages)
     } else {
-        PlanOutcome::Built
+        (PlanOutcome::Built, Vec::new())
     };
     let version = format_plan_triple(
         meta.epoch.into(),
@@ -39,6 +41,17 @@ async fn finish_build(
         meta.release.into(),
     );
     deck_finish_plan(&meta.name, outcome, &version);
+    Ok(packages)
+}
+
+/// Stdout can feed another installation. Never print a partial package list.
+fn publish(packages: &[PackageArchive], set: Option<PendingSet>, arch: &str) -> Result<()> {
+    if let Some(set) = set {
+        return set.publish(packages, arch);
+    }
+    for archive in packages {
+        crate::outln!("{}", archive.path.display());
+    }
     Ok(())
 }
 
@@ -57,8 +70,8 @@ pub struct BuildRequest {
     pub no_cache: bool,
     pub mvp: bool,
     pub fetch_only: bool,
-    pub seal: bool,
-    pub checksum: bool,
+    pub package: bool,
+    pub package_set: Option<PathBuf>,
     /// Preview the cold-build purge and the targets, then return without
     /// purging, fetching, or building.
     pub dry_run: bool,
@@ -145,7 +158,6 @@ pub async fn execute_build(
         clean: request.clean || request.no_cache,
         force: request.force,
         no_cache: request.no_cache,
-        checksum: request.checksum,
         skip_check: request.skip_check,
         verbose: verbose > 0,
         quiet,
@@ -157,8 +169,8 @@ pub async fn execute_build(
         || request
             .until_stage
             .as_deref()
-            .is_some_and(|stage| CHARGE_STAGES.contains(&stage));
-    let seal = request.seal && !fetch_only;
+            .is_some_and(|stage| FETCH_STAGES.contains(&stage));
+    let package = request.package && !fetch_only;
 
     if request.dry_run {
         let plan_dirs = crate::resolve::plan_search_dirs(config);
@@ -172,14 +184,14 @@ pub async fn execute_build(
             DepDomain::BUILD | DepDomain::LINK,
         )
         .map_err(|e| WrightError::context("create execution plan", e))?;
-        let foundry = Foundry::new(config.clone());
+        let foundry = Builder::new(config.clone());
         if request.no_cache {
             let keep = crate::operations::cache_purge::keep_entries(config, &plan)?;
             let purge = crate::operations::cache_purge::plan(
                 config,
                 db_path,
                 &keep,
-                &config.general.parts_dir,
+                &config.general.packages_dir,
             )?;
             crate::cli_action!(
                 "purge",
@@ -191,8 +203,8 @@ pub async fn execute_build(
             "fetch"
         } else if let Some(ref until) = request.until_stage {
             until.as_str()
-        } else if request.seal {
-            "seal"
+        } else if request.package {
+            "package"
         } else {
             "staging"
         };
@@ -258,13 +270,24 @@ pub async fn execute_build(
         return Ok(());
     }
 
+    let export = request
+        .package_set
+        .as_deref()
+        .map(|path| PendingSet::new(path, config))
+        .transpose()?;
+    // Override only the packaging destination. Resolution, purges and
+    // workspace checkpoints still use the actual storage layout.
+    let mut packaging = config.clone();
+    if let Some(export) = &export {
+        packaging.general.packages_dir = export.directory().to_owned();
+    }
+
     // Fast path: single target with no dep resolution needed.
     let can_fast_path = all_targets.len() == 1
         && !all_targets[0].starts_with('@')
         && request.stages.is_empty()
         && request.until_stage.is_none()
-        && !request.fetch_only
-        && !request.checksum;
+        && !request.fetch_only;
 
     if can_fast_path {
         let target = &all_targets[0];
@@ -285,13 +308,13 @@ pub async fn execute_build(
                     config,
                     db_path,
                     &keep,
-                    &config.general.parts_dir,
+                    &config.general.packages_dir,
                 )?;
                 crate::operations::cache_purge::execute(&purge).await?;
             }
             let started = std::time::Instant::now();
             let mut deck_guard = LiveDeckGuard::begin(1, quiet);
-            let foundry = Foundry::new(config.clone());
+            let foundry = Builder::new(config.clone());
             let mut extra_env = HashMap::new();
             if request.mvp {
                 extra_env.insert("WRIGHT_BUILD_PHASE".to_string(), "mvp".to_string());
@@ -313,7 +336,7 @@ pub async fn execute_build(
                             &manifest,
                             &charge,
                             foundry.build_base_root(),
-                            ForgeOptions {
+                            BuildOptions {
                                 stages: request.stages,
                                 force_stage: request.force_stages,
                                 until_stage: request.until_stage,
@@ -329,7 +352,8 @@ pub async fn execute_build(
                         )
                         .await?;
                 }
-                finish_build(&manifest, config, fetch_only, seal).await
+                let packages = finish_build(&manifest, &packaging, fetch_only, package).await?;
+                publish(&packages, export, &config.general.arch)
             }
             .await;
             if let Err(err) = step_result {
@@ -358,13 +382,13 @@ pub async fn execute_build(
             config,
             db_path,
             &keep,
-            &config.general.parts_dir,
+            &config.general.packages_dir,
         )?;
         crate::operations::cache_purge::execute(&purge).await?;
     }
 
     let plan = Arc::new(plan);
-    let foundry = Arc::new(Foundry::new(config.clone()));
+    let foundry = Arc::new(Builder::new(config.clone()));
     let resources = crate::resolve::summarize_build_resources(config);
     let configure_lock = Arc::new(Semaphore::new(1));
     let compile_lock = Arc::new(Semaphore::new(resources.total_cpus));
@@ -400,7 +424,7 @@ pub async fn execute_build(
             async move {
                 let plan_path = plan
                     .plan_path_for_task(&task)
-                    .ok_or_else(|| WrightError::ForgeError(format!("no path for task {}", task)))?;
+                    .ok_or_else(|| WrightError::BuildError(format!("no path for task {}", task)))?;
                 let base = BuildExecutionPlan::task_base_name(&task);
                 let is_bootstrap = task.ends_with(":bootstrap");
                 let bootstrap_excluded = plan.bootstrap_excluded_for(&task).to_vec();
@@ -435,7 +459,7 @@ pub async fn execute_build(
 
                 let plan_dir = plan_path
                     .parent()
-                    .ok_or_else(|| WrightError::ForgeError("plan path has no parent".into()))?
+                    .ok_or_else(|| WrightError::BuildError("plan path has no parent".into()))?
                     .to_path_buf();
 
                 // A checkpoint hit skips forging, but a requested seal still runs.
@@ -476,7 +500,7 @@ pub async fn execute_build(
                                 &manifest,
                                 &charge,
                                 foundry.build_base_root(),
-                                ForgeOptions {
+                                BuildOptions {
                                     stages: options.stages.clone(),
                                     force_stage: options.force_stage.clone(),
                                     until_stage: options.until_stage.clone(),
@@ -497,14 +521,16 @@ pub async fn execute_build(
                 if is_bootstrap && plan.build_set().contains(base) {
                     return Ok(());
                 }
-                if seal {
+                if package {
                     pending
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .insert(base.to_owned(), manifest);
                     Ok(())
                 } else {
-                    finish_build(&manifest, config, fetch_only, false).await
+                    finish_build(&manifest, config, fetch_only, false)
+                        .await
+                        .map(|_| ())
                 }
             }
         },
@@ -517,6 +543,7 @@ pub async fn execute_build(
         }
         return Err(error);
     }
+    let mut packages = Vec::new();
     let mut pending = pending.into_inner().unwrap_or_else(|e| e.into_inner());
     for task in plan.batches().iter().flatten() {
         let base = BuildExecutionPlan::task_base_name(task);
@@ -524,13 +551,17 @@ pub async fn execute_build(
             if *cancel_rx.borrow() {
                 return Err(WrightError::Cancelled);
             }
-            if let Err(error) = finish_build(&manifest, config, false, true).await {
-                deck_fail_plan(base, &error);
-                deck.finish_failed(started.elapsed());
-                return Err(error);
+            match finish_build(&manifest, &packaging, false, true).await {
+                Ok(outputs) => packages.extend(outputs),
+                Err(error) => {
+                    deck_fail_plan(base, &error);
+                    deck.finish_failed(started.elapsed());
+                    return Err(error);
+                }
             }
         }
     }
+    publish(&packages, export, &config.general.arch)?;
     deck.finish(started.elapsed(), 0);
     Ok(())
 }

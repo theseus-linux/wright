@@ -54,11 +54,11 @@ pub fn get_hook(content: &str, hook_name: &str) -> Option<String> {
     }
 }
 
-pub(super) fn log_running_hook(part_name: &str, hook_name: &str) {
+pub(super) fn log_running_hook(package_name: &str, hook_name: &str) {
     tracing::info!(
         event = "hooks.running",
         hook_name,
-        part_name,
+        package_name,
         "Running hook"
     );
 }
@@ -69,7 +69,7 @@ fn normalize_hook_output_line(line: &str) -> &str {
 
 async fn log_hook_output<R>(
     reader: R,
-    part_name: String,
+    package_name: String,
     hook_name: String,
     stderr: bool,
 ) -> std::io::Result<()>
@@ -90,7 +90,7 @@ where
             tracing::info!(
                 event = "hooks.stderr",
                 hook_name,
-                part_name,
+                package_name,
                 line,
                 "Hook stderr output"
             );
@@ -98,7 +98,7 @@ where
             tracing::info!(
                 event = "hooks.stdout",
                 hook_name,
-                part_name,
+                package_name,
                 line,
                 "Hook stdout output"
             );
@@ -122,7 +122,7 @@ async fn join_hook_output(
 pub(super) async fn run_deploy_script(
     script: &str,
     root_dir: &Path,
-    part_name: &str,
+    package_name: &str,
     hook_name: &str,
 ) -> Result<()> {
     // The chroot child runs with cwd `/`, so a relative `--root` (e.g.
@@ -172,7 +172,7 @@ pub(super) async fn run_deploy_script(
     let stdout_task = child.stdout.take().map(|stdout| {
         tokio::spawn(log_hook_output(
             stdout,
-            part_name.to_string(),
+            package_name.to_string(),
             hook_name.to_string(),
             false,
         ))
@@ -180,7 +180,7 @@ pub(super) async fn run_deploy_script(
     let stderr_task = child.stderr.take().map(|stderr| {
         tokio::spawn(log_hook_output(
             stderr,
-            part_name.to_string(),
+            package_name.to_string(),
             hook_name.to_string(),
             true,
         ))

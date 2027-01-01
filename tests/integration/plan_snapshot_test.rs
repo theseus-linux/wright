@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use wright::database::{InstalledDb, SessionContext};
-use wright::part::archive;
+use wright::package::archive;
 use wright::plan::manifest::PlanManifest;
 use wright::{ledger, transaction};
 
@@ -37,23 +37,12 @@ script = "true"
     path
 }
 
-/// Seal a one-file part for the plan at `plan_path` into a persistent file.
-fn seal_archive(manifest: &PlanManifest) -> PathBuf {
+/// Package a one-file archive for the plan into `dest` so TempDir cleans it up.
+fn seal_archive(manifest: &PlanManifest, dest: &Path) -> PathBuf {
     let staging = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(staging.path().join("usr/bin")).unwrap();
     std::fs::write(staging.path().join("usr/bin/snap"), "#!/bin/sh\n").unwrap();
-    let out = tempfile::tempdir().unwrap();
-    let archive = archive::create_part(staging.path(), manifest, out.path(), None).unwrap();
-
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let persistent = std::env::temp_dir().join(format!(
-        "plan-snapshot-integration-{}-{}.wright.tar.zst",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
-    ));
-    std::fs::copy(&archive, &persistent).unwrap();
-    persistent
+    archive::create_package(staging.path(), manifest, dest, None).unwrap()
 }
 
 #[tokio::test]
@@ -65,9 +54,9 @@ async fn sealed_plan_source_survives_source_edit_and_deletion() {
     let checksum = manifest.plan_checksum.clone().unwrap();
 
     // The sealed archive carries the snapshot as a member.
-    let archive_path = seal_archive(&manifest);
+    let archive_path = seal_archive(&manifest, workspace.path());
     let extract = tempfile::tempdir().unwrap();
-    let _ = archive::extract_part(&archive_path, extract.path()).unwrap();
+    let _ = archive::extract_package(&archive_path, extract.path()).unwrap();
     assert_eq!(
         archive::read_plan_source(extract.path()).as_deref(),
         Some(expected_source.as_str())
@@ -77,7 +66,7 @@ async fn sealed_plan_source_survives_source_edit_and_deletion() {
     let db = InstalledDb::open_in_memory().await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let ledger_dir = tempfile::tempdir().unwrap();
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &archive_path,
         root.path(),
@@ -108,7 +97,7 @@ async fn sealed_plan_source_survives_source_edit_and_deletion() {
 
     // The snapshot member is metadata, not payload: it never lands on disk.
     assert!(!root.path().join(".PLANSRC").exists());
-    let part = db.get_part("snap").await.unwrap().unwrap();
+    let part = db.get_package("snap").await.unwrap().unwrap();
     let files = db.get_files(part.id).await.unwrap();
     assert!(!files.iter().any(|f| f.path.contains(".PLANSRC")));
 
@@ -127,12 +116,12 @@ async fn upgrade_registers_new_snapshot_and_retains_old() {
     let plan_path = write_plan(workspace.path(), 1);
     let manifest_v1 = PlanManifest::from_file(&plan_path).unwrap();
     let source_v1 = std::fs::read_to_string(&plan_path).unwrap();
-    let archive_v1 = seal_archive(&manifest_v1);
+    let archive_v1 = seal_archive(&manifest_v1, workspace.path());
 
     let db = InstalledDb::open_in_memory().await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let ledger_dir = tempfile::tempdir().unwrap();
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &archive_v1,
         root.path(),
@@ -148,9 +137,9 @@ async fn upgrade_registers_new_snapshot_and_retains_old() {
     let plan_path = write_plan(workspace.path(), 2);
     let manifest_v2 = PlanManifest::from_file(&plan_path).unwrap();
     let source_v2 = std::fs::read_to_string(&plan_path).unwrap();
-    let archive_v2 = seal_archive(&manifest_v2);
+    let archive_v2 = seal_archive(&manifest_v2, workspace.path());
 
-    transaction::upgrade_part(
+    transaction::upgrade_package(
         &db,
         &archive_v2,
         root.path(),
@@ -215,7 +204,7 @@ async fn info_accepts_split_output_and_rejects_corrupted_snapshot() {
     let info: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(info["kind"], "unknown");
     assert_eq!(info["plan"], "sdk");
-    assert_eq!(info["part"], "sdk-lib");
+    assert_eq!(info["package"], "sdk-lib");
     let snapshot = std::fs::read_dir(dir.join("sdk/snapshots"))
         .unwrap()
         .next()
@@ -235,26 +224,26 @@ async fn inspect_standalone_archive_without_trusting_its_builder() {
     std::fs::create_dir_all(&dir).unwrap();
     let plan = write_plan(&dir, 1);
     let raw = std::fs::read(&plan).unwrap();
-    let archive = seal_archive(&PlanManifest::from_file(&plan).unwrap());
+    let archive = seal_archive(&PlanManifest::from_file(&plan).unwrap(), test.dir.path());
     drop(repo);
     let path = archive.to_str().unwrap();
     let out = test.run_ok(&["info", path, "--source", "--json"]);
     let record: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(record["part"], "snap");
+    assert_eq!(record["package"], "snap");
     assert_eq!(record["kind"], "archive");
     assert_eq!(record["declared"], true);
     assert_eq!(record["repo"], "recipes");
     assert_eq!(record["path"], "plans/snap/plan.toml");
     assert!(record["revision"].is_null());
     assert_eq!(
-        record["part_hash"],
+        record["package_hash"],
         wright::util::checksum::sha256_file(&archive).unwrap()
     );
     assert_eq!(test.run_ok(&["info", path, "--plan"]).stdout, raw);
     assert!(!test.db_path.exists());
 
     let db = InstalledDb::open_in_memory().await.unwrap();
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &archive,
         test.root(),
@@ -264,8 +253,7 @@ async fn inspect_standalone_archive_without_trusting_its_builder() {
     )
     .await
     .unwrap();
-    let source = db.get_part_source("snap").await.unwrap().unwrap();
+    let source = db.get_package_source("snap").await.unwrap().unwrap();
     assert_eq!(source.repo, None);
     assert_eq!(source.path, None);
-    std::fs::remove_file(archive).unwrap();
 }

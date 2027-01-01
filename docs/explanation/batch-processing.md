@@ -38,18 +38,18 @@ The result is a `BuildExecutionPlan` whose `batches` field is a `Vec<Vec<String>
 
 ### 1. CAS Pre-check
 
-Before any work begins, Wright computes a **closure fingerprint** for each plan (a SHA256 of the plan's build key plus the fingerprints of its direct build dependencies).  If every output part of a plan already exists in the Content-Addressed Store (`store_dir/`), the plan is marked as a CAS hit and its build and seal steps are skipped.
+Before any work begins, Wright computes a **closure fingerprint** for each plan (a SHA256 of the plan's build key plus the fingerprints of its direct build dependencies).  If every output part of a plan already exists in the Content-Addressed Store (`store_dir/`), the plan is marked as a CAS hit and its build and package steps are skipped.
 
 ### 2. Parallel Fetch and Build
 
-Every non-CAS task in the current wave is spawned as an independent `tokio::task` directly by `execute_install` (while standalone `wright build` uses `drive_batches` in `crates/wright-actions/src/operations/drive.rs`). In addition, `execute_install` spawns background `Foundry::fetch` pre-fetch tasks for upcoming waves (`wave >= 1`) bounded by `network_pool`, overlapping source downloads with earlier wave builds:
+Every non-CAS task in the current wave is spawned as an independent `tokio::task` directly by `execute_install` (while standalone `wright build` uses `drive_batches` in `crates/wright-actions/src/operations/drive.rs`). In addition, `execute_install` spawns background `Builder::fetch` pre-fetch tasks for upcoming waves (`wave >= 1`) bounded by `network_pool`, overlapping source downloads with earlier wave builds:
 
 ```text
-Fetch (Charge):  fetch → verify → extract        (Foundry::fetch)
-Build (Forge):   prepare → configure → compile → check → staging   (Foundry::forge)
+Fetch:  fetch → verify → extract                           (Builder::fetch)
+Build:  prepare → configure → compile → check → staging    (Builder::forge)
 ```
 
-Output slicing (`Mold::slice`) does **not** run inside `Forge`; it is owned by the subsequent `Seal` step (ADR-0072).
+Output slicing (`Mold::slice`) does **not** run inside `Build`; it is owned by the subsequent `Package` step (ADR-0072).
 
 There is **no batch-level barrier** at any stage.  Task A does not wait for Task B to finish extracting before it enters `configure`.  The only cross-task synchronization is resource throttling:
 
@@ -59,15 +59,15 @@ There is **no batch-level barrier** at any stage.  Task A does not wait for Task
 | `configure_lock` | 1 | Serializes `configure` stages across all tasks (autotools scripts often race on shared state) |
 | `compile_lock` | `total_cpus` | Each `compile` stage claims `effective_cpu` permits; total in-flight compile CPU never exceeds system cores |
 
-### 3. Unified Seal
+### 3. Unified Package
 
-After **all** build handles return successfully, Wright seals the batch.  It iterates over the distinct non-bootstrap bases in the batch and calls `package_manifest` for each one.  Bootstrap tasks are skipped because their outputs are intermediate.
+After **all** build handles return successfully, Wright packages the batch.  It iterates over the distinct non-bootstrap bases in the batch and calls `package_manifest` for each one.  Bootstrap tasks are skipped because their outputs are intermediate.
 
-Freshly sealed archives are also stored in CAS so that future runs can skip the build entirely.
+Freshly packaged archives are also stored in CAS so that future runs can skip the build entirely.
 
-### 4. Unified Deploy
+### 4. Unified Install
 
-Finally, all archive paths (newly sealed + CAS-restored) are collected and deployed in a single call to `deploy_parts_with_explicit_targets`.  The deployer validates the batch as a whole:
+Finally, all archive paths (newly packaged + CAS-restored) are collected and installed in a single call to `install_packages_with_explicit_targets`.  The installer validates the batch as a whole:
 
 - All outputs belonging to the same plan must share the same revision.
 - When upgrading a plan, old outputs must be replaced or safely retired; partial upgrades that omit active outputs are rejected, while outputs dropped by the new plan or superseded via `replaces` are automatically retired and cleanly uninstalled before deploying the new revision.
@@ -76,7 +76,7 @@ Only after validation succeeds are files copied to the target root and recorded 
 
 ---
 
-## Why Seal and Deploy Are Batch-Level
+## Why Package and Install Are Batch-Level
 
 A batch is designed so that every task compiles against the **same system snapshot** — the state left by the previous fully deployed wave.  If Task A were deployed while Task B was still compiling, Task B would observe a partially updated system.  Its `configure` script might detect headers from the new version of Task A, or its linker might resolve symbols differently, producing an inconsistent or non-reproducible build.
 

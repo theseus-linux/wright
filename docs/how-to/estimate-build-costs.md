@@ -38,7 +38,7 @@ tail -n 1 /var/lib/wright/ledger/curl/builds.jsonl | jq '.stages'
   footprint).
 
 The sealed archive size is not duplicated into the record; `stat` the
-archive under `parts_dir/<plan>/` directly.
+archive under `packages_dir/<plan>/` directly.
 
 ## Check the failure rate
 
@@ -60,7 +60,7 @@ For the full platform forensics of a specific archive (including CPU
 flags), read its `.BUILDINFO` member:
 
 ```bash
-tar -xOf /var/lib/wright/parts/curl/curl-*.wright.tar.zst .BUILDINFO
+tar -xOf /var/lib/wright/packages/curl/curl-*.wright.tar.zst .BUILDINFO
 ```
 
 ## Notes

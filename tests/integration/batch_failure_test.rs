@@ -39,14 +39,14 @@ impl BatchWorkspace {
                 r#"[general]
 arch = "x86_64"
 plans_dir = "{}"
-parts_dir = "{}"
+packages_dir = "{}"
 source_dir = "{}"
 db_path = "{}"
 logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
 
 [build]
-forge_dir = "{}"
+work_dir = "{}"
 default_isolation = "none"
 ccache = false
 

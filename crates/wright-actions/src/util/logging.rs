@@ -121,8 +121,8 @@ pub(crate) fn normalize_verb(verb: &str) -> String {
         "extracting" => "extract".to_string(),
         "preparing" | "configuring" | "compiling" | "building" | "patching" => "build".to_string(),
         "staging" => "staging".to_string(),
-        "sealing" | "packaging" => "seal".to_string(),
-        "deploying" | "installing" => "deploy".to_string(),
+        "packaging" => "package".to_string(),
+        "installing" => "install".to_string(),
         "removing" => "remove".to_string(),
         "cleaning" => "clean".to_string(),
         "purging" => "purge".to_string(),
@@ -139,12 +139,12 @@ pub(crate) fn normalize_verb(verb: &str) -> String {
 /// Status-word colour category (ADR-0068).
 pub(crate) fn verb_style_code(verb: &str) -> &'static str {
     match verb.to_ascii_lowercase().as_str() {
-        "build" | "seal" | "deploy" | "fetch" | "verify" | "extract" | "check" | "lint"
-        | "remove" | "clean" | "purge" | "submodules" | "updating" | "reindex" | "restore"
-        | "snapshot" => ANSI_BOLD_CYAN,
+        "build" | "package" | "install" | "upgrade" | "fetch" | "verify" | "extract" | "check"
+        | "lint" | "remove" | "clean" | "purge" | "submodules" | "updating" | "reindex"
+        | "restore" | "snapshot" => ANSI_BOLD_CYAN,
         "failed" | "error" | "aborted" => ANSI_BOLD_RED,
         "warning" => ANSI_BOLD_YELLOW,
-        "deployed" => ANSI_DIM_GREEN,
+        "installed" => ANSI_DIM_GREEN,
         "unchanged" | "inhibited" | "dry-run" | "progress" => ANSI_DIM,
         _ => ANSI_BOLD_GREEN,
     }
@@ -688,8 +688,8 @@ mod tests {
 
     #[test]
     fn failure_report_never_splits_flattened_nodes() {
-        let err = WrightError::ForgeError(
-            "task 'b' failed: forge error: error returned from database: (code: 8) attempt to write a readonly database".to_string(),
+        let err = WrightError::BuildError(
+            "task 'b' failed: build error: error returned from database: (code: 8) attempt to write a readonly database".to_string(),
         );
         let path = std::path::PathBuf::from("/log");
         let lines = format_failure_report(&err, &path);
@@ -697,7 +697,7 @@ mod tests {
         let plain = term::strip_ansi(&lines[0]);
         assert!(
             plain.starts_with(
-                "error       task 'b' failed: forge error: error returned from database:"
+                "error       task 'b' failed: build error: error returned from database:"
             ),
             "headline: {plain}"
         );
@@ -729,7 +729,7 @@ mod tests {
 
     #[test]
     fn flatten_error_causes_rejoins_chain_nodes() {
-        let flat = WrightError::ForgeError(
+        let flat = WrightError::BuildError(
             "stage 'compile' failed with exit code 1 (see log: /tmp/compile.log)".to_string(),
         );
         assert_eq!(
@@ -763,7 +763,7 @@ mod tests {
                             .log("/tmp/compile.log"),
                     ),
                 ),
-                TaskFailure::panicked("neenee", WrightError::ForgeError("task panicked".into())),
+                TaskFailure::panicked("neenee", WrightError::BuildError("task panicked".into())),
             ],
         };
         let path = std::path::PathBuf::from("/log");
@@ -821,7 +821,7 @@ mod tests {
         assert_eq!(verb_style_code("fetch"), ANSI_BOLD_CYAN);
         assert_eq!(verb_style_code("build"), ANSI_BOLD_CYAN);
         assert_eq!(verb_style_code("done"), ANSI_BOLD_GREEN);
-        assert_eq!(verb_style_code("deployed"), ANSI_DIM_GREEN);
+        assert_eq!(verb_style_code("installed"), ANSI_DIM_GREEN);
         assert_eq!(verb_style_code("inhibited"), ANSI_DIM);
         assert_eq!(verb_style_code("failed"), ANSI_BOLD_RED);
     }

@@ -5,12 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
-use wright_part::archive::{PartInfo, is_archive_metadata};
+use wright_package::archive::{PackageInfo, is_archive_metadata};
 use wright_registry::database::{FileEntry, FileType};
 
 pub(super) fn collect_file_entries(
     extract_dir: &Path,
-    partinfo: &PartInfo,
+    pkginfo: &PackageInfo,
 ) -> Result<Vec<FileEntry>> {
     // Collect paths first (serial, preserves deterministic order).
     let raw: Vec<_> = WalkDir::new(extract_dir)
@@ -26,7 +26,7 @@ pub(super) fn collect_file_entries(
 
     // Still using serial or rayon for checksums because it's CPU bound.
     // For now, let's keep it simple.
-    let backup_set: HashSet<&str> = partinfo
+    let backup_set: HashSet<&str> = pkginfo
         .backup_files
         .iter()
         .map(|s| s.trim_start_matches('/'))
@@ -68,9 +68,11 @@ pub(super) fn collect_file_entries(
         let mode = metadata.permissions().mode();
         let file_mode = match file_type {
             FileType::Directory => {
-                Some(wright_part::compression::canonicalize_dir_mode(mode) as i64)
+                Some(wright_package::compression::canonicalize_dir_mode(mode) as i64)
             }
-            FileType::File => Some(wright_part::compression::canonicalize_file_mode(mode) as i64),
+            FileType::File => {
+                Some(wright_package::compression::canonicalize_file_mode(mode) as i64)
+            }
             FileType::Symlink => Some(mode as i64),
         };
 
@@ -135,7 +137,7 @@ pub(super) async fn publish(
         Some(meta) if meta.is_dir() => {
             tx.remove_empty_dir(dst).await?;
             if destination_metadata(dst).await?.is_some() {
-                return Err(WrightError::DeployError(format!(
+                return Err(WrightError::InstallError(format!(
                     "cannot replace nonempty directory {}",
                     dst.display()
                 )));
@@ -143,7 +145,7 @@ pub(super) async fn publish(
             false
         }
         Some(_) => {
-            return Err(WrightError::DeployError(format!(
+            return Err(WrightError::InstallError(format!(
                 "cannot replace special file {}",
                 dst.display()
             )));
@@ -244,7 +246,7 @@ pub(super) async fn copy_entries_to_root(
         let dest_path = root_dir.join(relative);
         let existing = destination_metadata(&dest_path).await?;
         if prepared && existing.is_some() {
-            return Err(WrightError::DeployError(format!(
+            return Err(WrightError::InstallError(format!(
                 "destination appeared during deploy: {}",
                 dest_path.display()
             )));
@@ -252,7 +254,7 @@ pub(super) async fn copy_entries_to_root(
         if entry.file_type == FileType::Directory {
             if existing.as_ref().is_some_and(|m| m.is_file()) {
                 if !original_hashes.contains_key(&entry.path) {
-                    return Err(WrightError::DeployError(format!(
+                    return Err(WrightError::InstallError(format!(
                         "cannot replace unowned file {} with a directory",
                         dest_path.display()
                     )));
@@ -271,7 +273,7 @@ pub(super) async fn copy_entries_to_root(
             // Normalize directory permissions on rootfs to ensure traversability (0755),
             // preventing ambient sudo umask (0077) from polluting rootfs directories.
             let target_mode = match entry.file_mode {
-                Some(m) => wright_part::compression::canonicalize_dir_mode(m as u32),
+                Some(m) => wright_package::compression::canonicalize_dir_mode(m as u32),
                 None => 0o755,
             };
             let _ = tokio::fs::set_permissions(
@@ -287,7 +289,7 @@ pub(super) async fn copy_entries_to_root(
         if entry.file_type == FileType::File
             && let Some(mode) = entry.file_mode
         {
-            let sanitized = wright_part::compression::canonicalize_file_mode(mode as u32);
+            let sanitized = wright_package::compression::canonicalize_file_mode(mode as u32);
             tokio::fs::set_permissions(&src_path, std::fs::Permissions::from_mode(sanitized))
                 .await
                 .map_err(|e| {
@@ -319,7 +321,7 @@ pub(super) async fn copy_entries_to_root(
                 let side = wnew_side_path(&dest_path);
                 let old = destination_metadata(&side).await?;
                 if old.as_ref().is_some_and(|meta| meta.is_dir()) {
-                    return Err(WrightError::DeployError(format!(
+                    return Err(WrightError::InstallError(format!(
                         "refusing to replace directory {} with a configuration default",
                         side.display()
                     )));
@@ -356,11 +358,11 @@ mod tests {
     use crate::transaction::{FsIntent, recover_transactions};
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
-    use wright_part::archive::{ARCHIVE_METADATA_FILES, PartInfo, PlanMetadata};
+    use wright_package::archive::{ARCHIVE_METADATA_FILES, PackageInfo, PlanMetadata};
     use wright_registry::database::InstalledDb;
 
-    fn dummy_partinfo() -> PartInfo {
-        PartInfo {
+    fn dummy_partinfo() -> PackageInfo {
+        PackageInfo {
             name: "test-pkg".to_string(),
             build_date: "2025-01-01".to_string(),
             runtime_deps: vec![],
@@ -381,7 +383,7 @@ mod tests {
     #[test]
     fn deploy_invariant_filters_all_root_metadata_and_preserves_payload() {
         let extract = tempdir().unwrap();
-        let partinfo = dummy_partinfo();
+        let pkginfo = dummy_partinfo();
 
         // 1. Populate normal payload
         std::fs::create_dir_all(extract.path().join("usr/bin")).unwrap();
@@ -408,8 +410,7 @@ mod tests {
         }
 
         // 4. Collect file entries
-        let entries =
-            collect_file_entries(extract.path(), &partinfo).expect("collect_file_entries");
+        let entries = collect_file_entries(extract.path(), &pkginfo).expect("collect_file_entries");
 
         // Verify: None of the root metadata files are collected into entries
         for name in ARCHIVE_METADATA_FILES {

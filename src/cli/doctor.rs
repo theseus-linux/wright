@@ -19,7 +19,7 @@ Examples:
 #[derive(Args)]
 #[command(
     long_about = "Read-only system health, integrity, dependency, ELF, checksum, and drift diagnostics (ADR-0069).\n\n\
-                  By default, runs comprehensive checks across database integrity, deployed files, \
+                  By default, runs comprehensive checks across database integrity, installed files, \
                   runtime dependencies, ELF DT_NEEDED linkage, archive closure, and boot contracts.\n\n\
                   For mutating registry maintenance (repair, snapshot, restore, provide), use `wright db`.",
     after_help = WRIGHT_DOCTOR_AFTER_HELP
@@ -29,11 +29,11 @@ pub struct DoctorArgs {
     #[arg(value_name = "TARGET", conflicts_with = "drift")]
     pub target: Option<String>,
 
-    /// Walk ELF DT_NEEDED entries for each deployed binary and verify providers
+    /// Walk ELF DT_NEEDED entries for each installed binary and verify providers
     #[arg(long, conflicts_with_all = ["drift", "integrity_only", "verify"])]
     pub deep: bool,
 
-    /// Verify every deployed file recorded in the registry exists on disk
+    /// Verify every installed file recorded in the registry exists on disk
     #[arg(long = "files", conflicts_with_all = ["drift", "integrity_only", "verify"])]
     pub check_files: bool,
 
@@ -41,7 +41,7 @@ pub struct DoctorArgs {
     #[arg(long, conflicts_with_all = ["drift", "deep", "check_files", "verify"])]
     pub integrity_only: bool,
 
-    /// Verify SHA-256 checksums of deployed files against the target root
+    /// Verify SHA-256 checksums of installed files against the target root
     #[arg(long, conflicts_with_all = ["drift", "deep", "check_files", "integrity_only"])]
     pub verify: bool,
 

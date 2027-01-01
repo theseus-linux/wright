@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use wright::database::{Origin, ReadOnlyDb};
-use wright::part::archive::{PartHooks, PartSpec, PlanMetadata, Provenance, write_part_at};
+use wright::package::archive::{
+    PackageHooks, PackageSpec, PlanMetadata, Provenance, write_package_at,
+};
 use wright::util::checksum::{sha256_bytes, sha256_file};
 
 use super::support::TestRoot;
@@ -51,7 +53,7 @@ script = "exit 1"
 "#
         );
         let checksum = sha256_bytes(source.as_bytes());
-        let part = PartSpec {
+        let part = PackageSpec {
             archive_name: format!("{name}-1.0-{release}-x86_64.wright.tar.zst"),
             name: name.into(),
             runtime_deps: deps.iter().map(|s| s.to_string()).collect(),
@@ -75,10 +77,10 @@ script = "exit 1"
             },
             plan_source: Some(source),
             build_info: None,
-            hooks: PartHooks::default(),
+            hooks: PackageHooks::default(),
         };
         let base = self.test.dir.path();
-        let file = write_part_at(stage.path(), &part, base, Some(946684800)).unwrap();
+        let file = write_package_at(stage.path(), &part, base, Some(946684800)).unwrap();
         let digest = sha256_file(&file).unwrap();
         let size = file.metadata().unwrap().len();
         fs::rename(file, base.join(&digest)).unwrap();
@@ -138,7 +140,7 @@ script = "exit 1"
     async fn check(&self, name: &str, origin: Origin, payload: &str) {
         let path = self.test.root.join("var/lib/wright/wright.db");
         let db = ReadOnlyDb::open_read_only(&path).await.unwrap();
-        assert_eq!(db.get_part(name).await.unwrap().unwrap().origin, origin);
+        assert_eq!(db.get_package(name).await.unwrap().unwrap().origin, origin);
         assert_eq!(
             fs::read_to_string(self.test.root.join("usr/share").join(name)).unwrap(),
             payload
@@ -784,7 +786,7 @@ fn source_is_bound_to_authenticated_metadata_and_survives_offline() {
     assert_eq!(source["revision"], "b".repeat(40));
     assert_eq!(source["snapshot"], "c".repeat(64));
     assert_eq!(source["release"], release);
-    assert_eq!(source["part_hash"], app["sha256"]);
+    assert_eq!(source["package_hash"], app["sha256"]);
     assert_eq!(source["plan_checksum"], app["plan_checksum"]);
     let plan = info("--plan");
     assert_eq!(plan["checksum"], app["plan_checksum"]);
@@ -967,7 +969,7 @@ fn legacy_part_can_explicitly_adopt_only_matching_binary_bytes_at_same_version()
     let db = repo.test.root.join("var/lib/wright/wright.db");
     rusqlite::Connection::open(db)
         .unwrap()
-        .execute("UPDATE parts SET part_source=NULL", [])
+        .execute("UPDATE packages SET package_source=NULL", [])
         .unwrap();
     repo.publish(&[repo.package("demo", 1, &[], "changed")]);
     repo.run("switch", "demo", "-y", false);

@@ -52,8 +52,8 @@ impl ReadOnlyDb {
             let mut stmt = conn.prepare(
                 "SELECT s.path, p1.name as original, p2.name as shadower 
                  FROM shadowed_files s
-                 JOIN parts p1 ON s.original_owner_id = p1.id
-                 JOIN parts p2 ON s.shadowed_by_id = p2.id",
+                 JOIN packages p1 ON s.original_owner_id = p1.id
+                 JOIN packages p2 ON s.shadowed_by_id = p2.id",
             )?;
             let rows = stmt.query_map([], |row| {
                 let path: String = row.get(0)?;
@@ -88,7 +88,7 @@ impl ReadOnlyDb {
             for target in &targets {
                 let mut stmt = conn.prepare(
                     "SELECT p.name, f.path FROM files f
-                     JOIN parts p ON f.part_id = p.id
+                     JOIN packages p ON f.package_id = p.id
                      WHERE f.path = ?1",
                 )?;
                 let rows = stmt.query_map(rusqlite::params![target], |row| {
@@ -127,8 +127,8 @@ impl ReadOnlyDb {
             let mut records = Vec::new();
             if let Some(ref name) = part {
                 let mut stmt = conn.prepare(
-                    "SELECT timestamp, session_id, command, part_name, action, old_version, new_version, old_hash, new_hash, status, details
-                     FROM history WHERE part_name = ?1 ORDER BY timestamp",
+                    "SELECT timestamp, session_id, command, package_name, action, old_version, new_version, old_hash, new_hash, status, details
+                     FROM history WHERE package_name = ?1 ORDER BY timestamp",
                 )?;
                 let rows = stmt.query_map(params![name], HistoryRecord::from_row)?;
                 for r in rows {
@@ -136,7 +136,7 @@ impl ReadOnlyDb {
                 }
             } else {
                 let mut stmt = conn.prepare(
-                    "SELECT timestamp, session_id, command, part_name, action, old_version, new_version, old_hash, new_hash, status, details
+                    "SELECT timestamp, session_id, command, package_name, action, old_version, new_version, old_hash, new_hash, status, details
                      FROM history ORDER BY timestamp",
                 )?;
                 let rows = stmt.query_map([], HistoryRecord::from_row)?;
@@ -155,7 +155,7 @@ impl InstalledDb {
         &self,
         session_id: &str,
         command: &str,
-        part_name: &str,
+        package_name: &str,
         action: HistoryAction,
         old_version: Option<&str>,
         new_version: Option<&str>,
@@ -166,7 +166,7 @@ impl InstalledDb {
     ) -> Result<i64> {
         let session_id = session_id.to_string();
         let command = command.to_string();
-        let part_name = part_name.to_string();
+        let package_name = package_name.to_string();
         let old_version = old_version.map(|s| s.to_string());
         let new_version = new_version.map(|s| s.to_string());
         let old_hash = old_hash.map(|s| s.to_string());
@@ -180,12 +180,12 @@ impl InstalledDb {
                 conn.pragma_update(None, "synchronous", "FULL")?;
             }
             conn.execute(
-                "INSERT INTO history (session_id, command, part_name, action, old_version, new_version, old_hash, new_hash, status, details)
+                "INSERT INTO history (session_id, command, package_name, action, old_version, new_version, old_hash, new_hash, status, details)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     session_id,
                     command,
-                    part_name,
+                    package_name,
                     action,
                     old_version,
                     new_version,
@@ -227,15 +227,15 @@ impl InstalledDb {
             for name in &names {
                 let plan_id: Option<i64> = tx
                     .query_row(
-                        "SELECT plan_id FROM parts WHERE name = ?1",
+                        "SELECT plan_id FROM packages WHERE name = ?1",
                         params![name],
                         |r| r.get(0),
                     )
                     .ok();
 
                 let affected = tx
-                    .execute("DELETE FROM parts WHERE name = ?1", params![name])
-                    .map_err(|e| WrightError::context("failed to delete part", e))?;
+                    .execute("DELETE FROM packages WHERE name = ?1", params![name])
+                    .map_err(|e| WrightError::context("failed to delete package", e))?;
 
                 if affected == 0 {
                     // Already gone (external change): still settle history so
@@ -253,11 +253,11 @@ impl InstalledDb {
             for plan_id in touched_plans {
                 let remaining: i64 = tx
                     .query_row(
-                        "SELECT COUNT(*) FROM parts WHERE plan_id = ?1",
+                        "SELECT COUNT(*) FROM packages WHERE plan_id = ?1",
                         params![plan_id],
                         |r| r.get(0),
                     )
-                    .map_err(|e| WrightError::context("failed to count remaining parts", e))?;
+                    .map_err(|e| WrightError::context("failed to count remaining packages", e))?;
                 if remaining == 0 {
                     tx.execute("DELETE FROM plans WHERE id = ?1", params![plan_id])
                         .map_err(|e| WrightError::context("failed to delete empty plan", e))?;
@@ -268,7 +268,7 @@ impl InstalledDb {
             for name in &removed {
                 tx.execute(
                     "UPDATE history SET status = ?1
-                     WHERE part_name = ?2 AND action = ?3 AND status = ?4",
+                     WHERE package_name = ?2 AND action = ?3 AND status = ?4",
                     params![
                         HistoryStatus::Completed,
                         name,
@@ -316,25 +316,25 @@ impl InstalledDb {
     pub async fn record_removal_residue(
         &self,
         session_id: &str,
-        part_name: &str,
+        package_name: &str,
         paths: &[String],
     ) -> Result<()> {
         if paths.is_empty() {
             return Ok(());
         }
         let session_id = session_id.to_string();
-        let part_name = part_name.to_string();
+        let package_name = package_name.to_string();
         let details = serde_json::to_string(paths)
             .map_err(|e| WrightError::context("failed to serialize removal residue", e))?;
         self.write(move |conn| {
             conn.execute(
                 "UPDATE history SET details = ?1
-                 WHERE session_id = ?2 AND part_name = ?3 AND action = ?4
+                 WHERE session_id = ?2 AND package_name = ?3 AND action = ?4
                    AND status = ?5",
                 params![
                     details,
                     session_id,
-                    part_name,
+                    package_name,
                     HistoryAction::Remove,
                     HistoryStatus::Completed,
                 ],

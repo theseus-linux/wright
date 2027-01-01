@@ -1,6 +1,6 @@
 use crate::error::{Result, WrightError};
 use crate::identify::{Identifier, ResolvedTarget};
-use wright_registry::database::{FileEntry, PartWithPlan, ReadOnlyDb};
+use wright_registry::database::{FileEntry, PackageWithPlan, ReadOnlyDb};
 
 pub async fn execute_files(db: &ReadOnlyDb, target: &str, json: bool) -> Result<()> {
     let ident = Identifier::parse(target)?;
@@ -12,7 +12,7 @@ pub async fn execute_files(db: &ReadOnlyDb, target: &str, json: bool) -> Result<
             if json {
                 let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
                 return crate::operations::print_json(
-                    &serde_json::json!({ "part": part.name, "files": paths }),
+                    &serde_json::json!({ "package": part.name, "files": paths }),
                 );
             }
             for file in &files {
@@ -20,7 +20,7 @@ pub async fn execute_files(db: &ReadOnlyDb, target: &str, json: bool) -> Result<
             }
         }
         ResolvedTarget::Plan { plan, parts } => {
-            let mut per_part: Vec<(&PartWithPlan, Vec<FileEntry>)> =
+            let mut per_part: Vec<(&PackageWithPlan, Vec<FileEntry>)> =
                 Vec::with_capacity(parts.len());
             for part in parts {
                 let files = get_files(db, part.id).await?;
@@ -32,7 +32,7 @@ pub async fn execute_files(db: &ReadOnlyDb, target: &str, json: bool) -> Result<
                     .iter()
                     .map(|(part, files)| {
                         let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-                        serde_json::json!({ "part": part.name, "files": paths })
+                        serde_json::json!({ "package": part.name, "files": paths })
                     })
                     .collect();
                 return crate::operations::print_json(
@@ -57,8 +57,8 @@ pub async fn execute_files(db: &ReadOnlyDb, target: &str, json: bool) -> Result<
     Ok(())
 }
 
-async fn get_files(db: &ReadOnlyDb, part_id: i64) -> Result<Vec<FileEntry>> {
-    db.get_files(part_id)
+async fn get_files(db: &ReadOnlyDb, package_id: i64) -> Result<Vec<FileEntry>> {
+    db.get_files(package_id)
         .await
         .map_err(|e| WrightError::context("failed to get files", e))
 }
@@ -66,7 +66,7 @@ async fn get_files(db: &ReadOnlyDb, part_id: i64) -> Result<Vec<FileEntry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_registry::database::{FileType, InstalledDb, NewPart, NewPlan};
+    use wright_registry::database::{FileType, InstalledDb, NewPackage, NewPlan};
 
     async fn test_db() -> InstalledDb {
         InstalledDb::open_in_memory().await.unwrap()
@@ -81,8 +81,8 @@ mod tests {
             .await
             .unwrap();
         for output in outputs {
-            let part_id = db
-                .insert_part(NewPart {
+            let package_id = db
+                .insert_package(NewPackage {
                     name: output,
                     plan_id,
                     ..Default::default()
@@ -90,7 +90,7 @@ mod tests {
                 .await
                 .unwrap();
             db.insert_files(
-                part_id,
+                package_id,
                 &[FileEntry {
                     path: format!("/usr/bin/{}", output),
                     file_hash: None,

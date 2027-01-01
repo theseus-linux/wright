@@ -7,30 +7,30 @@ use crate::transaction::context::TransactionContext;
 use crate::transaction::fs::{collect_config_paths, collect_file_entries, copy_entries_to_root};
 use crate::transaction::hooks::{log_running_hook, read_hooks, run_deploy_script};
 use wright_model::version::Version;
-use wright_part::archive;
-use wright_registry::database::{FileType, HistoryAction, InstalledDb, PartUpgrade};
+use wright_package::archive;
+use wright_registry::database::{FileType, HistoryAction, InstalledDb, PackageUpgrade};
 
-pub async fn upgrade_part(
+pub async fn upgrade_package(
     db: &InstalledDb,
     part_path: &Path,
     root_dir: &Path,
     force: bool,
     run_hooks: bool,
-    session: impl Into<super::DeploymentSession>,
+    session: impl Into<super::InstallSession>,
     ledger_dir: &Path,
 ) -> Result<()> {
     let temp_dir = super::fs_tx::unpack_upgrade(root_dir)?;
 
-    // Blocking call to extract_part, but it's mainly I/O.
+    // Blocking call to extract_package, but it's mainly I/O.
     // We could wrap it in spawn_blocking if it's too slow.
-    let (partinfo, part_hash) = archive::extract_part(part_path, temp_dir.path())?;
+    let (pkginfo, package_hash) = archive::extract_package(part_path, temp_dir.path())?;
     let session = session.into();
-    let source = session.source(&partinfo)?;
+    let source = session.source(&pkginfo)?;
 
-    let installed_part = db.get_part(&partinfo.name).await?.ok_or_else(|| {
+    let installed_part = db.get_package(&pkginfo.name).await?.ok_or_else(|| {
         WrightError::UpgradeError(format!(
             "part '{}' is not installed, use install instead",
-            partinfo.name
+            pkginfo.name
         ))
     })?;
 
@@ -40,35 +40,35 @@ pub async fn upgrade_part(
         .ok_or_else(|| {
             WrightError::UpgradeError(format!(
                 "plan for part '{}' not found in database",
-                partinfo.name
+                pkginfo.name
             ))
         })?;
 
     let installed_epoch = installed_plan.epoch as u32;
-    let new_epoch = partinfo.plan.epoch;
+    let new_epoch = pkginfo.plan.epoch;
     if !force {
         let is_newer = if new_epoch != installed_epoch {
             new_epoch > installed_epoch
         } else {
             match (
                 Version::parse(&installed_plan.version).ok(),
-                Version::parse(&partinfo.plan.version).ok(),
+                Version::parse(&pkginfo.plan.version).ok(),
             ) {
                 (Some(installed_v), Some(new_v)) => {
                     if new_v != installed_v {
                         new_v > installed_v
                     } else {
-                        partinfo.plan.release > installed_plan.release as u32
+                        pkginfo.plan.release > installed_plan.release as u32
                     }
                 }
                 _ => {
                     // Fallback to string comparison when versions can't be parsed
                     // (e.g., empty versions)
-                    let ord = partinfo.plan.version.cmp(&installed_plan.version);
+                    let ord = pkginfo.plan.version.cmp(&installed_plan.version);
                     if ord != std::cmp::Ordering::Equal {
                         ord == std::cmp::Ordering::Greater
                     } else {
-                        partinfo.plan.release > installed_plan.release as u32
+                        pkginfo.plan.release > installed_plan.release as u32
                     }
                 }
             }
@@ -79,42 +79,42 @@ pub async fn upgrade_part(
             } else {
                 format!("{}-{}", installed_plan.version, installed_plan.release)
             };
-            let new_ver_rel = if partinfo.plan.version.is_empty() {
-                format!("{}", partinfo.plan.release)
+            let new_ver_rel = if pkginfo.plan.version.is_empty() {
+                format!("{}", pkginfo.plan.release)
             } else {
-                format!("{}-{}", partinfo.plan.version, partinfo.plan.release)
+                format!("{}-{}", pkginfo.plan.version, pkginfo.plan.release)
             };
             return Err(WrightError::UpgradeError(format!(
                 "{} {} is not newer than installed {}",
-                partinfo.name, new_ver_rel, installed_ver_rel,
+                pkginfo.name, new_ver_rel, installed_ver_rel,
             )));
         }
     }
 
     let (hooks_content, hooks) = read_hooks(temp_dir.path());
-    let mut new_entries = collect_file_entries(temp_dir.path(), &partinfo)?;
+    let mut new_entries = collect_file_entries(temp_dir.path(), &pkginfo)?;
     let existing_files = db.get_files(installed_part.id).await?;
     let activation =
         super::boot::Activation::prepare(root_dir, temp_dir.path(), &existing_files, &new_entries)?;
     if let Some(boot) = &activation {
-        new_entries = collect_file_entries(temp_dir.path(), &partinfo)?;
+        new_entries = collect_file_entries(temp_dir.path(), &pkginfo)?;
         boot.order(&mut new_entries);
     }
     let retained =
         super::modules::retain(root_dir, temp_dir.path(), &existing_files, &new_entries)?;
 
-    let incoming_ver_rel = if partinfo.plan.version.is_empty() {
-        partinfo.plan.release.to_string()
+    let incoming_ver_rel = if pkginfo.plan.version.is_empty() {
+        pkginfo.plan.release.to_string()
     } else {
-        format!("{}-{}", partinfo.plan.version, partinfo.plan.release)
+        format!("{}-{}", pkginfo.plan.version, pkginfo.plan.release)
     };
     debug!(
         event = "upgrade.upgrading",
-        plan_name = %partinfo.name,
+        plan_name = %pkginfo.name,
         version = %incoming_ver_rel,
         file_count = new_entries.len(),
         "Upgrading {} to {} ({} files)",
-        partinfo.name,
+        pkginfo.name,
         incoming_ver_rel,
         new_entries.len(),
     );
@@ -133,7 +133,7 @@ pub async fn upgrade_part(
     for entry in &new_entries {
         if entry.file_type == FileType::File
             && let Some(owner) = owners.get(&entry.path)
-            && *owner != partinfo.name
+            && *owner != pkginfo.name
         {
             if config_paths.contains(&entry.path)
                 && tokio::fs::symlink_metadata(root_dir.join(entry.path.trim_start_matches('/')))
@@ -146,7 +146,7 @@ pub async fn upgrade_part(
             }
             debug!(
                 event = "upgrade.file_diverted",
-                plan_name = partinfo.name,
+                plan_name = pkginfo.name,
                 path = crate::util::compact_path(&entry.path),
                 owner,
                 "File diverted"
@@ -164,22 +164,22 @@ pub async fn upgrade_part(
         if paths.len() == 1 {
             warn!(
                 event = "upgrade.files_diverted",
-                plan_name = partinfo.name,
+                plan_name = pkginfo.name,
                 owner = %owner,
                 count = 1,
                 "Diverted {} from '{owner}' to '{}'",
                 paths[0],
-                partinfo.name
+                pkginfo.name
             );
         } else {
             warn!(
                 event = "upgrade.files_diverted",
-                plan_name = partinfo.name,
+                plan_name = pkginfo.name,
                 owner = %owner,
                 count = paths.len(),
                 "Diverted {} files from '{owner}' to '{}' (e.g. {})",
                 paths.len(),
-                partinfo.name,
+                pkginfo.name,
                 paths[0]
             );
         }
@@ -189,21 +189,21 @@ pub async fn upgrade_part(
         db,
         root_dir,
         HistoryAction::Upgrade,
-        &partinfo.name,
+        &pkginfo.name,
         Some(&installed_plan.version),
-        Some(&partinfo.plan.version),
+        Some(&pkginfo.plan.version),
         session.history,
-        installed_part.part_hash.as_deref(),
-        Some(&part_hash),
+        installed_part.package_hash.as_deref(),
+        Some(&package_hash),
     )
     .await?;
 
     // Hooks and other processes still need the old executables and loader.
     // Journal each replacement at publication time in copy_entries_to_root.
     if run_hooks && let Some(ref script) = hooks.pre_install {
-        log_running_hook(&partinfo.name, "pre_install");
-        if let Err(e) = run_deploy_script(script, root_dir, &partinfo.name, "pre_install").await {
-            warn!(event = "upgrade.hook_failed", plan_name = partinfo.name, hook = "pre_install", error = %e, "Hook failed");
+        log_running_hook(&pkginfo.name, "pre_install");
+        if let Err(e) = run_deploy_script(script, root_dir, &pkginfo.name, "pre_install").await {
+            warn!(event = "upgrade.hook_failed", plan_name = pkginfo.name, hook = "pre_install", error = %e, "Hook failed");
         }
     }
 
@@ -227,7 +227,7 @@ pub async fn upgrade_part(
     {
         Ok(paths) => paths,
         Err(e) => {
-            warn!(event = "upgrade.failed_rollback", plan_name = partinfo.name, error = %e, "Upgrade failed, rolling back");
+            warn!(event = "upgrade.failed_rollback", plan_name = pkginfo.name, error = %e, "Upgrade failed, rolling back");
             tx.rollback().await?;
             return Err(e);
         }
@@ -239,7 +239,7 @@ pub async fn upgrade_part(
     for path in preserved_configs {
         warn!(
             event = "upgrade.config_preserved",
-            plan_name = partinfo.name,
+            plan_name = pkginfo.name,
             path = %path,
             "Preserved {} (new default saved as .wnew)",
             path
@@ -308,26 +308,26 @@ pub async fn upgrade_part(
             (path, owner, diverted)
         })
         .collect();
-    tx.commit_upgrade(PartUpgrade {
-        plan: super::plan_registration(&partinfo),
-        part_id: installed_part.id,
-        name: partinfo.name.clone(),
-        hash: part_hash,
+    tx.commit_upgrade(PackageUpgrade {
+        plan: super::plan_registration(&pkginfo),
+        package_id: installed_part.id,
+        name: pkginfo.name.clone(),
+        hash: package_hash,
         source,
         deploy_scripts: hooks_content,
         files: new_entries,
-        dependencies: super::parse_runtime_deps(&partinfo.runtime_deps),
-        conflicts: partinfo.conflicts.clone(),
-        replaces: partinfo.replaces.clone(),
+        dependencies: super::parse_runtime_deps(&pkginfo.runtime_deps),
+        conflicts: pkginfo.conflicts.clone(),
+        replaces: pkginfo.replaces.clone(),
         shadows,
     })
     .await?;
-    super::record_plan_snapshot(&partinfo, plan_source.as_deref(), ledger_dir);
+    super::record_plan_snapshot(&pkginfo, plan_source.as_deref(), ledger_dir);
 
     if run_hooks && let Some(ref script) = hooks.post_upgrade {
-        log_running_hook(&partinfo.name, "post_upgrade");
-        if let Err(e) = run_deploy_script(script, root_dir, &partinfo.name, "post_upgrade").await {
-            warn!(event = "upgrade.hook_failed", plan_name = partinfo.name, hook = "post_upgrade", error = %e, "Hook failed");
+        log_running_hook(&pkginfo.name, "post_upgrade");
+        if let Err(e) = run_deploy_script(script, root_dir, &pkginfo.name, "post_upgrade").await {
+            warn!(event = "upgrade.hook_failed", plan_name = pkginfo.name, hook = "post_upgrade", error = %e, "Hook failed");
         }
     }
 
@@ -336,16 +336,16 @@ pub async fn upgrade_part(
     } else {
         format!("{}-{}", installed_plan.version, installed_plan.release)
     };
-    let new_ver_rel = if partinfo.plan.version.is_empty() {
-        format!("{}", partinfo.plan.release)
+    let new_ver_rel = if pkginfo.plan.version.is_empty() {
+        format!("{}", pkginfo.plan.release)
     } else {
-        format!("{}-{}", partinfo.plan.version, partinfo.plan.release)
+        format!("{}-{}", pkginfo.plan.version, pkginfo.plan.release)
     };
     // Rule B: no completion line — the next package's "Upgrading …"
     // (or the workflow's terminal "Finished") implies success.
     info!(
         event = "upgrade.completed",
-        plan_name = %partinfo.name,
+        plan_name = %pkginfo.name,
         old_version = %installed_ver_rel,
         new_version = %new_ver_rel,
         "upgrade completed"
@@ -381,7 +381,7 @@ script = "true"
         let stage = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(stage.path().join("usr/lib")).unwrap();
         std::fs::write(stage.path().join("usr/lib/runtime"), release.to_string()).unwrap();
-        crate::seal::create_part(stage.path(), &manifest, path, None).unwrap()
+        crate::package::create_package(stage.path(), &manifest, path, None).unwrap()
     }
 
     #[tokio::test]
@@ -399,15 +399,15 @@ script = "true"
         let old = package(dir.path(), 1);
         let new = package(dir.path(), 2);
         let file = root.join("usr/lib/runtime");
-        crate::transaction::deploy_part(&db, &old, &root, false, session.clone(), dir.path())
+        crate::transaction::install_package(&db, &old, &root, false, session.clone(), dir.path())
             .await
             .unwrap();
-        let original = db.get_part("runtime").await.unwrap().unwrap();
+        let original = db.get_package("runtime").await.unwrap().unwrap();
         let original_files = db.get_files(original.id).await.unwrap();
         let original_plan = db.get_plan("runtime").await.unwrap().unwrap();
         let deps = db.get_dependencies(original.id).await.unwrap();
         for failure in [
-            "UPDATE ON parts",
+            "UPDATE ON packages",
             "DELETE ON files",
             "DELETE ON dependencies",
             "UPDATE ON history WHEN NEW.status='completed'",
@@ -421,7 +421,7 @@ script = "true"
             })
             .await
             .unwrap();
-            let err = upgrade_part(&db, &new, &root, false, false, session.clone(), dir.path())
+            let err = upgrade_package(&db, &new, &root, false, false, session.clone(), dir.path())
                 .await
                 .unwrap_err();
             assert!(
@@ -438,8 +438,12 @@ script = "true"
             assert_eq!(plan.release, 1);
             assert_eq!(plan.plan_checksum, original_plan.plan_checksum);
             assert_eq!(
-                db.get_part("runtime").await.unwrap().unwrap().part_hash,
-                original.part_hash
+                db.get_package("runtime")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .package_hash,
+                original.package_hash
             );
             let files = db.get_files(original.id).await.unwrap();
             assert_eq!(files.len(), original_files.len());
@@ -460,7 +464,7 @@ script = "true"
                     .all(|record| record.status == HistoryStatus::RolledBack)
             );
         }
-        upgrade_part(&db, &new, &root, false, false, session, dir.path())
+        upgrade_package(&db, &new, &root, false, false, session, dir.path())
             .await
             .unwrap();
         assert_eq!(std::fs::read(file).unwrap(), b"2");

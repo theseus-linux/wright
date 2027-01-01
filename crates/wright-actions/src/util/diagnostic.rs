@@ -600,17 +600,17 @@ fn is_variant_label(segment: &str) -> bool {
         "parse error"
             | "I/O error"
             | "database error"
-            | "forge error"
-            | "deploy error"
+            | "build error"
+            | "install error"
             | "remove error"
-            | "part error"
+            | "package error"
             | "config error"
             | "access denied"
             | "lock error"
             | "version error"
             | "dependency error"
-            | "part not found"
-            | "part already deployed"
+            | "package not found"
+            | "package already installed"
             | "upgrade error"
             | "script error"
             | "validation error"
@@ -759,7 +759,7 @@ mod tests {
                     "igc",
                     WrightError::diagnostic(Diagnostic::new("compile failed").note("exit code 1")),
                 ),
-                TaskFailure::panicked("neenee", WrightError::ForgeError("task panicked".into())),
+                TaskFailure::panicked("neenee", WrightError::BuildError("task panicked".into())),
             ],
         };
         let lines = format_batch_failure_report(&batch, Path::new("/log"));
@@ -791,7 +791,7 @@ mod tests {
                             .help("fix the compiler error"),
                     ),
                 ),
-                TaskFailure::panicked("neenee", WrightError::ForgeError("task panicked".into())),
+                TaskFailure::panicked("neenee", WrightError::BuildError("task panicked".into())),
             ],
         };
 

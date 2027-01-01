@@ -208,7 +208,7 @@ pub struct PlanManifest {
     /// metadata into the part archive.
     pub source_plan: Option<String>,
     /// SHA-256 of the raw plan.toml bytes this manifest was loaded from
-    /// (`mvp.toml` overlays excluded). Sealed into `.PARTINFO` `[provenance]`
+    /// (`mvp.toml` overlays excluded). Recorded into `.PKGINFO` `[provenance]`
     /// so the ledger can tie a part back to exact plan content (ADR-0023).
     /// `None` for manifests not loaded from a file.
     pub plan_checksum: Option<String>,
@@ -378,7 +378,7 @@ impl PlanManifest {
     /// Get the archive filename for this part.
     /// Includes epoch only when > 0: `name-epoch:version-release-arch.wright.tar.zst`
     /// When version is absent, omits the version segment: `name-release-arch.wright.tar.zst`
-    pub fn part_filename(&self) -> String {
+    pub fn package_filename(&self) -> String {
         let ver = self.metadata.version.as_deref().unwrap_or("");
         if self.metadata.epoch > 0 {
             if ver.is_empty() {
@@ -416,15 +416,15 @@ impl PlanManifest {
     ///
     /// Sub-output manifests carry the originating plan in `source_plan`;
     /// single-output manifests are their own plan. Archives are sealed
-    /// under `parts_dir/<plan_name>/` so several plans may ship same-named
+    /// under `packages_dir/<plan_name>/` so several plans may ship same-named
     /// outputs without overwriting each other.
     pub fn plan_name(&self) -> &str {
         self.source_plan.as_deref().unwrap_or(&self.metadata.name)
     }
 
-    /// Archive path relative to `parts_dir`: `<plan_name>/<part_filename()>`.
-    pub fn part_rel_path(&self) -> PathBuf {
-        PathBuf::from(self.plan_name()).join(self.part_filename())
+    /// Archive path relative to `packages_dir`: `<plan_name>/<package_filename()>`.
+    pub fn package_rel_path(&self) -> PathBuf {
+        PathBuf::from(self.plan_name()).join(self.package_filename())
     }
 
     /// Iterate over all outputs in declared order (multi-output mode only).
@@ -488,7 +488,7 @@ arch = "x86_64"
 "#;
         let manifest = PlanManifest::parse(toml_str).unwrap();
         assert_eq!(
-            manifest.part_filename(),
+            manifest.package_filename(),
             "hello-1.0.0-1-x86_64.wright.tar.zst"
         );
     }
@@ -506,7 +506,7 @@ arch = "x86_64"
         let manifest = PlanManifest::parse(toml_str).unwrap();
         assert_eq!(manifest.plan_name(), "hello");
         assert_eq!(
-            manifest.part_rel_path(),
+            manifest.package_rel_path(),
             PathBuf::from("hello").join("hello-1.0.0-1-x86_64.wright.tar.zst")
         );
     }
@@ -525,7 +525,7 @@ arch = "x86_64"
         let manifest = PlanManifest::parse(toml_str).unwrap();
         assert_eq!(manifest.metadata.epoch, 2);
         assert_eq!(
-            manifest.part_filename(),
+            manifest.package_filename(),
             "test-2:1.0.0-1-x86_64.wright.tar.zst"
         );
     }
@@ -544,7 +544,7 @@ arch = "x86_64"
         let manifest = PlanManifest::parse(toml_str).unwrap();
         assert_eq!(manifest.metadata.epoch, 0);
         assert_eq!(
-            manifest.part_filename(),
+            manifest.package_filename(),
             "test-1.0.0-1-x86_64.wright.tar.zst"
         );
     }

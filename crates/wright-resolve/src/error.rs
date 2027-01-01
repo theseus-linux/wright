@@ -12,7 +12,7 @@ pub enum ResolveError {
     Plan(#[from] wright_plan::PlanError),
 
     #[error("Part error: {0}")]
-    Part(#[from] wright_part::PartError),
+    Part(#[from] wright_package::PackageError),
 
     #[error("Registry error: {0}")]
     Registry(#[from] wright_registry::StateError),

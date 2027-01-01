@@ -1,6 +1,6 @@
 use super::support::TestRoot;
 use std::fs;
-use wright::part::archive::{read_archive_plansrc, read_partinfo};
+use wright::package::archive::{read_archive_plansrc, read_pkginfo};
 
 const SHARED: &str = r#"
 name = "arch-test"
@@ -39,9 +39,9 @@ TARGET_TRIPLE = "${ARCH}-unknown-linux-musl"
     let parts = base.join("parts/arch-test");
     for arch in ["x86_64", "aarch64"] {
         fs::write(&fixture.config, config.replace("x86_64", arch)).unwrap();
-        fixture.run_ok(&["build", "--seal", "arch-test"]);
+        fixture.run_ok(&["build", "--package", "arch-test"]);
         let path = parts.join(format!("arch-test-1-1-{arch}.wright.tar.zst"));
-        let metadata = read_partinfo(&path).unwrap();
+        let metadata = read_pkginfo(&path).unwrap();
         assert_eq!(metadata.plan.arch, arch);
         assert_eq!(read_archive_plansrc(&path).unwrap().unwrap(), SHARED);
     }
@@ -85,7 +85,7 @@ fn unsupported_architecture_fails_before_build_and_install() {
     )
     .unwrap();
     for args in [
-        vec!["build", "arch-test", "--seal"],
+        vec!["build", "arch-test", "--package"],
         vec!["build", "arch-test", "--dry-run"],
         vec!["install", "--dry-run", "arch-test"],
     ] {

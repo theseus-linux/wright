@@ -15,16 +15,16 @@ use sha2::{Digest, Sha256};
 use wright_config::{GlobalConfig, RepoConfig, RepoSyncConfig};
 use wright_lock::{LockIdentity, LockMode, acquire_lock_with_timeout};
 
-use crate::error::{Result, WrightError};
-use crate::foundry::charge::git::{
+use crate::builder::fetch::git::{
     apply_repo_non_interactive_defaults, fetch_refs, is_commit_hash, is_terminal_fetch_error,
     local_fetch_ref,
 };
+use crate::error::{Result, WrightError};
 use crate::util::progress;
 
 mod checkout;
 mod verify;
-pub(super) use checkout::seed_launch;
+pub(super) use checkout::seed_provision;
 
 /// Only a complete, unmodified checkout can identify a source revision.
 pub(super) fn clean_revision(root: &Path) -> Option<String> {
@@ -94,11 +94,11 @@ struct SyncState {
     #[serde(default)]
     previous: Option<String>,
     /// True when `commit` is a deterministic offline baseline created by
-    /// `wright launch` (`seed_launch`) rather than a fetched upstream commit.
+    /// `wright provision` (`seed_provision`) rather than a fetched upstream commit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     seeded: bool,
     /// True when `previous` (retained under `refs/wright-rollback/previous`)
-    /// is a synthetic `wright launch` baseline.
+    /// is a synthetic `wright provision` baseline.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     previous_seeded: bool,
 }
@@ -319,7 +319,7 @@ fn prepare(
         } else if !sync.require_fast_forward {
             None
         } else if prev_state.is_some_and(|s| s.seeded) {
-            // A synthetic `wright launch` baseline has no upstream ancestry.
+            // A synthetic `wright provision` baseline has no upstream ancestry.
             // If the user rolled back to that baseline from a real upstream
             // commit, enforce fast-forward against that recorded upstream commit
             // so rollback-to-seed cannot weaken anti-rollback protection (ADR-0090).

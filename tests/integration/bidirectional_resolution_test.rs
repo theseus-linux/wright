@@ -1,7 +1,7 @@
 use std::fs;
 use tempfile::TempDir;
 use wright::config::GlobalConfig;
-use wright::database::{InstalledDb, NewPart, NewPlan, Origin};
+use wright::database::{InstalledDb, NewPackage, NewPlan, Origin};
 use wright::resolve::{DepDomain, MatchPolicy, ResolveOptions, resolve_build_set};
 
 struct TestEnv {
@@ -41,10 +41,10 @@ impl TestEnv {
                 .await
                 .unwrap();
 
-            db.insert_part(NewPart {
+            db.insert_package(NewPackage {
                 name,
                 plan_id,
-                part_hash: Some("hash1"),
+                package_hash: Some("hash1"),
                 deploy_scripts: None,
                 origin: Origin::Manual,
             })
@@ -94,10 +94,10 @@ script = "echo ok"
                 .await
                 .unwrap();
 
-            db.insert_part(NewPart {
+            db.insert_package(NewPackage {
                 name,
                 plan_id,
-                part_hash: Some("hash1"),
+                package_hash: Some("hash1"),
                 deploy_scripts: None,
                 origin: Origin::Manual,
             })
@@ -129,7 +129,7 @@ script = "echo ok"
         drop(db);
 
         let mut config = GlobalConfig::default();
-        config.general.parts_dir = parts;
+        config.general.packages_dir = parts;
         config.general.db_path = db_path;
         config.general.plans_dir = plans;
 

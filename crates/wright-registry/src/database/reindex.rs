@@ -1,7 +1,7 @@
 //! Registry rebuild from the inventory (ADR-0043).
 //!
 //! `wright.db` is a derived index over facts that already exist: on the live
-//! root, and in `.PARTINFO`/`.FILELIST` inside every archive in `parts_dir`.
+//! root, and in `.PKGINFO`/`.FILELIST` inside every archive in `packages_dir`.
 //! When a destructive update or a failed migration damages the database, the
 //! ownership facts are still on disk in the inventory, and this module puts
 //! them back.
@@ -24,16 +24,16 @@ pub struct RebuiltFile {
     pub file_type: FileType,
     /// Recorded size, or `None` when the path is absent from the live root.
     pub file_size: Option<i64>,
-    /// Whether this path is declared in `[[output]].backup` (`.PARTINFO` `[backup]`).
+    /// Whether this path is declared in `[[output]].backup` (`.PKGINFO` `[backup]`).
     pub is_config: bool,
 }
 
 /// One part to (re)register, derived from an archive in the inventory.
 #[derive(Debug, Clone)]
-pub struct RebuiltPart {
+pub struct RebuiltPackage {
     pub name: String,
     /// SHA-256 of the archive file, matching what install records.
-    pub part_hash: Option<String>,
+    pub package_hash: Option<String>,
     pub origin: Origin,
     pub files: Vec<RebuiltFile>,
     pub dependencies: Vec<String>,
@@ -53,7 +53,7 @@ pub struct RebuiltPlan {
     pub source_checksums: Vec<String>,
     pub wright_version: Option<String>,
     pub isolation: Option<String>,
-    pub parts: Vec<RebuiltPart>,
+    pub parts: Vec<RebuiltPackage>,
 }
 
 /// Counts of what a rebuild wrote, for the command's summary line.
@@ -90,7 +90,7 @@ impl InstalledDb {
             // only for the exact part that was installed before the rebuild.
             tx.execute_batch(
                 "CREATE TEMP TABLE previous_sources AS
-                 SELECT name, part_hash, part_source FROM parts WHERE part_source IS NOT NULL;"
+                 SELECT name, package_hash, package_source FROM packages WHERE package_source IS NOT NULL;"
             )?;
             clear_registry(&tx)?;
 
@@ -104,15 +104,15 @@ impl InstalledDb {
                         .get(&part.name)
                         .copied()
                         .unwrap_or(part.origin);
-                    let part_id = insert_part(&tx, plan_id, part, origin)?;
+                    let package_id = insert_package(&tx, plan_id, part, origin)?;
                     summary.parts += 1;
 
                     for file in &part.files {
                         tx.execute(
-                            "INSERT INTO files (part_id, path, file_hash, file_type, file_mode, file_size, is_config)
+                            "INSERT INTO files (package_id, path, file_hash, file_type, file_mode, file_size, is_config)
                              VALUES (?1, ?2, NULL, ?3, NULL, ?4, ?5)",
                             params![
-                                part_id,
+                                package_id,
                                 file.path,
                                 file.file_type,
                                 file.file_size,
@@ -125,9 +125,9 @@ impl InstalledDb {
 
                     for dep in &part.dependencies {
                         tx.execute(
-                            "INSERT INTO dependencies (part_id, depends_on, version_constraint)
+                            "INSERT INTO dependencies (package_id, depends_on, version_constraint)
                              VALUES (?1, ?2, NULL)",
-                            params![part_id, dep],
+                            params![package_id, dep],
                         )
                         .map_err(|e| WrightError::context("failed to insert rebuilt dependency", e))?;
                         summary.dependencies += 1;
@@ -135,16 +135,16 @@ impl InstalledDb {
 
                     for conflict in &part.conflicts {
                         tx.execute(
-                            "INSERT INTO conflicts (part_id, name) VALUES (?1, ?2)",
-                            params![part_id, conflict],
+                            "INSERT INTO conflicts (package_id, name) VALUES (?1, ?2)",
+                            params![package_id, conflict],
                         )
                         .map_err(|e| WrightError::context("failed to insert rebuilt conflict", e))?;
                     }
 
                     for replace in &part.replaces {
                         tx.execute(
-                            "INSERT INTO replaces (part_id, name) VALUES (?1, ?2)",
-                            params![part_id, replace],
+                            "INSERT INTO replaces (package_id, name) VALUES (?1, ?2)",
+                            params![package_id, replace],
                         )
                         .map_err(|e| WrightError::context("failed to insert rebuilt replaces", e))?;
                     }
@@ -152,8 +152,8 @@ impl InstalledDb {
             }
 
             tx.execute_batch(
-                "UPDATE parts SET part_source=old.part_source FROM previous_sources AS old
-                 WHERE parts.name=old.name AND parts.part_hash=old.part_hash;
+                "UPDATE packages SET package_source=old.package_source FROM previous_sources AS old
+                 WHERE packages.name=old.name AND packages.package_hash=old.package_hash;
                  DROP TABLE previous_sources;"
             )?;
             tx.commit()
@@ -174,7 +174,7 @@ fn clear_registry(tx: &Transaction<'_>) -> Result<()> {
         "replaces",
         "dependencies",
         "files",
-        "parts",
+        "packages",
         "plans",
     ] {
         tx.execute(&format!("DELETE FROM {table}"), [])
@@ -205,21 +205,21 @@ fn insert_plan(tx: &Transaction<'_>, plan: &RebuiltPlan) -> Result<i64> {
     Ok(tx.last_insert_rowid())
 }
 
-fn insert_part(
+fn insert_package(
     tx: &Transaction<'_>,
     plan_id: i64,
-    part: &RebuiltPart,
+    part: &RebuiltPackage,
     origin: Origin,
 ) -> Result<i64> {
     // `installed_at` is deliberately NULL: the archive does not record when the
     // part was deployed, and stamping "now" would present a fabricated fact as
     // an audit record.
     tx.execute(
-        "INSERT INTO parts (name, plan_id, installed_at, part_hash, deploy_scripts, origin)
+        "INSERT INTO packages (name, plan_id, installed_at, package_hash, deploy_scripts, origin)
          VALUES (?1, ?2, NULL, ?3, NULL, ?4)",
-        params![part.name, plan_id, part.part_hash, origin],
+        params![part.name, plan_id, part.package_hash, origin],
     )
-    .map_err(|e| WrightError::context("failed to insert rebuilt part", e))?;
+    .map_err(|e| WrightError::context("failed to insert rebuilt package", e))?;
     Ok(tx.last_insert_rowid())
 }
 
@@ -227,10 +227,10 @@ fn insert_part(
 mod tests {
     use super::*;
 
-    fn part(name: &str, file: &str) -> RebuiltPart {
-        RebuiltPart {
+    fn part(name: &str, file: &str) -> RebuiltPackage {
+        RebuiltPackage {
             name: name.to_string(),
-            part_hash: Some("deadbeef".to_string()),
+            package_hash: Some("deadbeef".to_string()),
             origin: Origin::Manual,
             files: vec![RebuiltFile {
                 path: file.to_string(),
@@ -244,7 +244,7 @@ mod tests {
         }
     }
 
-    fn plan(name: &str, parts: Vec<RebuiltPart>) -> RebuiltPlan {
+    fn plan(name: &str, parts: Vec<RebuiltPackage>) -> RebuiltPlan {
         RebuiltPlan {
             name: name.to_string(),
             version: "1.0.0".to_string(),
@@ -273,7 +273,7 @@ mod tests {
         })
         .await
         .unwrap();
-        db.insert_part(super::super::NewPart {
+        db.insert_package(super::super::NewPackage {
             name: "stale",
             plan_id: 1,
             ..Default::default()
@@ -316,7 +316,7 @@ mod tests {
         assert!(db.get_plan("stale").await.unwrap().is_none());
         let rebuilt = db.get_plan("demo").await.unwrap().unwrap();
         assert_eq!(rebuilt.plan_checksum.as_deref(), Some("cafe"));
-        let parts = db.list_parts().await.unwrap();
+        let parts = db.list_packages().await.unwrap();
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].name, "demo");
         assert!(
@@ -345,7 +345,7 @@ mod tests {
         .await
         .unwrap();
 
-        let parts = db.list_parts().await.unwrap();
+        let parts = db.list_packages().await.unwrap();
         assert_eq!(parts[0].origin, Origin::Dependency);
     }
 
@@ -364,7 +364,7 @@ mod tests {
             .await
             .unwrap();
 
-        let rebuilt_part = db.get_part("app").await.unwrap().unwrap();
+        let rebuilt_part = db.get_package("app").await.unwrap().unwrap();
         let files = db.get_files(rebuilt_part.id).await.unwrap();
         assert!(
             files

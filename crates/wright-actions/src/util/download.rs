@@ -10,7 +10,7 @@ use tokio::io::{AsyncWriteExt, BufWriter};
 
 use crate::error::{Diagnostic, Result, WrightError};
 use crate::util::progress;
-use wright_part::compression as compress;
+use wright_package::compression as compress;
 
 const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 const MAX_REDIRECTS: u8 = 10;
@@ -23,7 +23,7 @@ const WRITE_BUFFER_CAPACITY: usize = 64 * 1024;
 /// Reusable, proxy-aware asynchronous HTTP(S) downloader backed by `netune`.
 ///
 /// Shares connection pools (including HTTP/2 multiplexing over TLS) across
-/// downloads within a [`crate::foundry::charge::Charge`] session while
+/// downloads within a [`crate::builder::fetch::Fetcher`] session while
 /// respecting standard `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`
 /// environment variables, `network.retry_count`, exponential backoff with
 /// `Retry-After` support, and cooperative cancellation.

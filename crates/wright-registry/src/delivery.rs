@@ -61,7 +61,7 @@ pub async fn cleanup_delivery(db: &InstalledDb, tx_id: i64) -> Result<()> {
 
 /// Register the planned operations for a delivery transaction.
 ///
-/// `ops` is a list of `(part_name, part_hash, action_type, execution_order, old_hash)`.
+/// `ops` is a list of `(package_name, package_hash, action_type, execution_order, old_hash)`.
 pub async fn register_ops(
     db: &InstalledDb,
     tx_id: i64,
@@ -152,7 +152,7 @@ async fn recover_from_applying(db: &InstalledDb, tx: &DeliveryTransaction) -> Re
     for op in &ops {
         match op.status {
             OpStatus::Done => {
-                done_ops.push(op.part_name.clone());
+                done_ops.push(op.package_name.clone());
             }
             OpStatus::Extracting | OpStatus::HooksRunning => {
                 midflight_ops.push((op, op.status));
@@ -167,12 +167,12 @@ async fn recover_from_applying(db: &InstalledDb, tx: &DeliveryTransaction) -> Re
                 warn!(
                     event = "delivery.recovery_failed_op",
                     tx_id = tx.id,
-                    part_name = %op.part_name,
+                    package_name = %op.package_name,
                     "Delivery has a FAILED op; aborting recovery — re-run the command"
                 );
-                return Err(WrightError::DeployError(format!(
+                return Err(WrightError::InstallError(format!(
                     "delivery transaction {} has a failed op ({}); re-run the install/upgrade command",
-                    tx.id, op.part_name
+                    tx.id, op.package_name
                 )));
             }
         }
@@ -188,7 +188,7 @@ async fn recover_from_applying(db: &InstalledDb, tx: &DeliveryTransaction) -> Re
         warn!(
             event = "delivery.midflight_cleanup",
             tx_id = tx.id,
-            part_name = %op.part_name,
+            package_name = %op.package_name,
             ?old_status,
             "Cleaning up mid-flight op — resetting to pending"
         );
@@ -197,7 +197,7 @@ async fn recover_from_applying(db: &InstalledDb, tx: &DeliveryTransaction) -> Re
 
     let midflight_names: Vec<_> = midflight_ops
         .iter()
-        .map(|(op, _)| op.part_name.as_str())
+        .map(|(op, _)| op.package_name.as_str())
         .collect();
     let done_names: Vec<_> = done_ops.iter().map(|s| s.as_str()).collect();
 

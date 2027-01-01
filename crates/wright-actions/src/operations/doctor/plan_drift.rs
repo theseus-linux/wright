@@ -16,7 +16,7 @@ use wright_plan::manifest::PlanManifest;
 /// Fails when a `local` source cannot be resolved: a plan whose inputs cannot
 /// be read cannot be declared up to date.
 pub(crate) fn current_source_provenance(manifest: &PlanManifest) -> Result<Vec<String>> {
-    crate::foundry::charge::source_provenance_lines(manifest)
+    crate::builder::fetch::source_provenance_lines(manifest)
 }
 
 /// Whether the recorded provenance shows the plan's sources have changed.

@@ -8,7 +8,7 @@
 //!   active workers render strictly 1 line each in a height-capped bottom deck
 //!   that vanishes when execution finishes.
 //! - **Non-TTY / CI:** The live deck is disabled; macro lifecycle transitions
-//!   (`fetch`, `build`, `seal`, `deploy`) and terminal outcomes stream line by
+//!   (`fetch`, `build`, `package`, `install`) and terminal outcomes stream line by
 //!   line in real time so long builds never look hung.
 //! - **Verbose (`-v`):** The live deck yields completely so subprocess output
 //!   streams uninterrupted.
@@ -284,21 +284,27 @@ fn live_deck_enabled() -> bool {
 }
 
 /// Explicit opt-in keeps normal stdout and single-document JSON commands intact.
-pub(crate) fn part_progress_enabled() -> bool {
-    std::env::var("WRIGHT_PROGRESS").as_deref() == Ok("jsonl-v1")
+pub(crate) fn package_progress_enabled() -> bool {
+    std::env::var("WRIGHT_PROGRESS").as_deref() == Ok("jsonl-v2")
 }
 
-pub(crate) fn part_progress(phase: &str, part: &str, completed: usize, total: usize, done: bool) {
+pub(crate) fn package_progress(
+    phase: &str,
+    package: &str,
+    completed: usize,
+    total: usize,
+    done: bool,
+) {
     let record = serde_json::json!({
-        "phase": phase, "part": part, "completed": completed, "total": total, "done": done,
+        "phase": phase, "package": package, "completed": completed, "total": total, "done": done,
     });
     // A disconnected progress reader must not abort a target transaction.
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{record}").and_then(|_| out.flush());
 }
 
-/// The live deck spans every dependency wave, including on non-TTY launches.
-pub(crate) fn deploy_progress(part: &str, total: usize, done: bool) {
+/// The live deck spans every dependency wave, including on non-TTY provisioning.
+pub(crate) fn deploy_progress(package: &str, total: usize, done: bool) {
     let completed = {
         let mut state = lock();
         let Some(deck) = state.deck.as_mut() else {
@@ -307,7 +313,7 @@ pub(crate) fn deploy_progress(part: &str, total: usize, done: bool) {
         deck.processed_parts += usize::from(done);
         deck.processed_parts
     };
-    part_progress("deploy", part, completed, total, done);
+    package_progress("install", package, completed, total, done);
 }
 
 /// Whether an execution `LiveDeck` is currently active.
@@ -370,7 +376,7 @@ impl LiveDeckGuard {
         Self { active: true }
     }
 
-    /// Count all remaining unfinished plans as blocked when a batch or seal fails.
+    /// Count all remaining unfinished plans as blocked when a batch or package fails.
     pub(crate) fn finish_failed(&mut self, elapsed: Duration) {
         let blocked = lock().deck.as_ref().map_or(0, |deck| {
             deck.total_plans.saturating_sub(deck.completed_plans)
@@ -403,7 +409,7 @@ fn canonical_plan(plan: &str) -> &str {
     plan.trim_end_matches(":bootstrap")
 }
 
-/// Mark a macro-lifecycle node (`Fetch`, `Build`, `Seal`, `Deploy`) active for `plan`.
+/// Mark a macro-lifecycle node (`Fetch`, `Build`, `Package`, `Install`) active for `plan`.
 pub fn deck_start_node(plan: &str, node: PipelineNode) {
     let base = term::sanitize_single_line(canonical_plan(plan));
     let now = Instant::now();
@@ -678,16 +684,16 @@ pub fn open_span(verb: &str, target: &str) -> u64 {
                 let worker = deck
                     .workers
                     .entry(base.clone())
-                    .or_insert_with(|| ActiveWorker::new(base.clone(), PipelineNode::Seal, now));
-                worker.set_node(PipelineNode::Seal, now);
+                    .or_insert_with(|| ActiveWorker::new(base.clone(), PipelineNode::Package, now));
+                worker.set_node(PipelineNode::Package, now);
             }
             "Deploying" => {
                 deck.plan_starts.entry(base.clone()).or_insert(now);
                 let worker = deck
                     .workers
                     .entry(base.clone())
-                    .or_insert_with(|| ActiveWorker::new(base.clone(), PipelineNode::Deploy, now));
-                worker.set_node(PipelineNode::Deploy, now);
+                    .or_insert_with(|| ActiveWorker::new(base.clone(), PipelineNode::Install, now));
+                worker.set_node(PipelineNode::Install, now);
             }
             _ => {}
         }
@@ -923,8 +929,8 @@ fn stage_label(verb: &str) -> &str {
         "Compiling" => "compile",
         "Checking" => "check",
         "Staging" => "staging",
-        "Sealing" | "Packaging" => "seal",
-        "Deploying" | "Installing" => "deploy",
+        "Sealing" | "Packaging" => "package",
+        "Deploying" | "Installing" => "install",
         "Submodules" => "submodule",
         _ => "run",
     }
@@ -1053,7 +1059,7 @@ mod tests {
         }
         deck.workers.insert(
             "z-deploy".into(),
-            ActiveWorker::new("z-deploy".into(), PipelineNode::Deploy, now),
+            ActiveWorker::new("z-deploy".into(), PipelineNode::Install, now),
         );
 
         let lines: Vec<String> = deck
@@ -1063,7 +1069,7 @@ mod tests {
             .collect();
 
         assert_eq!(lines.len(), 4);
-        assert!(lines[0].starts_with("deploy      z-deploy"), "{lines:?}");
+        assert!(lines[0].starts_with("install     z-deploy"), "{lines:?}");
         assert!(lines[3].contains("+4 active"), "{lines:?}");
     }
 

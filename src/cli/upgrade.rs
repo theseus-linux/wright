@@ -34,7 +34,7 @@ pub struct SwitchArgs {
     /// Rebuild from the configured plan repository
     #[arg(long, required_unless_present = "binary", conflicts_with = "binary")]
     pub source: bool,
-    /// Deploy the configured verified release, including same-version local builds
+    /// Install the configured verified release, including same-version local builds
     #[arg(long, required_unless_present = "source")]
     pub binary: bool,
     /// Preview the transfer without changing the system
@@ -70,7 +70,7 @@ pub async fn switch(args: SwitchArgs, ctx: &Context<'_>) -> Result<()> {
 
 #[derive(Args)]
 #[command(
-    long_about = "Upgrade plans to the latest version.\n\nWhen given plan names, `wright` checks if the plan has a newer version than what is deployed, then resolves, builds, seals, and deploys it along with any installed parts that link-depend on it (to ensure ABI consistency). Use `--deps-depth` to recursively upgrade its entire forward dependency chain bottom-up. Use `--rdeps-depth=1` to restrict reverse dependency rebuilds to 1-hop direct consumers. Use `all` to check every installed plan for updates.\n\nFor archive-based upgrades, use `wright install --force <archive>`.",
+    long_about = "Upgrade plans to the latest version.\n\nWhen given plan names, `wright` checks if the plan has a newer version than what is installed, then resolves, builds, packages, and installs it along with any installed packages that link-depend on it (to ensure ABI consistency). Use `--deps-depth` to recursively upgrade its entire forward dependency chain bottom-up. Use `--rdeps-depth=1` to restrict reverse dependency rebuilds to 1-hop direct consumers. Use `all` to check every installed plan for updates.\n\nFor archive-based upgrades, use `wright install --force <archive>`.",
     after_help = WRIGHT_UPGRADE_AFTER_HELP
 )]
 pub struct UpgradeArgs {
@@ -82,13 +82,13 @@ pub struct UpgradeArgs {
     #[arg(long, conflicts_with_all = ["fresh", "force", "no_cache", "deps_depth", "rdeps", "rdeps_depth", "no_rdeps", "no_inhibit_rebuild"])]
     pub binary: bool,
 
-    /// Force rebuild and redeploy even if the plan version matches
+    /// Force rebuild and reinstall even if the plan version matches
     #[arg(long, short = 'f')]
     pub force: bool,
 
-    /// Wipe the forge workspace (source and working trees) before building,
-    /// so plans that need an upgrade are forged from scratch. Unlike
-    /// `--force`, this does not redeploy plans that are already up to date.
+    /// Wipe the build workspace (source and working trees) before building,
+    /// so plans that need an upgrade are built from scratch. Unlike
+    /// `--force`, this does not reinstall plans that are already up to date.
     /// Composable with `--force`.
     #[arg(long, short = 'c')]
     pub fresh: bool,
@@ -97,12 +97,12 @@ pub struct UpgradeArgs {
     /// (verified pinned http inputs are kept), then rebuild every selected plan
     /// from freshly fetched sources, bypassing all derived reuse. `all` selects
     /// every installed plan. Stronger than `--fresh`, which clears only the
-    /// per-plan forge workspace. Combine with `--dry-run` to preview what would
+    /// per-plan build workspace. Combine with `--dry-run` to preview what would
     /// be purged.
     #[arg(long)]
     pub no_cache: bool,
 
-    /// Preview what would be rebuilt and deployed without making any changes
+    /// Preview what would be rebuilt and installed without making any changes
     #[arg(long, short = 'n')]
     pub dry_run: bool,
 

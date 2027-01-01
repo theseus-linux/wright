@@ -11,18 +11,18 @@ use std::process::{Command, Stdio};
 /// Write a minimal isolated config and return its path.
 fn isolated_config(root: &tempfile::TempDir) -> std::path::PathBuf {
     let plans_dir = root.path().join("plans");
-    let parts_dir = root.path().join("parts");
+    let packages_dir = root.path().join("parts");
     let source_dir = root.path().join("sources");
     let db_dir = root.path().join("state");
     let logs_dir = root.path().join("logs");
-    let forge_dir = root.path().join("build");
+    let work_dir = root.path().join("build");
     for dir in [
         &plans_dir,
-        &parts_dir,
+        &packages_dir,
         &source_dir,
         &db_dir,
         &logs_dir,
-        &forge_dir,
+        &work_dir,
     ] {
         std::fs::create_dir_all(dir).unwrap();
     }
@@ -34,14 +34,14 @@ fn isolated_config(root: &tempfile::TempDir) -> std::path::PathBuf {
             r#"[general]
 arch = "x86_64"
 plans_dir = "{}"
-parts_dir = "{}"
+packages_dir = "{}"
 source_dir = "{}"
 db_path = "{}"
 logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
 
 [build]
-forge_dir = "{}"
+work_dir = "{}"
 default_isolation = "none"
 ccache = false
 
@@ -50,11 +50,11 @@ download_timeout = 300
 retry_count = 3
 "#,
             plans_dir.display(),
-            parts_dir.display(),
+            packages_dir.display(),
             source_dir.display(),
             db_dir.join("wright.db").display(),
             logs_dir.display(),
-            forge_dir.display(),
+            work_dir.display(),
         ),
     )
     .unwrap();

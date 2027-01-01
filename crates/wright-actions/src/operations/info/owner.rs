@@ -40,7 +40,7 @@ pub async fn execute_owner(db: &ReadOnlyDb, paths: &[PathBuf], json: bool) -> Re
 
     if !missing.is_empty() {
         let mut diagnostic =
-            Diagnostic::new("one or more paths are not owned by any deployed part")
+            Diagnostic::new("one or more paths are not owned by any installed package")
                 .help("check the path spelling or inspect `wright info <target> --files`");
         if !json {
             diagnostic = diagnostic.notes(missing);

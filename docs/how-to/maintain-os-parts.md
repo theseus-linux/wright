@@ -44,27 +44,27 @@ Build the changed part and force a full dependent cascade:
 wright info <changed-part> --rdeps=all --rdeps-depth=0 | wright build --force
 ```
 
-Build, seal, and install the resulting archives:
+Build, package, and install the resulting archives:
 
 ```bash
 wright info <changed-part> --rdeps=all --rdeps-depth=0 > /tmp/wright-rebuild
-wright build --force --seal $(cat /tmp/wright-rebuild)
-sudo wright install --no-build --force $(cat /tmp/wright-rebuild)
+wright build --force --package --package-set ./rebuild-set $(cat /tmp/wright-rebuild)
+sudo wright install --package-set ./rebuild-set --force
 ```
 
 When you also want a deep dependency refresh, include dependency force-rebuild:
 
 ```bash
 wright info <changed-part> --deps=all --rdeps=all --deps-depth=0 --rdeps-depth=0 > /tmp/wright-rebuild
-wright build --force --seal $(cat /tmp/wright-rebuild)
-sudo wright install --no-build --force $(cat /tmp/wright-rebuild)
+wright build --force --package --package-set ./rebuild-set $(cat /tmp/wright-rebuild)
+sudo wright install --package-set ./rebuild-set --force
 ```
 
 ## 4. Practical Workflow
 
-1. Choose the user-facing part you actually want to improve.
+1. Choose the user-facing package you actually want to improve.
 2. Update its plan/version/source as needed.
-3. Run conservative rebuild with `wright info <part> --rdeps`, then `wright build --force --seal` and `sudo wright install --no-build --force`; switch to `--rdeps=all --rdeps-depth=0` only when the change is broader than link-ABI impact.
+3. Run conservative rebuild with `wright info <package> --rdeps`, then `wright build --force --package --package-set ./rebuild-set` and `sudo wright install --package-set ./rebuild-set --force`; switch to `--rdeps=all --rdeps-depth=0` only when the change is broader than link-ABI impact.
 4. Install the sealed artifacts if this is a live system update.
 5. Run health checks:
 

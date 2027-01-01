@@ -9,8 +9,8 @@ use std::path::Path;
 use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
 use wright_model::version::{self, DepRef};
-use wright_part::archive::read_archive_meta;
-use wright_part::system::SystemManifest;
+use wright_package::archive::read_archive_meta;
+use wright_package::system::SystemManifest;
 use wright_registry::database::ReadOnlyDb;
 
 /// Read-only audit outcome split into hard health failures (`issues`, which
@@ -25,7 +25,7 @@ pub(crate) struct DoctorCheck {
 /// Run comprehensive system health checks.
 ///
 /// Delegates to `health::run_standard_checks` (integrity + files + deps + ELF)
-/// and additionally verifies the dependency closure of archives in parts_dir.
+/// and additionally verifies the dependency closure of archives in packages_dir.
 pub async fn execute_doctor(db: &ReadOnlyDb, root_dir: &Path, config: &GlobalConfig) -> Result<()> {
     let t0 = crate::util::timing::WorkflowTiming::new();
     crate::cli_action!("check", "system health");
@@ -85,7 +85,7 @@ pub async fn execute_doctor(db: &ReadOnlyDb, root_dir: &Path, config: &GlobalCon
 ///
 /// `doctor` is the command an operator reaches for *because* something is
 /// wrong, so it must not be the first casualty of a damaged database. The
-/// archive-closure check reads `parts_dir` directly and still runs; the
+/// archive-closure check reads `packages_dir` directly and still runs; the
 /// registry-dependent checks are skipped and reported as skipped, and the
 /// command exits non-zero so a CI gate still catches the damage.
 pub async fn execute_doctor_degraded(config: &GlobalConfig, reason: &str) -> Result<()> {
@@ -130,25 +130,31 @@ pub async fn execute_verify(
                 crate::identify::ResolvedTarget::Plan { parts, .. } => parts,
             }
         }
-        None => db.list_parts().await?,
+        None => db.list_packages().await?,
     };
 
     if !json {
-        crate::cli_action!("verify", "{} installed part(s)", parts.len());
+        crate::cli_action!("verify", "{} installed package(s)", parts.len());
     }
 
     let mut failed: Vec<(String, Vec<String>)> = Vec::new();
-    let report = !json && crate::util::progress::part_progress_enabled();
+    let report = !json && crate::util::progress::package_progress_enabled();
     for (index, part) in parts.iter().enumerate() {
         if report {
-            crate::util::progress::part_progress("verify", &part.name, index, parts.len(), false);
+            crate::util::progress::package_progress(
+                "verify",
+                &part.name,
+                index,
+                parts.len(),
+                false,
+            );
         }
-        let issues = crate::transaction::verify_part(db, &part.name, root_dir).await?;
+        let issues = crate::transaction::verify_package(db, &part.name, root_dir).await?;
         if !issues.is_empty() {
             failed.push((part.name.clone(), issues));
         }
         if report {
-            crate::util::progress::part_progress(
+            crate::util::progress::package_progress(
                 "verify",
                 &part.name,
                 index + 1,
@@ -161,7 +167,7 @@ pub async fn execute_verify(
     if json {
         let failures: Vec<serde_json::Value> = failed
             .iter()
-            .map(|(name, issues)| serde_json::json!({ "part": name, "issues": issues }))
+            .map(|(name, issues)| serde_json::json!({ "package": name, "issues": issues }))
             .collect();
         crate::operations::print_json(&serde_json::json!({
             "scope": target.unwrap_or("registry"),
@@ -176,7 +182,7 @@ pub async fn execute_verify(
         if !json {
             crate::cli_action!(
                 "done",
-                "{} parts clean  {}",
+                "{} packages clean  {}",
                 parts.len(),
                 crate::util::timing::format_duration(t0.elapsed()),
             );
@@ -185,7 +191,7 @@ pub async fn execute_verify(
     }
 
     if !json {
-        crate::cli_warn!("{} part(s) failed verification", failed.len());
+        crate::cli_warn!("{} package(s) failed verification", failed.len());
         for (name, issues) in &failed {
             crate::util::progress::term_println(&format!(
                 "  {}: {}",
@@ -196,12 +202,12 @@ pub async fn execute_verify(
     }
 
     Err(WrightError::ValidationError(format!(
-        "verify failed for {} part(s)",
+        "verify failed for {} package(s)",
         failed.len()
     )))
 }
 
-/// Verify the boot contract a launch persisted into the target. A target
+/// Verify the boot contract provisioning persisted into the target. A target
 /// without a contract (a container, a VPS userspace) is not an error; a target
 /// that declared one and cannot satisfy it is.
 fn check_boot_contract(root_dir: &Path) -> usize {
@@ -227,18 +233,18 @@ fn check_boot_contract(root_dir: &Path) -> usize {
     }
 }
 
-/// Scan parts_dir and verify that every archive's runtime_deps can be
+/// Scan packages_dir and verify that every archive's runtime_deps can be
 /// resolved to a provider archive in the same directory.
 async fn check_parts_dir_closure(config: &GlobalConfig) -> Result<usize> {
-    let parts_dir = &config.general.parts_dir;
-    if !parts_dir.exists() {
+    let packages_dir = &config.general.packages_dir;
+    if !packages_dir.exists() {
         return Ok(0);
     }
 
     // Recurse: current archives live in per-plan subdirectories, older
-    // ones flat at the top level. Identity comes from .PARTINFO either way.
+    // ones flat at the top level. Identity comes from .PKGINFO either way.
     let mut metas = Vec::new();
-    for entry in walkdir::WalkDir::new(parts_dir).into_iter().flatten() {
+    for entry in walkdir::WalkDir::new(packages_dir).into_iter().flatten() {
         let path = entry.path();
         let is_archive = path
             .file_name()
@@ -250,7 +256,7 @@ async fn check_parts_dir_closure(config: &GlobalConfig) -> Result<usize> {
         }
         match read_archive_meta(path) {
             Ok(meta)
-                if wright_model::arch_matches(&meta.partinfo.plan.arch, &config.general.arch) =>
+                if wright_model::arch_matches(&meta.pkginfo.plan.arch, &config.general.arch) =>
             {
                 metas.push(meta)
             }
@@ -271,13 +277,13 @@ async fn check_parts_dir_closure(config: &GlobalConfig) -> Result<usize> {
     // dep matches any plan's output (or plan) of that name.
     let providers: HashSet<(String, String)> = metas
         .iter()
-        .map(|meta| (meta.partinfo.plan.name.clone(), meta.partinfo.name.clone()))
+        .map(|meta| (meta.pkginfo.plan.name.clone(), meta.pkginfo.name.clone()))
         .collect();
 
     let mut missing: Vec<String> = Vec::new();
 
     for meta in &metas {
-        for dep in &meta.partinfo.runtime_deps {
+        for dep in &meta.pkginfo.runtime_deps {
             let dep = dep.trim();
             if dep.is_empty() {
                 continue;
@@ -295,8 +301,8 @@ async fn check_parts_dir_closure(config: &GlobalConfig) -> Result<usize> {
             };
             if !satisfied {
                 missing.push(format!(
-                    "{} needs {} (no provider in parts_dir)",
-                    meta.partinfo.name, dep
+                    "{} needs {} (no provider in packages_dir)",
+                    meta.pkginfo.name, dep
                 ));
             }
         }
@@ -393,7 +399,7 @@ async fn check_plan_drift(db: &ReadOnlyDb, config: &GlobalConfig) -> Result<usiz
 
     if !drifted.is_empty() {
         crate::cli_warn!(
-            "{} plan(s) changed since their parts were installed (advisory; rebuild to converge)",
+            "{} plan(s) changed since their packages were installed (advisory; rebuild to converge)",
             drifted.len()
         );
         for (line, diff) in &drifted {

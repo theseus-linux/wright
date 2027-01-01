@@ -1,9 +1,9 @@
 mod boot;
 mod context;
-mod deploy;
 mod fs;
 mod fs_tx;
 mod hooks;
+mod install;
 mod modules;
 mod remove;
 mod upgrade;
@@ -12,31 +12,33 @@ mod verify;
 use crate::error::{Result, WrightError};
 use std::collections::HashMap;
 use std::sync::Arc;
-use wright_part::archive::PartInfo;
-use wright_registry::database::{InstalledDb, Origin, PartSource, SessionContext};
+use wright_package::archive::PackageInfo;
+use wright_registry::database::{InstalledDb, Origin, PackageSource, SessionContext};
 
 pub use context::TransactionContext;
-pub(crate) use deploy::constraint_satisfied;
-pub use deploy::{
-    Deployment, deploy_part, deploy_part_with_origin, deploy_parts,
-    deploy_parts_with_explicit_targets,
-};
 pub use fs_tx::{FsIntent, FsTransaction, recover_all as recover_transactions};
 pub use hooks::get_hook;
-pub use remove::{PartRef, RemovalBatch, cascade_remove_list, order_removal_batch, remove_part};
-pub use upgrade::upgrade_part;
-pub use verify::verify_part;
+pub(crate) use install::constraint_satisfied;
+pub use install::{
+    InstallPlan, install_package, install_package_with_origin, install_packages,
+    install_packages_with_explicit_targets,
+};
+pub use remove::{
+    PackageRef, RemovalBatch, cascade_remove_list, order_removal_batch, remove_package,
+};
+pub use upgrade::upgrade_package;
+pub use verify::verify_package;
 
 /// Delivery facts are supplied by the resolver, never by an archive's own
 /// claims or by parsing the history command. Direct archives use the default.
 #[derive(Clone)]
-pub struct DeploymentSession {
+pub struct InstallSession {
     history: SessionContext,
-    sources: Arc<HashMap<String, PartSource>>,
-    binary: Option<PartSource>,
+    sources: Arc<HashMap<String, PackageSource>>,
+    binary: Option<PackageSource>,
 }
 
-impl From<SessionContext> for DeploymentSession {
+impl From<SessionContext> for InstallSession {
     fn from(history: SessionContext) -> Self {
         Self {
             history,
@@ -46,8 +48,8 @@ impl From<SessionContext> for DeploymentSession {
     }
 }
 
-impl DeploymentSession {
-    pub(crate) fn plans(history: SessionContext, sources: HashMap<String, PartSource>) -> Self {
+impl InstallSession {
+    pub(crate) fn plans(history: SessionContext, sources: HashMap<String, PackageSource>) -> Self {
         Self {
             history,
             sources: Arc::new(sources),
@@ -55,7 +57,7 @@ impl DeploymentSession {
         }
     }
 
-    pub(crate) fn archives(history: SessionContext, binary: Option<PartSource>) -> Self {
+    pub(crate) fn archives(history: SessionContext, binary: Option<PackageSource>) -> Self {
         Self {
             history,
             sources: Arc::default(),
@@ -63,7 +65,7 @@ impl DeploymentSession {
         }
     }
 
-    fn source(&self, info: &PartInfo) -> Result<PartSource> {
+    fn source(&self, info: &PackageInfo) -> Result<PackageSource> {
         let recorded = info
             .provenance
             .as_ref()
@@ -88,7 +90,7 @@ impl DeploymentSession {
             if source.kind == wright_registry::database::SourceKind::Archive && recorded.is_none() {
                 // Legacy unbound pools may still deploy but cannot
                 // establish the identity of a recipe repository.
-                return Ok(PartSource::archive(&info.plan.arch));
+                return Ok(PackageSource::archive(&info.plan.arch));
             }
             if recorded.is_none() || source.plan_checksum != recorded {
                 return Err(WrightError::ValidationError(format!(
@@ -98,7 +100,7 @@ impl DeploymentSession {
             }
             source.clone()
         } else {
-            PartSource::archive(&info.plan.arch)
+            PackageSource::archive(&info.plan.arch)
         };
         source.plan_checksum = recorded;
         if source.arch != info.plan.arch && info.plan.arch != "any" {
@@ -121,19 +123,19 @@ impl DeploymentSession {
 /// ledger (ADR-0041) so the exact plan content survives later source edits.
 pub(super) async fn ensure_plan_registered(
     db: &InstalledDb,
-    partinfo: &PartInfo,
+    pkginfo: &PackageInfo,
     plan_source: Option<&str>,
     ledger_dir: &std::path::Path,
 ) -> Result<i64> {
     let id = db
-        .ensure_plan_registered(plan_registration(partinfo))
+        .ensure_plan_registered(plan_registration(pkginfo))
         .await?;
-    record_plan_snapshot(partinfo, plan_source, ledger_dir);
+    record_plan_snapshot(pkginfo, plan_source, ledger_dir);
     Ok(id)
 }
 
-fn plan_registration(partinfo: &PartInfo) -> wright_registry::database::RegisterPlan<'_> {
-    let provenance = partinfo.provenance.as_ref().map(|provenance| {
+fn plan_registration(pkginfo: &PackageInfo) -> wright_registry::database::RegisterPlan<'_> {
+    let provenance = pkginfo.provenance.as_ref().map(|provenance| {
         wright_registry::database::NewPlanProvenance {
             plan_checksum: provenance.plan_checksum.as_deref(),
             source_checksums: &provenance.source_checksums,
@@ -144,23 +146,23 @@ fn plan_registration(partinfo: &PartInfo) -> wright_registry::database::Register
 
     wright_registry::database::RegisterPlan {
         plan: wright_registry::database::NewPlan {
-            name: &partinfo.plan.name,
-            version: &partinfo.plan.version,
-            release: partinfo.plan.release,
-            epoch: partinfo.plan.epoch,
-            arch: &partinfo.plan.arch,
+            name: &pkginfo.plan.name,
+            version: &pkginfo.plan.version,
+            release: pkginfo.plan.release,
+            epoch: pkginfo.plan.epoch,
+            arch: &pkginfo.plan.arch,
         },
         provenance,
     }
 }
 
 fn record_plan_snapshot(
-    partinfo: &PartInfo,
+    pkginfo: &PackageInfo,
     plan_source: Option<&str>,
     ledger_dir: &std::path::Path,
 ) {
     if let (Some(checksum), Some(source)) = (
-        partinfo
+        pkginfo
             .provenance
             .as_ref()
             .and_then(|p| p.plan_checksum.as_deref()),
@@ -170,14 +172,14 @@ fn record_plan_snapshot(
         // because an audit file could not be written.
         if let Err(e) = wright_ledger::record_plan_snapshot(
             ledger_dir,
-            &partinfo.plan.name,
+            &pkginfo.plan.name,
             checksum,
             source,
             None,
         ) {
             tracing::warn!(
                 event = "ledger.snapshot_failed",
-                plan_name = %partinfo.plan.name,
+                plan_name = %pkginfo.plan.name,
                 error = %e,
                 "could not record plan-source snapshot"
             );
@@ -197,45 +199,45 @@ fn record_plan_snapshot(
 /// provenance and exist to be replaced by a real deployment.
 pub(super) async fn guard_plan_reparent(
     db: &InstalledDb,
-    partinfo: &PartInfo,
+    pkginfo: &PackageInfo,
     force: bool,
 ) -> Result<()> {
-    let Some(installed) = db.get_part(&partinfo.name).await? else {
+    let Some(installed) = db.get_package(&pkginfo.name).await? else {
         return Ok(());
     };
     if installed.origin == Origin::External {
         return Ok(());
     }
     let installed_plan = db.get_plan_by_id(installed.plan_id).await?.ok_or_else(|| {
-        WrightError::DeployError(format!(
+        WrightError::InstallError(format!(
             "plan for part '{}' not found in database",
-            partinfo.name
+            pkginfo.name
         ))
     })?;
-    if installed_plan.name == partinfo.plan.name {
+    if installed_plan.name == pkginfo.plan.name {
         return Ok(());
     }
-    if partinfo.replaces.iter().any(|name| name == &partinfo.name) {
+    if pkginfo.replaces.iter().any(|name| name == &pkginfo.name) {
         return Ok(());
     }
     if force {
         crate::cli_warn!(
             "part '{}' is deployed from plan '{}'; forcibly re-parenting it to plan '{}'",
-            partinfo.name,
+            pkginfo.name,
             installed_plan.name,
-            partinfo.plan.name
+            pkginfo.plan.name
         );
         return Ok(());
     }
-    Err(WrightError::DeployError(format!(
+    Err(WrightError::InstallError(format!(
         "part '{}' is deployed from plan '{}'; refusing to re-parent it to plan '{}'. \
          Remove it first (`wright remove {}`) or declare `replaces = [\"{}\"]` in plan '{}'.",
-        partinfo.name,
+        pkginfo.name,
         installed_plan.name,
-        partinfo.plan.name,
-        partinfo.name,
-        partinfo.name,
-        partinfo.plan.name,
+        pkginfo.plan.name,
+        pkginfo.name,
+        pkginfo.name,
+        pkginfo.plan.name,
     )))
 }
 
@@ -249,15 +251,15 @@ fn diversion_path(path: &str, diverted: &std::collections::HashSet<String>) -> O
 /// a newly deployed or upgraded part.
 pub(super) async fn record_shadowed_files(
     db: &InstalledDb,
-    part_id: i64,
+    package_id: i64,
     shadows: &[(String, String)],
     divert_paths: &std::collections::HashSet<String>,
 ) -> Result<()> {
     for (path, owner_name) in shadows {
-        if let Some(owner_part) = db.get_part(owner_name).await? {
+        if let Some(owner_part) = db.get_package(owner_name).await? {
             let diverted_to = diversion_path(path, divert_paths);
             if let Err(error) = db
-                .record_shadowed_file(path, owner_part.id, part_id, diverted_to.as_deref())
+                .record_shadowed_file(path, owner_part.id, package_id, diverted_to.as_deref())
                 .await
             {
                 tracing::warn!(
@@ -272,7 +274,7 @@ pub(super) async fn record_shadowed_files(
     Ok(())
 }
 
-/// Convert raw `PartInfo::runtime_deps` strings into registry `Dependency` rows.
+/// Convert raw `PackageInfo::runtime_deps` strings into registry `Dependency` rows.
 ///
 /// Edges key on the deployed part (output) name: `plan:output` deps are stored
 /// as their output component so dependent/orphan queries match them literally.
@@ -297,11 +299,11 @@ pub mod dag;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_part::archive::PlanMetadata;
-    use wright_registry::database::{NewPart, NewPlan};
+    use wright_package::archive::PlanMetadata;
+    use wright_registry::database::{NewPackage, NewPlan};
 
-    fn reparent_partinfo(plan_name: &str, replaces: &[&str]) -> PartInfo {
-        PartInfo {
+    fn reparent_partinfo(plan_name: &str, replaces: &[&str]) -> PackageInfo {
+        PackageInfo {
             name: "x".to_string(),
             build_date: "1970-01-01".to_string(),
             runtime_deps: Vec::new(),
@@ -319,7 +321,7 @@ mod tests {
         }
     }
 
-    async fn db_with_deployed_part(plan_name: &str, part_name: &str) -> InstalledDb {
+    async fn db_with_deployed_part(plan_name: &str, package_name: &str) -> InstalledDb {
         let db = InstalledDb::open_in_memory().await.unwrap();
         let plan_id = db
             .insert_plan(NewPlan {
@@ -331,8 +333,8 @@ mod tests {
             })
             .await
             .unwrap();
-        db.insert_part(NewPart {
-            name: part_name,
+        db.insert_package(NewPackage {
+            name: package_name,
             plan_id,
             ..Default::default()
         })
@@ -384,7 +386,7 @@ mod tests {
         // A `wright db provide` placeholder carries no provenance; deploying the
         // real part over it is the intended un-provide flow.
         let db = InstalledDb::open_in_memory().await.unwrap();
-        db.provide_part("x", "1.0").await.unwrap();
+        db.provide_package("x", "1.0").await.unwrap();
         guard_plan_reparent(&db, &reparent_partinfo("b", &[]), false)
             .await
             .unwrap();

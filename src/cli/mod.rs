@@ -6,9 +6,9 @@ pub mod doctor;
 pub mod image;
 pub mod info;
 pub mod install;
-pub mod launch;
 pub mod lint;
 pub mod list;
+pub mod provision;
 pub mod remove;
 pub mod sync;
 pub mod upgrade;
@@ -49,7 +49,7 @@ pub struct Cli {
     #[arg(long, global = true, help_heading = "Global Options")]
     pub db: Option<PathBuf>,
 
-    /// Alternate target root directory (required for `launch` and `image`)
+    /// Alternate target root directory (required for `provision` and `image`)
     #[arg(
         long,
         global = true,
@@ -101,13 +101,13 @@ pub enum SystemCommands {
     #[command(display_order = 3)]
     Switch(upgrade::SwitchArgs),
 
-    /// Uninstall deployed parts (`plan`, `plan:*`, or `plan:output`)
+    /// Remove installed packages (`plan`, `plan:*`, or `plan:output`)
     #[command(display_order = 3)]
     Remove(remove::RemoveArgs),
 
     /// Fill a target root from a folio manifest or plans (requires `--root`)
     #[command(display_order = 4)]
-    Launch(launch::LaunchArgs),
+    Provision(provision::ProvisionArgs),
 
     /// Manage the installed-state registry database (`repair`, `snapshot`, `restore`, `provide`)
     #[command(display_order = 5)]
@@ -116,11 +116,11 @@ pub enum SystemCommands {
 
 #[derive(Subcommand)]
 pub enum LocalCommands {
-    /// Build plans in sandboxed workspaces (and optionally `--seal` into archives)
+    /// Build plans in sandboxed workspaces (and optionally `--package` into archives)
     #[command(display_order = 10)]
     Build(build::BuildArgs),
 
-    /// Package a launched root into a read-only rootfs image (requires `--root`)
+    /// Export a provisioned root into a read-only rootfs image (requires `--root`)
     #[command(display_order = 11)]
     Image(image::ImageArgs),
 
@@ -135,11 +135,11 @@ pub enum LocalCommands {
 
 #[derive(Subcommand)]
 pub enum InspectCommands {
-    /// List deployed plans and parts
+    /// List installed plans and packages
     #[command(display_order = 20)]
     List(list::ListArgs),
 
-    /// Inspect targets, owned files, sealed plans, history, and dependencies
+    /// Inspect targets, owned files, recorded plans, history, and dependencies
     #[command(display_order = 21)]
     Info(info::InfoArgs),
 
@@ -246,13 +246,13 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
             let ctx = ctx_with_root(root, top_db, config, verbose, quiet, RootMode::Host);
             remove::run(args, &ctx).await
         }
-        Commands::System(SystemCommands::Launch(args)) => {
+        Commands::System(SystemCommands::Provision(args)) => {
             let target_root = root.ok_or_else(|| {
                 WrightError::ValidationError(
-                    "`--root <DIR>` is required for `wright launch`".into(),
+                    "`--root <DIR>` is required for `wright provision`".into(),
                 )
             })?;
-            // Validation and crash recovery happen inside execute_launch after
+            // Validation and crash recovery happen inside execute_provision after
             // target mount-point/non-empty/space checks pass.
             let ctx = ctx_with_root(
                 Some(target_root),
@@ -262,7 +262,7 @@ pub async fn dispatch(cli: Cli, config: &GlobalConfig) -> Result<()> {
                 quiet,
                 RootMode::Host,
             );
-            launch::run(args, &ctx).await
+            provision::run(args, &ctx).await
         }
         Commands::System(SystemCommands::Db(args)) => {
             let mode = match &args.command {
@@ -416,10 +416,34 @@ mod tests {
     }
 
     #[test]
+    fn provisioning_and_package_projection_have_one_canonical_spelling() {
+        let cli =
+            Cli::try_parse_from(["wright", "provision", "--dry-run", "--json", "@core"]).unwrap();
+        let Commands::System(SystemCommands::Provision(args)) = cli.command else {
+            panic!()
+        };
+        assert!(args.json && args.dry_run);
+        assert!(Cli::try_parse_from(["wright", "provision", "--json", "@core"]).is_err());
+
+        let cli = Cli::try_parse_from(["wright", "list", "--package-only"]).unwrap();
+        let Commands::Inspect(InspectCommands::List(args)) = cli.command else {
+            panic!()
+        };
+        assert!(args.package_only);
+        assert!(Cli::try_parse_from(["wright", "list", "--package-only", "--plan-only"]).is_err());
+
+        let cli = Cli::try_parse_from(["wright", "build", "--package", "zlib"]).unwrap();
+        let Commands::Local(LocalCommands::Build(args)) = cli.command else {
+            panic!()
+        };
+        assert!(args.package);
+    }
+
+    #[test]
     fn removed_legacy_commands_are_gone() {
         for legacy in [
-            "prune", "usage", "audit", "storage", "merge", "package", "seal", "check", "files",
-            "owner", "plan", "history", "provide", "resolve", "graph",
+            "launch", "prune", "usage", "audit", "storage", "merge", "package", "seal", "check",
+            "files", "owner", "plan", "history", "provide", "resolve", "graph",
         ] {
             assert!(
                 Cli::try_parse_from(["wright", legacy]).is_err(),
@@ -430,6 +454,21 @@ mod tests {
 
     #[test]
     fn removed_legacy_flags_and_collisions_are_gone() {
+        assert!(Cli::try_parse_from(["wright", "build", "--seal", "zlib"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "build", "--checksum", "zlib"]).is_err());
+        assert!(Cli::try_parse_from(["wright", "list", "--part-only"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "wright",
+                "provision",
+                "--root",
+                "/mnt/new",
+                "--prebuilt",
+                "/cd/target/packages",
+                "@core",
+            ])
+            .is_err()
+        );
         assert!(Cli::try_parse_from(["wright", "clean", "--parts"]).is_err());
         assert!(Cli::try_parse_from(["wright", "install", "zlib", "--clean"]).is_err());
         assert!(Cli::try_parse_from(["wright", "upgrade", "all", "--clean"]).is_err());
@@ -558,11 +597,11 @@ mod tests {
         assert!(args.no_cache);
         assert!(args.yes);
 
-        let cli =
-            Cli::try_parse_from(["wright", "launch", "--root", "/mnt/new", "--no-cache"]).unwrap();
+        let cli = Cli::try_parse_from(["wright", "provision", "--root", "/mnt/new", "--no-cache"])
+            .unwrap();
         assert_eq!(cli.root, Some(PathBuf::from("/mnt/new")));
-        let Commands::System(SystemCommands::Launch(args)) = cli.command else {
-            panic!("expected launch");
+        let Commands::System(SystemCommands::Provision(args)) = cli.command else {
+            panic!("expected provision");
         };
         assert!(args.no_cache);
 
@@ -621,7 +660,7 @@ mod tests {
 
         let cli = Cli::try_parse_from([
             "wright",
-            "launch",
+            "provision",
             "--root",
             "/mnt/new",
             "--plans",
@@ -629,30 +668,33 @@ mod tests {
             "--plans",
             "/repo-b",
             "--isolated-plans",
-            "--prebuilt",
-            "/cd/target/parts",
+            "--package-set",
+            "/cd/target/packages",
             "--no-build",
             "--sysroot",
             "/srv/sysroot",
             "@core",
         ])
         .unwrap();
-        let Commands::System(SystemCommands::Launch(args)) = cli.command else {
-            panic!("expected launch");
+        let Commands::System(SystemCommands::Provision(args)) = cli.command else {
+            panic!("expected provision");
         };
         assert_eq!(
             args.plans,
             vec![PathBuf::from("/repo-a"), PathBuf::from("/repo-b")]
         );
         assert!(args.isolated_plans);
-        assert_eq!(args.prebuilt, vec![PathBuf::from("/cd/target/parts")]);
+        assert_eq!(
+            args.package_sets,
+            vec![PathBuf::from("/cd/target/packages")]
+        );
         assert!(args.no_build);
         assert_eq!(args.sysroot, Some(PathBuf::from("/srv/sysroot")));
 
         assert!(
             Cli::try_parse_from([
                 "wright",
-                "launch",
+                "provision",
                 "--root",
                 "/mnt/new",
                 "--isolated-plans",
@@ -677,22 +719,22 @@ mod tests {
 
         let cli = Cli::try_parse_from([
             "wright",
-            "launch",
+            "provision",
             "--root",
             "/mnt/new",
             "--cross-sysroot",
             "@core",
         ])
         .unwrap();
-        let Commands::System(SystemCommands::Launch(args)) = cli.command else {
-            panic!("expected launch");
+        let Commands::System(SystemCommands::Provision(args)) = cli.command else {
+            panic!("expected provision");
         };
         assert!(args.cross_sysroot);
 
         assert!(
             Cli::try_parse_from([
                 "wright",
-                "launch",
+                "provision",
                 "--root",
                 "/mnt/new",
                 "--cross-sysroot",

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::config::GlobalConfig;
 use crate::error::Result;
 use wright_plan::repo::RepoDescriptor;
-use wright_registry::database::{PartSource, SourceKind};
+use wright_registry::database::{PackageSource, SourceKind};
 
 struct Location {
     root: PathBuf,
@@ -91,8 +91,8 @@ impl PlanSources {
         config: &GlobalConfig,
         path: &Path,
         arch: &str,
-    ) -> Result<PartSource> {
-        let mut source = PartSource::archive(arch);
+    ) -> Result<PackageSource> {
+        let mut source = PackageSource::archive(arch);
         if let Some(loc) = location(config, path)? {
             source.repo = loc.repo;
             source.path = loc.path;
@@ -105,10 +105,10 @@ impl PlanSources {
         config: &GlobalConfig,
         path: &Path,
         arch: &str,
-    ) -> Result<PartSource> {
-        let mut source = PartSource {
+    ) -> Result<PackageSource> {
+        let mut source = PackageSource {
             kind: SourceKind::Source,
-            ..PartSource::archive(arch)
+            ..PackageSource::archive(arch)
         };
         if let Some(loc) = location(config, path)? {
             source.repo = loc.repo;
@@ -123,7 +123,7 @@ impl PlanSources {
     }
 }
 
-pub fn plan_source(config: &GlobalConfig, path: &Path, arch: &str) -> Result<PartSource> {
+pub fn plan_source(config: &GlobalConfig, path: &Path, arch: &str) -> Result<PackageSource> {
     PlanSources::default().resolve(config, path, arch)
 }
 

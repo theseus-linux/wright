@@ -6,12 +6,12 @@ use super::{
 use crate::error::{Result, WrightError};
 use rusqlite::{TransactionBehavior, params};
 
-pub struct PartUpgrade<'a> {
+pub struct PackageUpgrade<'a> {
     pub plan: RegisterPlan<'a>,
-    pub part_id: i64,
+    pub package_id: i64,
     pub name: String,
     pub hash: String,
-    pub source: super::PartSource,
+    pub source: super::PackageSource,
     pub deploy_scripts: Option<String>,
     pub files: Vec<FileEntry>,
     pub dependencies: Vec<Dependency>,
@@ -28,18 +28,18 @@ impl InstalledDb {
     pub async fn commit_upgrade(
         &self,
         history_id: i64,
-        upgrade: PartUpgrade<'_>,
+        upgrade: PackageUpgrade<'_>,
         on_commit: impl FnOnce() + Send + 'static,
     ) -> Result<()> {
         let register = plans::plan_writer(upgrade.plan)?;
-        let id = upgrade.part_id;
+        let id = upgrade.package_id;
         let source = upgrade.source.encode()?;
         self.write(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let plan_id = register(&tx)?;
             // Preserve the part identity, installed_at and installation origin.
             if tx.execute(
-                "UPDATE parts SET plan_id=?1, part_hash=?2, deploy_scripts=?3, part_source=?6
+                "UPDATE packages SET plan_id=?1, package_hash=?2, deploy_scripts=?3, package_source=?6
                  WHERE id=?4 AND name=?5",
                 params![plan_id, upgrade.hash, upgrade.deploy_scripts, id, upgrade.name, source],
             )? != 1 {
@@ -48,21 +48,21 @@ impl InstalledDb {
             for (path, owner, diverted) in upgrade.shadows {
                 tx.execute(
                     "INSERT INTO shadowed_files (path, original_owner_id, shadowed_by_id, diverted_to)
-                     VALUES (?1, (SELECT id FROM parts WHERE name=?2), ?3, ?4)",
+                     VALUES (?1, (SELECT id FROM packages WHERE name=?2), ?3, ?4)",
                     params![path, owner, id, diverted],
                 )?;
             }
-            tx.execute("DELETE FROM files WHERE part_id=?1", [id])?;
+            tx.execute("DELETE FROM files WHERE package_id=?1", [id])?;
             files::insert_file_rows(&tx, id, &upgrade.files)?;
-            tx.execute("DELETE FROM dependencies WHERE part_id=?1", [id])?;
+            tx.execute("DELETE FROM dependencies WHERE package_id=?1", [id])?;
             dependencies::insert_dependencies(&tx, id, &upgrade.dependencies)?;
-            tx.execute("DELETE FROM conflicts WHERE part_id=?1", [id])?;
+            tx.execute("DELETE FROM conflicts WHERE package_id=?1", [id])?;
             dependencies::insert_conflicts(&tx, id, &upgrade.conflicts)?;
-            tx.execute("DELETE FROM replaces WHERE part_id=?1", [id])?;
+            tx.execute("DELETE FROM replaces WHERE package_id=?1", [id])?;
             dependencies::insert_replaces(&tx, id, &upgrade.replaces)?;
 
             if tx.execute(
-                "UPDATE history SET status=?1 WHERE id=?2 AND action=?3 AND part_name=?4
+                "UPDATE history SET status=?1 WHERE id=?2 AND action=?3 AND package_name=?4
                  AND new_hash=?5 AND status=?6",
                 params![HistoryStatus::Completed, history_id, HistoryAction::Upgrade,
                         upgrade.name, upgrade.hash, HistoryStatus::Pending],
@@ -88,7 +88,7 @@ impl InstalledDb {
         let hash = hash.map(str::to_owned);
         self.read(move |conn| {
             let status: HistoryStatus = conn.query_row(
-                "SELECT status FROM history WHERE id=?1 AND action=?2 AND part_name=?3 AND new_hash IS ?4",
+                "SELECT status FROM history WHERE id=?1 AND action=?2 AND package_name=?3 AND new_hash IS ?4",
                 params![history_id, HistoryAction::Upgrade, name, hash],
                 |row| row.get(0),
             )?;

@@ -44,11 +44,11 @@ changes that cross crate boundaries:
 cargo test --workspace               # all unit + integration tests
 cargo test --test integration        # only tests/integration/
 cargo test build_test                # filter by test name substring
-cargo test -p wright-actions         # use cases, foundry, seal, and deploy
+cargo test -p wright-actions         # use cases, builder, package, and install
 cargo test -p wright-resolve         # target resolution and build waves
 cargo test -p wright-registry        # installed state and delivery transactions
 cargo test -p wright-sandbox         # namespace and OverlayFS mechanics
-cargo test -p wright-part            # archives and package validation
+cargo test -p wright-package         # archives and package validation
 cargo test -p wright-plan            # plan parsing and discovery
 cargo test -p wright-model           # domain values only
 cargo test --test doc_governance     # links, firewall, root whitelist, ADR frontmatter
@@ -97,16 +97,15 @@ Use [Conventional Commits](https://www.conventionalcommits.org/) with a
 module scope, matching existing history:
 
 ```
-feat(foundry): narrow shallow git fetch to the requested ref
+feat(builder): narrow shallow git fetch to the requested ref
 fix(build): stop full recompile on every rerun-if-changed miss
-docs: record ADR-0024 — work-directory source names
-chore(release): release version 5.3.10
+docs: record ADR-0091 — Wright 6.0 unified package model
+chore(release): release version 6.0.0
 ```
 
-Common scopes seen in history: `foundry`, `charge`, `part`, `launch`,
-`build`, `owner`, `database`, `transaction`, `release`. Pick the module
-the change lives in; omit the scope only for cross-cutting changes such
-as `docs:`.
+Common scopes: `builder`, `package`, `provision`, `build`, `install`,
+`registry`, `transaction`, `cli`, `release`. Pick the module the change
+lives in; omit the scope only for cross-cutting changes such as `docs:`.
 
 ## Pull request workflow
 

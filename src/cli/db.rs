@@ -19,7 +19,7 @@ Examples:
 #[command(
     long_about = "Manage the installed-state registry database (ADR-0043, ADR-0069).\n\n\
                   Subcommands cover registry recovery, consistent snapshots, restoration \
-                  from backup, and registering externally provided parts.",
+                  from backup, and registering externally provided packages.",
     after_help = WRIGHT_DB_AFTER_HELP
 )]
 pub struct DbArgs {
@@ -29,7 +29,7 @@ pub struct DbArgs {
 
 #[derive(Subcommand)]
 pub enum DbCommands {
-    /// Rebuild the registry index from sealed part archives in inventory
+    /// Rebuild the registry index from package archives in inventory
     Repair(DbRepairArgs),
 
     /// Write a consistent standalone snapshot of the registry database
@@ -38,7 +38,7 @@ pub enum DbCommands {
     /// Replace the registry database with a previously written snapshot
     Restore(DbRestoreArgs),
 
-    /// Mark a part as externally provided to satisfy dependency checks
+    /// Mark a package as externally provided to satisfy dependency checks
     Provide(DbProvideArgs),
 }
 
@@ -77,11 +77,11 @@ pub struct DbRestoreArgs {
 
 #[derive(Args)]
 pub struct DbProvideArgs {
-    /// Part name (omit if piping or using --file)
-    #[arg(value_name = "PART")]
+    /// Package name (omit if piping or using --file)
+    #[arg(value_name = "PACKAGE")]
     pub name: Option<String>,
 
-    /// Part version (omit if piping or using --file)
+    /// Package version (omit if piping or using --file)
     #[arg(value_name = "VERSION")]
     pub version: Option<String>,
 

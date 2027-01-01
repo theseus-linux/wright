@@ -298,7 +298,7 @@ pre_remove = "systemctl stop nginx 2>/dev/null || true"
 
 Hooks run on the live system, serially, blocking the install. Keep them fast. For operations that are inherently slow and single-threaded (e.g. `fmtutil-sys --all`, `texhash`, font cache generation), prefer running only the subset needed at install time and let the user invoke the full regeneration manually afterward.
 
-> **Note:** Plan-level hooks **do not run** during `wright launch`, as they are transaction-time hooks for a live system. Handle bootstrap provisioning in a folio `post-launch` hook, or use a folio `finalize` hook when the step must execute inside the target (bootloader, initramfs, fstab).
+> **Note:** Plan-level hooks **do not run** during `wright provision`, as they are transaction-time hooks for a live system. Handle bootstrap provisioning in a folio `post-provision` hook, or use a folio `finalize` hook when the step must execute inside the target (bootloader, initramfs, fstab).
 
 ## Choose an Output Mode
 
@@ -378,7 +378,7 @@ own `reason`.
 
 Wright uses a **Single-Source Staging, Multi-Target Slicing** architecture.
 Install all files to `${STAGING_DIR}` during the `staging` pipeline phase. On
-the host, that directory is `<forge_dir>/<name>-<version>/staging`; inside
+the host, that directory is `<work_dir>/<name>-<version>/staging`; inside
 isolation it is mounted at `/output`. After `staging` is complete, an implicit
 slicing engine processes the files based on the `[[output]]` definitions.
 
@@ -816,22 +816,22 @@ Follow this workflow to validate and test your new plan:
    ```
    This checks TOML syntax, field requirements, local plan existence, and referenced `plan:output` validity.
 
-2. **Execute a test build and seal**:
+2. **Execute a test build and package**:
    ```bash
-   wright build --seal myplan
+   wright build --package myplan
    ```
-   This executes source fetching, stage execution in isolation, output slicing (`Mold`), FHS validation, and archive sealing.
+   This executes source fetching, stage execution in isolation, output slicing (`Mold`), FHS validation, and archive packaging.
 
 3. **Inspect slicing errors (if any)**:
    If slicing fails due to unassigned or ambiguous files, inspect
-   `<forge_dir>/<name>-<version>/logs/slice-errors.log`:
+   `<work_dir>/<name>-<version>/logs/slice-errors.log`:
    ```bash
-   cat /var/tmp/wright/workshop/myplan-1.0/logs/slice-errors.log
+   cat /var/tmp/wright/work/myplan-1.0/logs/slice-errors.log
    ```
    Adjust `include`, `exclude`, or `[[discard]]` rules until all staged files are cleanly claimed.
 
 4. **Verify output packages**:
    ```bash
-   wright build --seal myplan
+   wright build --package myplan
    ```
-   Confirm that created `.wright.tar.zst` archives in `parts_dir/` contain the expected paths and metadata.
+   Confirm that created `.wright.tar.zst` archives in `packages_dir/` contain the expected paths and metadata.

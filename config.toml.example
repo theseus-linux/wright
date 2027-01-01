@@ -13,7 +13,7 @@
 # Defaults to the Wright executable’s architecture. Set explicitly for another target.
 # arch        = "aarch64"
 plans_dir     = "/var/lib/wright/repo"
-parts_dir     = "/var/lib/wright/parts"
+packages_dir  = "/var/lib/wright/packages"
 store_dir     = "/var/lib/wright/store"
 source_dir    = "/var/lib/wright/sources"
 db_path       = "/var/lib/wright/wright.db"
@@ -31,7 +31,7 @@ executors_dir = "/etc/wright/executors"
 # extra_plans_dirs = ["/opt/my-plans", "./plans"]
 
 [build]
-forge_dir         = "/var/tmp/wright/workshop"
+work_dir          = "/var/tmp/wright/work"
 default_isolation = "strict"
 ccache            = false
 
@@ -79,7 +79,7 @@ max_concurrent_downloads = 8
 # Recommended packaging default for end-user installations:
 #   Distribute a signed remote Git `plans` repository via a drop-in file under
 #   /etc/wright/repos.d/50-official.toml (see `packaging/50-official.toml.example`).
-#   Users synchronize plans with `wright sync` and build parts locally in Wright's
+#   Users synchronize plans with `wright sync` and build packages locally in Wright's
 #   sandbox (`wright install` / `wright upgrade`).
 #
 # Inline [[repos]] here (or in a `--config <path>` file) is also supported and
@@ -105,7 +105,7 @@ max_concurrent_downloads = 8
 # allowed_signers_file = "/etc/wright/trust/official.allowed_signers"
 # require_fast_forward = true
 
-# Optional / future: prebuilt binary parts source (opt-in; not required for
+# Optional / future: prebuilt binary packages source (opt-in; not required for
 # source-first plans distribution). See ADR-0084 (pinned) and ADR-0088 (TUF-v1
 # signed channel discovery). Prefer placing this in /etc/wright/conf.d/*.toml.
 #

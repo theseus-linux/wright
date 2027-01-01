@@ -70,7 +70,7 @@ Each `stages` entry records:
 
 Before skipping a full build, Wright checks the resolved `source_digest`,
 recomputes the stage chain and verifies the on-disk `staging/` tree against
-its recorded `output_manifest_hash`. A requested seal still runs after a hit.
+its recorded `output_manifest_hash`. A requested package step still runs after a hit.
 
 ## Layered stage deltas and the merged base
 

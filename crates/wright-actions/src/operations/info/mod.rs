@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 use wright_plan::manifest::{OutputConfig, PlanManifest};
-use wright_registry::database::{PartWithPlan, ReadOnlyDb};
+use wright_registry::database::{PackageWithPlan, ReadOnlyDb};
 
 use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
@@ -17,9 +17,9 @@ use crate::identify::{Identifier, ResolvedTarget};
 use crate::util::display::format_bytes;
 
 #[derive(Debug, Serialize)]
-struct PartInfoRecord {
+struct PackageInfoRecord {
     target: String,
-    part: String,
+    package: String,
     plan: String,
     installed: bool,
     version: String,
@@ -28,7 +28,7 @@ struct PartInfoRecord {
     arch: String,
     origin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<wright_registry::database::PartSource>,
+    source: Option<wright_registry::database::PackageSource>,
     installed_at: Option<String>,
     files: usize,
     size_bytes: u64,
@@ -74,7 +74,7 @@ pub async fn execute_info_overview(
                     }
                     found_in_db = true;
                 }
-                Err(WrightError::PartNotFound(_)) => {}
+                Err(WrightError::PackageNotFound(_)) => {}
                 Err(err) => return Err(err),
             }
         }
@@ -104,11 +104,14 @@ pub async fn execute_info_overview(
     Ok(())
 }
 
-async fn collect_installed_record(db: &ReadOnlyDb, part: &PartWithPlan) -> Result<PartInfoRecord> {
+async fn collect_installed_record(
+    db: &ReadOnlyDb,
+    part: &PackageWithPlan,
+) -> Result<PackageInfoRecord> {
     let files = db
         .get_files(part.id)
         .await
-        .map_err(|e| WrightError::context("failed to read part files", e))?;
+        .map_err(|e| WrightError::context("failed to read package files", e))?;
     let size_bytes: u64 = files
         .iter()
         .filter_map(|f| f.file_size)
@@ -146,9 +149,9 @@ async fn collect_installed_record(db: &ReadOnlyDb, part: &PartWithPlan) -> Resul
         format!("{}:{}", part.plan_name, part.name)
     };
 
-    Ok(PartInfoRecord {
+    Ok(PackageInfoRecord {
         target,
-        part: part.name.clone(),
+        package: part.name.clone(),
         plan: part.plan_name.clone(),
         installed: true,
         version: part.version.clone(),
@@ -156,7 +159,7 @@ async fn collect_installed_record(db: &ReadOnlyDb, part: &PartWithPlan) -> Resul
         epoch: part.epoch,
         arch: part.arch.clone(),
         origin: Some(part.origin.as_str().to_string()),
-        source: db.get_part_source(&part.name).await?,
+        source: db.get_package_source(&part.name).await?,
         installed_at: part.installed_at.clone(),
         files: files.len(),
         size_bytes,
@@ -169,7 +172,7 @@ async fn collect_installed_record(db: &ReadOnlyDb, part: &PartWithPlan) -> Resul
     })
 }
 
-fn collect_uninstalled_record(manifest: &PlanManifest) -> PartInfoRecord {
+fn collect_uninstalled_record(manifest: &PlanManifest) -> PackageInfoRecord {
     let mut deps = BTreeSet::new();
     for dep in &manifest.build_deps {
         deps.insert(dep.clone());
@@ -196,9 +199,9 @@ fn collect_uninstalled_record(manifest: &PlanManifest) -> PartInfoRecord {
         Some(manifest.metadata.description.clone())
     };
 
-    PartInfoRecord {
+    PackageInfoRecord {
         target: manifest.metadata.name.clone(),
-        part: manifest.metadata.name.clone(),
+        package: manifest.metadata.name.clone(),
         plan: manifest.metadata.name.clone(),
         installed: false,
         version: manifest
@@ -223,7 +226,7 @@ fn collect_uninstalled_record(manifest: &PlanManifest) -> PartInfoRecord {
     }
 }
 
-fn render_record(record: &PartInfoRecord) {
+fn render_record(record: &PackageInfoRecord) {
     let ver = if record.epoch > 0 {
         format!("{}:{}-{}", record.epoch, record.version, record.release)
     } else {
@@ -239,7 +242,7 @@ fn render_record(record: &PartInfoRecord) {
     };
 
     crate::outln!("{:<10}  {}", "target", record.target);
-    if record.plan != record.part {
+    if record.plan != record.package {
         crate::outln!("{:<10}  {}", "plan", record.plan);
     }
     crate::outln!("{:<10}  {} ({})", "version", ver, record.arch);
@@ -298,7 +301,7 @@ fn render_record(record: &PartInfoRecord) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_registry::database::{FileEntry, FileType, InstalledDb, NewPart, NewPlan};
+    use wright_registry::database::{FileEntry, FileType, InstalledDb, NewPackage, NewPlan};
 
     #[tokio::test]
     async fn info_overview_renders_installed_plan_and_output() {
@@ -313,8 +316,8 @@ mod tests {
             })
             .await
             .unwrap();
-        let part_id = db
-            .insert_part(NewPart {
+        let package_id = db
+            .insert_package(NewPackage {
                 name: "zlib",
                 plan_id,
                 ..Default::default()
@@ -322,7 +325,7 @@ mod tests {
             .await
             .unwrap();
         db.insert_files(
-            part_id,
+            package_id,
             &[FileEntry {
                 path: "/usr/lib/libz.so.1".to_string(),
                 file_hash: None,

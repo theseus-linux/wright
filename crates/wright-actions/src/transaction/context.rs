@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::error::Result;
 use crate::transaction::fs_tx::{FsIntent, FsTransaction};
 use wright_registry::database::{
-    HistoryAction, HistoryStatus, InstalledDb, PartUpgrade, SessionContext,
+    HistoryAction, HistoryStatus, InstalledDb, PackageUpgrade, SessionContext,
 };
 
 /// A filesystem transaction bound to a pending history row.
@@ -20,18 +20,18 @@ pub struct TransactionContext<'a> {
     db: &'a InstalledDb,
     fs: Option<FsTransaction>,
     tx_id: i64,
-    part_name: String,
+    package_name: String,
     finalized: bool,
 }
 
 impl<'a> TransactionContext<'a> {
-    /// Begin a transaction for `part_name`, labelled with its history row id
+    /// Begin a transaction for `package_name`, labelled with its history row id
     /// so the journal directory is unique per operation.
     pub async fn begin(
         db: &'a InstalledDb,
         root_dir: &Path,
         action: HistoryAction,
-        part_name: &str,
+        package_name: &str,
         old_version: Option<&str>,
         new_version: Option<&str>,
         session: SessionContext,
@@ -42,7 +42,7 @@ impl<'a> TransactionContext<'a> {
             .record_history(
                 &session.id,
                 &session.command,
-                part_name,
+                package_name,
                 action,
                 old_version,
                 new_version,
@@ -54,12 +54,12 @@ impl<'a> TransactionContext<'a> {
             .await?;
 
         let intent = match action {
-            HistoryAction::Install => FsIntent::install(part_name, new_hash),
-            HistoryAction::Upgrade => FsIntent::upgrade(part_name, new_hash),
+            HistoryAction::Install => FsIntent::install(package_name, new_hash),
+            HistoryAction::Upgrade => FsIntent::upgrade(package_name, new_hash),
             // A rollback reverts toward the old hash, like a removal of the
             // new state; recovery compares against `old_hash`.
             HistoryAction::Remove | HistoryAction::Rollback => {
-                FsIntent::remove(part_name, old_hash)
+                FsIntent::remove(package_name, old_hash)
             }
         };
         let fs = if matches!(action, HistoryAction::Upgrade) {
@@ -72,7 +72,7 @@ impl<'a> TransactionContext<'a> {
             db,
             fs: Some(fs),
             tx_id,
-            part_name: part_name.to_string(),
+            package_name: package_name.to_string(),
             finalized: false,
         })
     }
@@ -81,7 +81,7 @@ impl<'a> TransactionContext<'a> {
         self.fs.as_mut().expect("active transaction")
     }
 
-    pub(super) async fn commit_upgrade(mut self, upgrade: PartUpgrade<'_>) -> Result<()> {
+    pub(super) async fn commit_upgrade(mut self, upgrade: PackageUpgrade<'_>) -> Result<()> {
         self.fs().sync_upgrade()?;
         let mut fs = self.fs.take().expect("active transaction");
         self.finalized = true;
@@ -117,8 +117,8 @@ impl<'a> TransactionContext<'a> {
         Ok(())
     }
 
-    pub fn part_name(&self) -> &str {
-        &self.part_name
+    pub fn package_name(&self) -> &str {
+        &self.package_name
     }
 
     pub fn db(&self) -> &InstalledDb {
@@ -134,7 +134,7 @@ impl<'a> Drop for TransactionContext<'a> {
         if !self.finalized {
             tracing::warn!(
                 event = "transaction.dropped_unfinalized",
-                part_name = %self.part_name,
+                package_name = %self.package_name,
                 "Transaction dropped without commit/rollback; filesystem restored, history left pending"
             );
         }

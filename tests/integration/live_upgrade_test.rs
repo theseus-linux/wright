@@ -8,7 +8,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use wright::database::{InstalledDb, SessionContext};
-use wright::part::archive;
+use wright::package::archive;
 use wright::plan::manifest::PlanManifest;
 use wright::transaction;
 
@@ -38,7 +38,7 @@ script = "true"
     fs::set_permissions(lib.join(LOADER), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(lib.join(LIBRARY), format!("library-{release}")).unwrap();
     symlink(target, lib.join(ALIAS)).unwrap();
-    archive::create_part(stage.path(), &manifest, archives, None).unwrap()
+    archive::create_package(stage.path(), &manifest, archives, None).unwrap()
 }
 
 fn watch_directory(dir: &Path) -> File {
@@ -116,7 +116,7 @@ async fn upgrade_replaces_live_files_and_symlink_without_a_gap() {
         id: "live".into(),
         command: "test".into(),
     };
-    transaction::deploy_part(
+    transaction::install_package(
         &db,
         &old,
         root.path(),
@@ -130,7 +130,7 @@ async fn upgrade_replaces_live_files_and_symlink_without_a_gap() {
     let lib = root.path().join("usr/lib");
     let mut running = File::open(lib.join(ALIAS)).unwrap();
     let watch = watch_directory(&lib);
-    transaction::upgrade_part(&db, &new, root.path(), false, false, session, ledger.path())
+    transaction::upgrade_package(&db, &new, root.path(), false, false, session, ledger.path())
         .await
         .unwrap();
     assert_continuous_replacement(watch);

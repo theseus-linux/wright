@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
-use wright_part::archive;
-use wright_part::store::ResolvedPartVersioned;
+use wright_package::archive;
+use wright_package::store::ResolvedPackageVersioned;
 
 /// One `wright clean` invocation. A struct rather than a positional bool list
 /// so each location's predicate stays legible at the call site and adding a
@@ -103,9 +103,9 @@ pub async fn execute_clean(
     let mut workspaces = Vec::<PathBuf>::new();
     if all || (!stale && !store && !sources && !ledger) {
         if manifests.is_empty() {
-            workspaces = matching_entries(&config.build.forge_dir, |path, _name| path.is_dir())?;
+            workspaces = matching_entries(&config.build.work_dir, |path, _name| path.is_dir())?;
         } else {
-            let foundry = crate::foundry::Foundry::new(config.clone());
+            let foundry = crate::builder::Builder::new(config.clone());
             for manifest in &manifests {
                 let build_root = foundry.build_root(manifest)?;
                 if build_root.exists() {
@@ -116,9 +116,9 @@ pub async fn execute_clean(
     }
 
     let archive_files = if stale {
-        stale_archives(&config.general.parts_dir, &plan_names)?
+        stale_archives(&config.general.packages_dir, &plan_names)?
     } else if archives {
-        matching_part_archives(&config.general.parts_dir, &plan_names)?
+        matching_part_archives(&config.general.packages_dir, &plan_names)?
     } else {
         Vec::new()
     };
@@ -130,7 +130,7 @@ pub async fn execute_clean(
     };
 
     let store_files = if store {
-        reclaimable_store_entries(&config.general.store_dir, &config.general.parts_dir)
+        reclaimable_store_entries(&config.general.store_dir, &config.general.packages_dir)
     } else {
         Vec::new()
     };
@@ -160,7 +160,7 @@ pub async fn execute_clean(
             Some(super::cache_purge::plan_entries(
                 config,
                 db_path,
-                &config.general.parts_dir,
+                &config.general.packages_dir,
                 selections,
             )?)
         }
@@ -222,18 +222,18 @@ pub async fn execute_clean(
         crate::cli_action!("clean", "build workspaces for {target}");
         freed += freed_bytes(workspaces.iter());
         for path in &workspaces {
-            // Mount-aware deletion, identical to `Foundry::clean`.
-            crate::foundry::layers::force_clean_dir(path).await?;
+            // Mount-aware deletion, identical to `Builder::clean`.
+            crate::builder::layers::force_clean_dir(path).await?;
         }
     }
 
     if !archive_files.is_empty() {
-        crate::cli_action!("clean", "part archives for {target}");
+        crate::cli_action!("clean", "package archives for {target}");
         freed += freed_bytes(archive_files.iter());
         for path in &archive_files {
             remove_entry(path)?;
         }
-        remove_emptied_plan_dirs(&config.general.parts_dir, &plan_names)?;
+        remove_emptied_plan_dirs(&config.general.packages_dir, &plan_names)?;
     }
 
     if !log_files.is_empty() {
@@ -251,7 +251,7 @@ pub async fn execute_clean(
     if let Some(plan) = &cache_plan {
         crate::cli_action!(
             "clean",
-            "cached sources and CAS store entries ({} reclaimed)",
+            "cached sources and build cache entries ({} reclaimed)",
             crate::util::display::format_bytes(plan.reclaimed())
         );
         freed += plan.reclaimed();
@@ -325,19 +325,19 @@ struct StoreEntry {
     path: PathBuf,
 }
 
-/// Store entries whose inode is shared with no live `parts_dir` file.
+/// Store entries whose inode is shared with no live `packages_dir` file.
 ///
-/// The CAS store is a pure rebuild cache; a `parts_dir` archive is the copy
+/// The CAS store is a pure rebuild cache; a `packages_dir` archive is the copy
 /// that matters. An entry hard-linked to a live archive frees nothing when
 /// removed, so it is left alone. An entry whose inode survives only in the
 /// store is an orphaned cache copy. Exact reclaimed bytes are computed by
 /// [`reclaimed_bytes`] when the selection is planned.
-fn reclaimable_store_entries(store_dir: &Path, parts_dir: &Path) -> Vec<StoreEntry> {
+fn reclaimable_store_entries(store_dir: &Path, packages_dir: &Path) -> Vec<StoreEntry> {
     if !store_dir.exists() {
         return Vec::new();
     }
 
-    let live = live_inodes(parts_dir);
+    let live = live_inodes(packages_dir);
 
     let mut selected = Vec::new();
     for entry in walkdir::WalkDir::new(store_dir).into_iter().flatten() {
@@ -360,7 +360,7 @@ fn reclaimable_store_entries(store_dir: &Path, parts_dir: &Path) -> Vec<StoreEnt
 
 /// Inodes of every file under `directory` (empty when the directory does not
 /// exist). Used to decide whether removing a cache entry frees real space: a
-/// CAS entry hard-linked to a live `parts_dir` archive frees nothing.
+/// CAS entry hard-linked to a live `packages_dir` archive frees nothing.
 pub(crate) fn live_inodes(directory: &Path) -> HashSet<(u64, u64)> {
     let mut live = HashSet::new();
     if !directory.exists() {
@@ -379,11 +379,11 @@ pub(crate) fn live_inodes(directory: &Path) -> HashSet<(u64, u64)> {
 /// Bytes that removing `entries` would actually free.
 ///
 /// Files are walked (directories recurse), each inode is counted once, and
-/// inodes still referenced from `parts_dir` are ignored — unlinking a hard link
+/// inodes still referenced from `packages_dir` are ignored — unlinking a hard link
 /// to a live archive frees no space. This is the honest figure for a purge
 /// preview and for `clean --store`.
-pub(crate) fn reclaimed_bytes(entries: &[PathBuf], parts_dir: &Path) -> u64 {
-    let live = live_inodes(parts_dir);
+pub(crate) fn reclaimed_bytes(entries: &[PathBuf], packages_dir: &Path) -> u64 {
+    let live = live_inodes(packages_dir);
     let mut counted: HashSet<(u64, u64)> = HashSet::new();
     let mut bytes = 0u64;
     for entry in entries {
@@ -552,18 +552,18 @@ fn excess_snapshots(dir: &Path, keep: usize) -> Result<Vec<PathBuf>> {
 
 /// Archive files superseded by a newer version of the same (plan, output,
 /// architecture) tuple. When `plan_names` is non-empty, only those plans are considered.
-/// Identity comes from `.PARTINFO`, so unrelated plans shipping same-named
+/// Identity comes from `.PKGINFO`, so unrelated plans shipping same-named
 /// outputs never obsolete each other's archives.
-pub(crate) fn stale_archives(parts_dir: &Path, plan_names: &[&str]) -> Result<Vec<PathBuf>> {
-    if !parts_dir.exists() {
+pub(crate) fn stale_archives(packages_dir: &Path, plan_names: &[&str]) -> Result<Vec<PathBuf>> {
+    if !packages_dir.exists() {
         return Ok(Vec::new());
     }
-    validate_cleanup_root(parts_dir)?;
+    validate_cleanup_root(packages_dir)?;
 
-    let mut parts_by_name: HashMap<_, Vec<ResolvedPartVersioned>> = HashMap::new();
+    let mut parts_by_name: HashMap<_, Vec<ResolvedPackageVersioned>> = HashMap::new();
     // Recurse: current archives live in per-plan subdirectories, older
     // ones flat at the top level.
-    for entry in walkdir::WalkDir::new(parts_dir).into_iter().flatten() {
+    for entry in walkdir::WalkDir::new(packages_dir).into_iter().flatten() {
         let path = entry.path();
         if !path
             .file_name()
@@ -572,13 +572,13 @@ pub(crate) fn stale_archives(parts_dir: &Path, plan_names: &[&str]) -> Result<Ve
         {
             continue;
         }
-        let Ok(info) = archive::read_partinfo(path) else {
+        let Ok(info) = archive::read_pkginfo(path) else {
             continue;
         };
         if !plan_names.is_empty() && !plan_names.contains(&info.plan.name.as_str()) {
             continue;
         }
-        let versioned = ResolvedPartVersioned {
+        let versioned = ResolvedPackageVersioned {
             name: info.name.clone(),
             plan_name: info.plan.name.clone(),
             version: info.plan.version,
@@ -611,14 +611,14 @@ pub(crate) fn stale_archives(parts_dir: &Path, plan_names: &[&str]) -> Result<Ve
 /// flat at the top level, so the walk recurses. Matching is by originating
 /// plan only — an output that merely shares the plan's name belongs to
 /// another plan and must survive.
-fn matching_part_archives(parts_dir: &Path, plan_names: &[&str]) -> Result<Vec<PathBuf>> {
-    if !parts_dir.exists() {
+fn matching_part_archives(packages_dir: &Path, plan_names: &[&str]) -> Result<Vec<PathBuf>> {
+    if !packages_dir.exists() {
         return Ok(Vec::new());
     }
-    validate_cleanup_root(parts_dir)?;
+    validate_cleanup_root(packages_dir)?;
 
     let mut matches = Vec::<PathBuf>::new();
-    for entry in walkdir::WalkDir::new(parts_dir).into_iter().flatten() {
+    for entry in walkdir::WalkDir::new(packages_dir).into_iter().flatten() {
         let path = entry.path();
         let is_archive = path
             .file_name()
@@ -628,7 +628,7 @@ fn matching_part_archives(parts_dir: &Path, plan_names: &[&str]) -> Result<Vec<P
             continue;
         }
         let belongs = plan_names.is_empty()
-            || archive::read_partinfo(path)
+            || archive::read_pkginfo(path)
                 .is_ok_and(|info| plan_names.iter().any(|plan| info.plan.name == *plan));
         if belongs {
             matches.push(path.to_path_buf());
@@ -640,9 +640,9 @@ fn matching_part_archives(parts_dir: &Path, plan_names: &[&str]) -> Result<Vec<P
 
 /// Drop plan subdirectories an archive deletion just emptied (`remove_dir`
 /// refuses non-empty directories, so foreign content is safe).
-fn remove_emptied_plan_dirs(parts_dir: &Path, plan_names: &[&str]) -> Result<()> {
-    for entry in std::fs::read_dir(parts_dir).map_err(|error| io_error(parts_dir, error))? {
-        let entry = entry.map_err(|error| io_error(parts_dir, error))?;
+fn remove_emptied_plan_dirs(packages_dir: &Path, plan_names: &[&str]) -> Result<()> {
+    for entry in std::fs::read_dir(packages_dir).map_err(|error| io_error(packages_dir, error))? {
+        let entry = entry.map_err(|error| io_error(packages_dir, error))?;
         let path = entry.path();
         let name = entry.file_name();
         let targeted =
@@ -717,17 +717,19 @@ pub(crate) fn io_error(path: &Path, error: std::io::Error) -> WrightError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_part::archive::{PartHooks, PartSpec, PlanMetadata, Provenance, write_part};
+    use wright_package::archive::{
+        PackageHooks, PackageSpec, PlanMetadata, Provenance, write_package,
+    };
 
     /// Seal a `prism-<version>` archive for `plan` into the plan's
-    /// subdirectory of `parts_dir`, mirroring the current layout.
-    fn seal_prism(parts_dir: &std::path::Path, plan: &str, version: &str) -> PathBuf {
+    /// subdirectory of `packages_dir`, mirroring the current layout.
+    fn seal_prism(packages_dir: &std::path::Path, plan: &str, version: &str) -> PathBuf {
         let staging = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(staging.path().join("usr/lib")).unwrap();
         std::fs::write(staging.path().join("usr/lib/prism"), plan).unwrap();
-        let output_dir = parts_dir.join(plan);
+        let output_dir = packages_dir.join(plan);
         std::fs::create_dir_all(&output_dir).unwrap();
-        let spec = PartSpec {
+        let spec = PackageSpec {
             archive_name: format!("prism-{version}-1-x86_64.wright.tar.zst"),
             name: "prism".to_string(),
             runtime_deps: Vec::new(),
@@ -751,24 +753,24 @@ mod tests {
             },
             plan_source: None,
             build_info: None,
-            hooks: PartHooks::default(),
+            hooks: PackageHooks::default(),
         };
-        write_part(staging.path(), &spec, &output_dir).unwrap()
+        write_package(staging.path(), &spec, &output_dir).unwrap()
     }
 
-    fn test_config(parts_dir: PathBuf) -> GlobalConfig {
-        let root = parts_dir
+    fn test_config(packages_dir: PathBuf) -> GlobalConfig {
+        let root = packages_dir
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
         let mut config = GlobalConfig::default();
-        config.general.parts_dir = parts_dir;
+        config.general.packages_dir = packages_dir;
         config.general.source_dir = root.join("sources");
         config.general.store_dir = root.join("store");
         config.general.logs_dir = root.join("logs");
         config.general.ledger_dir = root.join("ledger");
         config.general.db_path = root.join("wright.db");
-        config.build.forge_dir = root.join("forge");
+        config.build.work_dir = root.join("forge");
         config
     }
 
@@ -784,19 +786,19 @@ mod tests {
     #[tokio::test]
     async fn stale_keeps_newest_per_plan_not_per_name() {
         let tmp = tempfile::tempdir().unwrap();
-        let parts_dir = tmp.path().join("parts");
-        std::fs::create_dir(&parts_dir).unwrap();
+        let packages_dir = tmp.path().join("parts");
+        std::fs::create_dir(&packages_dir).unwrap();
 
         // Two plans ship a same-named output: plan "a" has an old and a
         // new build, plan "b" has only an old build. Stale cleaning must
         // drop a's old build without touching b's only archive.
-        let a_old = seal_prism(&parts_dir, "a", "1.0.0");
-        let a_new = seal_prism(&parts_dir, "a", "2.0.0");
-        let b_only = seal_prism(&parts_dir, "b", "1.0.0");
+        let a_old = seal_prism(&packages_dir, "a", "1.0.0");
+        let a_new = seal_prism(&packages_dir, "a", "2.0.0");
+        let b_only = seal_prism(&packages_dir, "b", "1.0.0");
 
         execute_clean(
             request(&[], true, false),
-            &test_config(parts_dir),
+            &test_config(packages_dir),
             &tmp.path().join("wright.db"),
         )
         .await
@@ -813,15 +815,15 @@ mod tests {
     #[tokio::test]
     async fn dry_run_removes_nothing() {
         let tmp = tempfile::tempdir().unwrap();
-        let parts_dir = tmp.path().join("parts");
-        std::fs::create_dir(&parts_dir).unwrap();
+        let packages_dir = tmp.path().join("parts");
+        std::fs::create_dir(&packages_dir).unwrap();
 
-        let a_old = seal_prism(&parts_dir, "a", "1.0.0");
-        let a_new = seal_prism(&parts_dir, "a", "2.0.0");
+        let a_old = seal_prism(&packages_dir, "a", "1.0.0");
+        let a_new = seal_prism(&packages_dir, "a", "2.0.0");
 
         execute_clean(
             request(&[], true, true),
-            &test_config(parts_dir),
+            &test_config(packages_dir),
             &tmp.path().join("wright.db"),
         )
         .await
@@ -834,8 +836,8 @@ mod tests {
     #[tokio::test]
     async fn stale_filters_to_named_plans() {
         let tmp = tempfile::tempdir().unwrap();
-        let parts_dir = tmp.path().join("parts");
-        std::fs::create_dir(&parts_dir).unwrap();
+        let packages_dir = tmp.path().join("parts");
+        std::fs::create_dir(&packages_dir).unwrap();
 
         // Plan directories double as clean targets (`load_manifest` accepts
         // a directory containing plan.toml).
@@ -848,12 +850,12 @@ mod tests {
         )
         .unwrap();
 
-        let a_old = seal_prism(&parts_dir, "a", "1.0.0");
-        let a_new = seal_prism(&parts_dir, "a", "2.0.0");
-        let b_old = seal_prism(&parts_dir, "b", "1.0.0");
-        let b_new = seal_prism(&parts_dir, "b", "2.0.0");
+        let a_old = seal_prism(&packages_dir, "a", "1.0.0");
+        let a_new = seal_prism(&packages_dir, "a", "2.0.0");
+        let b_old = seal_prism(&packages_dir, "b", "1.0.0");
+        let b_new = seal_prism(&packages_dir, "b", "2.0.0");
 
-        let mut config = test_config(parts_dir);
+        let mut config = test_config(packages_dir);
         config.general.plans_dir = plans_dir;
         let target = plan_a.to_string_lossy().into_owned();
         execute_clean(

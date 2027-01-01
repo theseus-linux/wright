@@ -9,9 +9,9 @@ see [ADR-0068](../adr/0068-compact-ledger-and-live-deck-cli.md) and
 | Surface | What | Where |
 |---------|------|-------|
 | Append-only completion ledger | Column-12 aligned completed macro events, previews, and `warning:` / `error:` messages | stderr |
-| Ephemeral Live Deck | Height-capped transient bottom block for in-flight `fetch` / `build` / `seal` / `deploy` workers | bottom of terminal (stderr) |
+| Ephemeral Live Deck | Height-capped transient bottom block for in-flight `fetch` / `build` / `package` / `install` workers | bottom of terminal (stderr) |
 | Diagnostic file log | Structured JSON, full event/field context | `<logs_dir>/wright.log.YYYY-MM-DD` |
-| Build tool log | Per-stage stdout/stderr from build commands (`make`, etc.) | `<forge_dir>/<plan>-<version>/logs/<stage>.log` |
+| Build tool log | Per-stage stdout/stderr from build commands (`make`, etc.) | `<work_dir>/<plan>-<version>/logs/<stage>.log` |
 
 When stderr is not a TTY, the Live Deck is disabled: Wright writes a plain
 real-time macro lifecycle stream without carriage returns or ANSI cursor
@@ -59,7 +59,7 @@ these fields out of Display text.
 
 ## Build Tool Logs
 
-Per-stage logs land at `<forge_dir>/<plan>-<version>/logs/<stage>.log`:
+Per-stage logs land at `<work_dir>/<plan>-<version>/logs/<stage>.log`:
 
 | Stage | File |
 |-------|------|
@@ -83,8 +83,8 @@ and Live Deck) read them; the file layer logs them all.
 | `verb` | string | Drives the column-12 ledger verb and Live Deck stage label |
 | `target` | string | The thing being acted on (plan, file, batch) — span field rendered on the Live Deck |
 | `plan_name` | string | Plan scope |
-| `stage_name` | string | Forge stage |
-| `event` | string | Stable event slug for aggregation (e.g. `forge.started`) |
+| `stage_name` | string | Build stage |
+| `event` | string | Stable event slug for aggregation (e.g. `build.started`) |
 | `error` | display | Underlying error — folded into the body on WARN/ERROR levels |
 | `finding` | bool | Marks the immediate per-task one-line error; all other ERROR events are file-log only |
 | `diagnostic` | string | Full ANSI-free fatal diagnostic block on `command.diagnostic` |

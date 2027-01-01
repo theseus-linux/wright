@@ -31,7 +31,7 @@ a higher layer may depend on lower layers, never the reverse.
 │   `wright-lock`       advisory cross-process file locks              │
 │   `wright-sandbox`    namespaces, OverlayFS, resource limits         │
 │   `wright-config`     configuration schemas and loaders              │
-│   `wright-part`       archives, folios, stores, FHS/ELF validation   │
+│   `wright-package`       archives, folios, stores, FHS/ELF validation   │
 │   `wright-plan`       manifest parsing, linting, and discovery       │
 ├──────────────────────────────────────────────────────────────────────┤
 │ Layer 1: Shared values                                               │
@@ -47,7 +47,7 @@ The actual internal edges are:
 | `wright-actions` | `wright-{cache,config,ledger,lock,model,part,plan,registry,resolve,sandbox}` |
 | `wright-resolve` | `wright-{config,model,part,plan,registry}` |
 | `wright-registry` | `wright-lock` |
-| `wright-part`, `wright-plan`, `wright-config`, `wright-sandbox` | `wright-model` |
+| `wright-package`, `wright-plan`, `wright-config`, `wright-sandbox` | `wright-model` |
 | `wright-cache`, `wright-ledger`, `wright-lock`, `wright-model` | nothing internal |
 
 Cargo rejects cycles, but it permits an edge that inverts a layer. Adding such an edge is an
@@ -99,9 +99,9 @@ and [ADR-0080](../../adr/0080-strict-repository-lint.md).
 
 ### 2.5 Archives Are Inventory, Not Cache
 
-- **Rule**: sealed `.wright.tar.zst` archives in `parts_dir` are installable inventory and
+- **Rule**: packaged `.wright.tar.zst` archives in `packages_dir` are installable inventory and
   the rollback copy. They are not a build-reuse cache and are never deleted by a cache purge.
-- **Mechanism**: reuse is decided by the charge marker (`SourceDigest`) and the CAS, not by
+- **Mechanism**: reuse is decided by the fetch marker (`SourceDigest`) and the CAS, not by
   the presence of an archive. See [ADR-0043](../../adr/0043-registry-as-derived-index-and-maintenance-surface.md),
   [ADR-0054](../../adr/0054-content-addressed-source-identity.md), and
   [ADR-0057](../../adr/0057-transactional-cold-purge-and-trust-boundary.md).
@@ -110,9 +110,9 @@ and [ADR-0080](../../adr/0080-strict-repository-lint.md).
 
 - **Rule**: every cache key and the audit provenance derive from the same source-hashing
   code. A second implementation of "what do this plan's sources hash to" must not exist.
-- **Mechanism**: `wright-actions`'s charge identity produces both the `SourceDigest` used by
+- **Mechanism**: `wright-actions`'s fetch identity (`builder::fetch::identity`) produces both the `SourceDigest` used by
   the marker, build key, and checkpoint chain, and the provenance lines written to
-  `.PARTINFO`. See [`[INV-SRC-01]`](invariants.md) and
+  `.PKGINFO`. See [`[INV-SRC-01]`](invariants.md) and
   [ADR-0055](../../adr/0055-plan-drift-covers-bundled-sources.md).
 
 ### 2.7 Target-Rooted State Is Explicit

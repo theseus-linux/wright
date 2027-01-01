@@ -6,17 +6,17 @@ pub enum StateError {
     #[error("database error: {0}")]
     DatabaseError(String),
 
-    #[error("deploy error: {0}")]
-    DeployError(String),
+    #[error("install error: {0}")]
+    InstallError(String),
 
     #[error("access denied: {0}. (hint: try running with sudo)")]
     AccessDenied(String),
 
-    #[error("part not found: {0}")]
-    PartNotFound(String),
+    #[error("package not found: {0}")]
+    PackageNotFound(String),
 
-    #[error("part already deployed: {0}")]
-    PartAlreadyInstalled(String),
+    #[error("package already installed: {0}")]
+    PackageAlreadyInstalled(String),
 
     #[error("SQLite error: {0}")]
     SqliteError(#[from] rusqlite::Error),

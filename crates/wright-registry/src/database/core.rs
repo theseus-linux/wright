@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use wright_lock::{LockIdentity, LockMode, ProcessLock};
 
-pub(super) const PART_COLUMNS: &str =
-    "id, name, plan_id, installed_at, part_hash, deploy_scripts, origin";
+pub(super) const PACKAGE_COLUMNS: &str =
+    "id, name, plan_id, installed_at, package_hash, deploy_scripts, origin";
 
 const READER_POOL_CAPACITY: usize = 32;
 
@@ -165,9 +165,7 @@ impl ReadOnlyDb {
                 let version: u32 = conn
                     .query_row("PRAGMA user_version", [], |r| r.get(0))
                     .map_err(|e| WrightError::context("failed to read schema version", e))?;
-                // v21 only adds nullable delivery provenance. Read v20
-                // without modifying it until the next writer migrates it.
-                if version < CURRENT_DB_VERSION && version != 20 {
+                if version != CURRENT_DB_VERSION {
                     return Err(WrightError::DatabaseError(format!(
                         "database schema is v{version}, but this wright expects v{CURRENT_DB_VERSION} \
                          (hint: a write command such as `wright install` will migrate it)"

@@ -1,20 +1,21 @@
 # Local Part Inventory
 
-Wright stores built parts as `.wright.tar.zst` archives in `parts_dir` (default: `/var/lib/wright/parts`). There is no separate index or catalogue database.
+Wright stores built parts as `.wright.tar.zst` archives in `packages_dir` (default: `/var/lib/wright/packages`). There is no separate index or catalogue database.
 
 ## Current Model
 
-- `wright build --seal` builds plans into staging directories (`source/`, `target/`, and `staging/`), then seals outputs into `.wright.tar.zst` archives in `parts_dir`
-- Archives seal under a per-plan subdirectory, `parts_dir/<plan>/<output>-<version>-<release>-<arch>.wright.tar.zst` (ADR-0034): several plans may declare the same output name, and the directory keeps their artifacts distinct. Store scans are recursive and identity always comes from `.PARTINFO`, so flat archives sealed before ADR-0034 remain readable
-- `wright install --no-build` resolves plan names to expected archives in `parts_dir` and deploys them without forging
-- `wright install <archive.wright.tar.zst>` reads explicit archive paths and their `.PARTINFO` metadata directly
+- `wright build --package` builds plans into staging directories (`source/`, `target/`, and `staging/`), then packages outputs into `.wright.tar.zst` archives in `packages_dir` (or into a standalone `--package-set` directory with a format-1 `manifest.json`)
+- Archives package under a per-plan subdirectory, `packages_dir/<plan>/<output>-<version>-<release>-<arch>.wright.tar.zst` (ADR-0034): several plans may declare the same output name, and the directory keeps their artifacts distinct. Store scans are recursive and identity always comes from `.PKGINFO`, so flat archives sealed before ADR-0034 remain readable
+- `wright install --package-set <DIR>` verifies exact sizes, SHA-256 digests, and `.PKGINFO` metadata before installing those exact archives without consulting `packages_dir`
+- `wright install --no-build` resolves plan names to expected archives in `packages_dir` and installs them without building
+- `wright install <archive.wright.tar.zst>` reads explicit archive paths and their `.PKGINFO` metadata directly
 - Direct archive installs reject mixed-revision archives from the same plan in one batch and reject plan revision changes that would leave installed outputs from the old revision
-- `wright install` performs the full lifecycle: fetch, build, seal, and deploy in one command
+- `wright install` performs the full lifecycle: fetch, build, package, and install in one command
 
 The inventory is the source of truth for what exists. The registry
 (`wright.db`) is a **derived index** over it: part identity, file ownership,
 dependencies, conflicts, and replaces are all reconstructible from the
-archives' `.PARTINFO`/`.FILELIST`. When the registry is damaged,
+archives' `.PKGINFO`/`.FILELIST`. When the registry is damaged,
 `wright db repair` rebuilds it from this directory without
 rebuilding anything (ADR-0043).
 
@@ -29,8 +30,8 @@ active directory. Part inventory cleanup does not manage these checkouts.
 ## Quick Start
 
 ```bash
-wright build --seal curl
-sudo wright install --no-build curl
+wright build --package --package-set ./release curl
+sudo wright install --package-set ./release
 ```
 
 Or use `wright install` for plan-driven maintenance:
@@ -45,17 +46,17 @@ Every `.wright.tar.zst` carries metadata files at the archive root:
 
 | File | Contents |
 |------|----------|
-| `.PARTINFO` | TOML part metadata (sections below) |
+| `.PKGINFO` | TOML part metadata (sections below) |
 | `.FILELIST` | one absolute installed path per line |
 | `.HOOKS` | deploy hooks in TOML (optional; only when the plan declares hooks) |
 | `.PLANSRC` | exact `plan.toml` text the part was sealed from (optional; absent on parts sealed before ADR-0033 or from string-parsed manifests) |
 | `.BUILDINFO` | sealing-host platform audit in TOML: `wright_version` plus `hostname`, `os`, `kernel`, `arch`, `cpu_model`, `cpu_cores`, `memory_bytes`, full `cpu_flags` (optional; absent on parts sealed before ADR-0041) |
 
-### `.PARTINFO` sections
+### `.PKGINFO` sections
 
 | Section | Fields | Presence |
 |---------|--------|----------|
-| `[part]` | `name`, `build_date`, `packager`, `runtime_deps` | always |
+| `[package]` | `name`, `build_date`, `packager`, `runtime_deps` | always |
 | `[relations]` | `replaces`, `conflicts` | only when declared |
 | `[backup]` | `files` | only when declared |
 | `[plan]` | `name`, `version`, `release`, `epoch`, `arch` | always |
@@ -112,11 +113,11 @@ The ledger is append-only until retention is opted into explicitly:
 plan (`--keep-builds`, `--keep-snapshots`), and `wright clean --ledger -n`
 previews the reclaimable byte footprint.
 
-## Separated Build and Deploy
+## Separated Build and Install
 
-For explicit control over build and deploy phases:
+For explicit control over build and install phases with an exact verified package set:
 
 ```bash
-wright build --force --seal zlib openssl
-sudo wright install --no-build zlib openssl
+wright build --force --package --package-set ./release zlib openssl
+sudo wright install --package-set ./release
 ```

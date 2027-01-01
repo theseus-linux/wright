@@ -450,20 +450,13 @@ mod tests {
                 DepDomain::ALL,
             )
         };
-        for opts in [
-            BuildPlanOptions {
-                fetch_only: true,
-                ..Default::default()
-            },
-            BuildPlanOptions {
-                checksum: true,
-                ..Default::default()
-            },
-        ] {
-            let plan = schedule(opts).unwrap();
-            assert_eq!(plan.batches().len(), 1);
-            assert_eq!(plan.build_set().len(), 5);
-        }
+        let plan = schedule(BuildPlanOptions {
+            fetch_only: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(plan.batches().len(), 1);
+        assert_eq!(plan.build_set().len(), 5);
         assert!(schedule(BuildPlanOptions::default()).is_err());
         fs::write(temp.path().join("a/mvp.toml"), "build_deps = ['seed']\n").unwrap();
         assert!(schedule(BuildPlanOptions::default()).is_err());

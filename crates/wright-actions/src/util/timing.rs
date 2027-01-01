@@ -267,7 +267,7 @@ impl TimingSummary {
     }
 
     /// Compact one-line form for the structured file log, e.g.
-    /// `resolve=0.4s,forge=12.2s(!)`.
+    /// `resolve=0.4s,build=12.2s(!)`.
     pub fn compact(&self) -> String {
         self.steps
             .iter()
@@ -303,11 +303,11 @@ mod tests {
     fn dropped_guard_records_failed_unless_success() {
         let timing = WorkflowTiming::new();
         {
-            let _g = timing.step("forge");
+            let _g = timing.step("build");
             sleep(Duration::from_millis(5));
         }
         {
-            let g = timing.step("seal");
+            let g = timing.step("package");
             g.success();
         }
         let summary = timing.summary();
@@ -320,23 +320,23 @@ mod tests {
     #[test]
     fn repeated_step_names_aggregate_in_first_seen_order() {
         let timing = WorkflowTiming::new();
-        timing.record("forge", Duration::from_secs(2), true);
-        timing.record("seal", Duration::from_secs(1), true);
-        timing.record("forge", Duration::from_secs(3), false);
+        timing.record("build", Duration::from_secs(2), true);
+        timing.record("package", Duration::from_secs(1), true);
+        timing.record("build", Duration::from_secs(3), false);
         let summary = timing.summary();
         assert_eq!(summary.steps.len(), 2);
-        assert_eq!(summary.steps[0].name, "forge");
+        assert_eq!(summary.steps[0].name, "build");
         assert_eq!(summary.steps[0].runs, 2);
         assert_eq!(summary.steps[0].elapsed, Duration::from_secs(5));
         assert!(!summary.steps[0].ok, "any failed run fails the row");
-        assert_eq!(summary.steps[1].name, "seal");
+        assert_eq!(summary.steps[1].name, "package");
     }
 
     #[test]
     fn render_marks_failed_step_and_includes_total() {
         let timing = WorkflowTiming::new();
         timing.record("resolve", Duration::from_millis(400), true);
-        timing.record("forge", Duration::from_millis(12200), false);
+        timing.record("build", Duration::from_millis(12200), false);
         let block = timing.summary().render("install");
         // The failed row keeps its marker; the header stays unmarked — the
         // surrounding failure report already carries the failure signal.
@@ -349,10 +349,10 @@ mod tests {
     #[test]
     fn render_aggregated_rows_show_run_count() {
         let timing = WorkflowTiming::new();
-        timing.record("forge", Duration::from_secs(1), true);
-        timing.record("forge", Duration::from_secs(1), true);
+        timing.record("build", Duration::from_secs(1), true);
+        timing.record("build", Duration::from_secs(1), true);
         let block = timing.summary().render("install");
-        assert!(block.contains("forge ×2"));
+        assert!(block.contains("build ×2"));
         assert!(block.starts_with("install step timing:"));
     }
 
@@ -360,20 +360,20 @@ mod tests {
     fn log_report_summarizes_steps() {
         let timing = WorkflowTiming::new();
         timing.record("resolve", Duration::from_millis(854), true);
-        timing.record("forge", Duration::from_millis(12100), false);
+        timing.record("build", Duration::from_millis(12100), false);
         let summary = timing.summary();
         assert_eq!(summary.steps.len(), 2);
         assert!(!summary.steps[1].ok);
-        assert_eq!(summary.compact(), "resolve=854ms,forge=12.1s(!)");
+        assert_eq!(summary.compact(), "resolve=854ms,build=12.1s(!)");
     }
 
     #[test]
     fn compact_marks_failed_steps() {
         let timing = WorkflowTiming::new();
         timing.record("resolve", Duration::from_millis(400), true);
-        timing.record("forge", Duration::from_secs(12), false);
+        timing.record("build", Duration::from_secs(12), false);
         let compact = timing.summary().compact();
-        assert_eq!(compact, "resolve=400ms,forge=12.0s(!)");
+        assert_eq!(compact, "resolve=400ms,build=12.0s(!)");
     }
 
     #[test]

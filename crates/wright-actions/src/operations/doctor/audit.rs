@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::error::Result;
-use wright_part::fhs;
-use wright_part::system::SystemManifest;
+use wright_package::fhs;
+use wright_package::system::SystemManifest;
 use wright_registry::database::ReadOnlyDb;
 
 /// One unowned path.
@@ -39,12 +39,12 @@ pub struct AuditReport {
     pub owned_files: u64,
     /// Paths that are in scope but owned by no part.
     pub unowned: Vec<DriftFinding>,
-    /// External parts found in the registry. Their files are unknown to the
+    /// External packages found in the registry. Their files are unknown to the
     /// registry by construction (`wright db provide` records no paths), so audit
     /// cannot distinguish their content from genuine drift.
-    pub external_parts: Vec<String>,
-    /// A human-readable statement of the external-part blind spot, or `None`
-    /// when there are no external parts.
+    pub external_packages: Vec<String>,
+    /// A human-readable statement of the external-package blind spot, or `None`
+    /// when there are no external packages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_blind_spot: Option<String>,
 }
@@ -68,7 +68,7 @@ pub async fn execute_audit(
         .unwrap_or_default();
     let boot_managed = !boot_paths.is_empty();
     let owned = db.all_owned_paths().await?;
-    let external = db.get_provided_parts().await?;
+    let external = db.get_provided_packages().await?;
     let external_names: Vec<String> = external.into_iter().map(|part| part.name).collect();
 
     // Every owned path is normalised to the absolute form the walk produces.
@@ -135,7 +135,7 @@ pub async fn execute_audit(
         None
     } else {
         Some(format!(
-            "{} external part(s) ({}) record no file paths; their content is unverified, not drift",
+            "{} external package(s) ({}) record no file paths; their content is unverified, not drift",
             external_names.len(),
             external_names.join(", ")
         ))
@@ -146,7 +146,7 @@ pub async fn execute_audit(
         scanned_files,
         owned_files: owned_in_scope,
         unowned,
-        external_parts: external_names,
+        external_packages: external_names,
         external_blind_spot,
     };
 
@@ -318,8 +318,8 @@ mod tests {
             })
             .await
             .unwrap();
-        let part_id = db
-            .insert_part(wright_registry::database::NewPart {
+        let package_id = db
+            .insert_package(wright_registry::database::NewPackage {
                 name: "demo",
                 plan_id,
                 ..Default::default()
@@ -327,7 +327,7 @@ mod tests {
             .await
             .unwrap();
         db.insert_files(
-            part_id,
+            package_id,
             &[wright_registry::database::FileEntry {
                 path: "/usr/bin/owned".to_string(),
                 file_hash: None,
@@ -362,5 +362,20 @@ mod tests {
         assert!(is_tool_generated_config(Path::new("/etc/app.conf.wnew")));
         assert!(is_tool_generated_config(Path::new("/etc/app.conf.worig")));
         assert!(!is_tool_generated_config(Path::new("/etc/app.conf")));
+    }
+
+    #[test]
+    fn audit_report_serializes_external_packages_key() {
+        let report = AuditReport {
+            root: "/".into(),
+            scanned_files: 1,
+            owned_files: 1,
+            unowned: Vec::new(),
+            external_packages: vec!["host-libc".into()],
+            external_blind_spot: Some("1 external package(s)".into()),
+        };
+        let value = serde_json::to_value(&report).unwrap();
+        assert_eq!(value["external_packages"], serde_json::json!(["host-libc"]));
+        assert!(value.get("external_parts").is_none());
     }
 }

@@ -6,7 +6,7 @@ members = [
     "crates/wright-ledger",
     "crates/wright-lock",
     "crates/wright-model",
-    "crates/wright-part",
+    "crates/wright-package",
     "crates/wright-plan",
     "crates/wright-registry",
     "crates/wright-resolve",
@@ -15,7 +15,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "5.15.0"
+version = "6.0.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -51,7 +51,7 @@ tokio = { version = "1.52.1", features = ["rt-multi-thread", "macros"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wright-actions = { path = "crates/wright-actions" }
 wright-lock = { path = "crates/wright-lock" }
-wright-part = { path = "crates/wright-part" }
+wright-package = { path = "crates/wright-package" }
 wright-plan = { path = "crates/wright-plan" }
 wright-registry = { path = "crates/wright-registry" }
 wright-sandbox = { path = "crates/wright-sandbox" }

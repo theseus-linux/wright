@@ -11,7 +11,7 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-pub const CURRENT_DB_VERSION: u32 = 21;
+pub const CURRENT_DB_VERSION: u32 = 22;
 
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -118,6 +118,11 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 21,
         name: "021_part_source.sql",
         sql: include_str!("../../migrations/021_part_source.sql"),
+    },
+    Migration {
+        version: 22,
+        name: "022_package_terminology.sql",
+        sql: include_str!("../../migrations/022_package_terminology.sql"),
     },
 ];
 
@@ -336,5 +341,87 @@ fn prune_snapshots(db_path: &Path, keep: usize) {
                 "failed to prune an old pre-migration snapshot"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v21_migrates_losslessly_to_v22_with_clean_foreign_keys() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure_connection(&mut conn).unwrap();
+        conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+        let tx = conn.transaction().unwrap();
+        for m in MIGRATIONS.iter().filter(|m| m.version <= 21) {
+            tx.execute_batch(m.sql).unwrap();
+            tx.pragma_update(None, "user_version", m.version).unwrap();
+        }
+        tx.execute(
+            "INSERT INTO plans (name, version, release, epoch, arch) VALUES ('demo', '1.0', 1, 0, 'x86_64')",
+            [],
+        )
+        .unwrap();
+        let plan_id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO parts (name, plan_id, part_hash, origin, part_source)
+             VALUES ('demo', ?1, 'deadbeef', 'manual', '{\"kind\":\"archive\",\"arch\":\"x86_64\"}')",
+            [plan_id],
+        )
+        .unwrap();
+        let part_id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO files (part_id, path, file_type) VALUES (?1, '/usr/bin/demo', 'file')",
+            [part_id],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO history (session_id, command, part_name, action, status)
+             VALUES ('s1', 'install demo', 'demo', 'install', 'completed')",
+            [],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+
+        run_migrations(&mut conn, None).unwrap();
+
+        let ver: u32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, CURRENT_DB_VERSION);
+
+        let (hash, src): (String, String) = conn
+            .query_row(
+                "SELECT package_hash, package_source FROM packages WHERE name = 'demo'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(hash, "deadbeef");
+        assert!(src.contains("archive"));
+
+        let path: String = conn
+            .query_row(
+                "SELECT f.path FROM files f JOIN packages p ON f.package_id = p.id WHERE p.name = 'demo'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(path, "/usr/bin/demo");
+
+        let hist_pkg: String = conn
+            .query_row("SELECT package_name FROM history LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(hist_pkg, "demo");
+
+        let fk_violations: usize = conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |_| Ok(()))
+            .unwrap()
+            .count();
+        assert_eq!(fk_violations, 0);
     }
 }

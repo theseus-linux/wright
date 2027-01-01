@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use wright_config::{BinaryRepository, NetworkConfig};
 use wright_model::version::{Version, parse_dependency_ref};
-use wright_part::archive::{read_archive_plansrc, read_partinfo};
+use wright_package::archive::{read_archive_plansrc, read_pkginfo};
 use wright_plan::manifest::is_valid_name;
-use wright_registry::database::{PartSource, SourceKind};
+use wright_registry::database::{PackageSource, SourceKind};
 
 use super::{invalid, transport::fetch};
 use crate::error::{Result, WrightError};
@@ -128,8 +128,8 @@ impl Catalog {
         source: &BinaryRepository,
         release: &str,
         arch: &str,
-    ) -> PartSource {
-        PartSource {
+    ) -> PackageSource {
+        PackageSource {
             kind: SourceKind::Binary,
             repo: Some(source.repo.clone()),
             plan_checksum: None,
@@ -294,7 +294,7 @@ impl Package {
             &path,
         )
         .await?;
-        let info = read_partinfo(&path)?;
+        let info = read_pkginfo(&path)?;
         let plan =
             read_archive_plansrc(&path)?.ok_or_else(|| invalid("binary archive lacks .PLANSRC"))?;
         #[derive(Deserialize)]

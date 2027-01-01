@@ -12,7 +12,7 @@ use std::os::fd::{FromRawFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use wright::database::{FileEntry, FileType, InstalledDb, NewPart, NewPlan};
+use wright::database::{FileEntry, FileType, InstalledDb, NewPackage, NewPlan};
 
 /// A minimal PTY owned by the test. `posix_openpt` + `ptsname_r` avoids a
 /// libutil link dependency and keeps the size ioctl authoritative.
@@ -125,26 +125,26 @@ impl TestRoot {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         let plans_dir = base.join("plans");
-        let parts_dir = base.join("parts");
+        let packages_dir = base.join("parts");
         let store_dir = base.join("store");
         let source_dir = base.join("sources");
         let state_dir = base.join("state");
         let logs_dir = base.join("logs");
         let ledger_dir = base.join("ledger");
         let executors_dir = base.join("executors");
-        let forge_dir = base.join("build");
+        let work_dir = base.join("build");
         let root = base.join("root");
         let db_path = state_dir.join("wright.db");
         for dir in [
             &plans_dir,
-            &parts_dir,
+            &packages_dir,
             &store_dir,
             &source_dir,
             &state_dir,
             &logs_dir,
             &ledger_dir,
             &executors_dir,
-            &forge_dir,
+            &work_dir,
             &root,
         ] {
             std::fs::create_dir_all(dir).unwrap();
@@ -157,7 +157,7 @@ impl TestRoot {
                 r#"[general]
 arch = "x86_64"
 plans_dir = "{}"
-parts_dir = "{}"
+packages_dir = "{}"
 store_dir = "{}"
 source_dir = "{}"
 db_path = "{}"
@@ -166,7 +166,7 @@ ledger_dir = "{}"
 executors_dir = "{}"
 
 [build]
-forge_dir = "{}"
+work_dir = "{}"
 default_isolation = "none"
 ccache = false
 
@@ -175,14 +175,14 @@ download_timeout = 300
 retry_count = 3
 "#,
                 plans_dir.display(),
-                parts_dir.display(),
+                packages_dir.display(),
                 store_dir.display(),
                 source_dir.display(),
                 db_path.display(),
                 logs_dir.display(),
                 ledger_dir.display(),
                 executors_dir.display(),
-                forge_dir.display(),
+                work_dir.display(),
             ),
         )
         .unwrap();
@@ -210,8 +210,8 @@ retry_count = 3
                 .await
                 .unwrap();
             for &output in outputs {
-                let part_id = db
-                    .insert_part(NewPart {
+                let package_id = db
+                    .insert_package(NewPackage {
                         name: output,
                         plan_id,
                         ..Default::default()
@@ -219,7 +219,7 @@ retry_count = 3
                     .await
                     .unwrap();
                 db.insert_files(
-                    part_id,
+                    package_id,
                     &[FileEntry {
                         path: format!("/usr/bin/{output}"),
                         file_hash: Some("sha256:seed".to_string()),

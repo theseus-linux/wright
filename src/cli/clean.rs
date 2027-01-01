@@ -9,7 +9,7 @@ const WRIGHT_CLEAN_AFTER_HELP: &str = "\
 Examples:
   wright clean                    # Clean build workspaces for all plans
   wright clean hello              # Clean the build workspace for plan 'hello'
-  wright clean hello --archives   # Also delete built part archives for 'hello'
+  wright clean hello --archives   # Also delete built package archives for 'hello'
   wright clean --stale            # Delete only superseded archive versions
   wright clean --store            # Delete CAS store entries linked to no archive
   wright clean --sources          # Delete cached source files
@@ -33,7 +33,7 @@ pub struct CleanArgs {
     #[arg(value_name = "TARGET")]
     pub plans: Vec<String>,
 
-    /// Also delete built part archives (.wright.tar.zst) sealed by the named
+    /// Also delete built package archives (.wright.tar.zst) packaged by the named
     /// plans (matched by archive plan metadata)
     #[arg(long)]
     pub archives: bool,
@@ -43,7 +43,7 @@ pub struct CleanArgs {
     #[arg(long, conflicts_with = "archives")]
     pub stale: bool,
 
-    /// Delete CAS store entries whose inode is not shared with any part
+    /// Delete CAS store entries whose inode is not shared with any package
     /// archive (orphaned cache copies that free real space when unlinked)
     #[arg(long)]
     pub store: bool,

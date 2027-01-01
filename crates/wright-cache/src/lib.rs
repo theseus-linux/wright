@@ -102,7 +102,7 @@ impl BuildCache {
                 debug!(event = "cache.exists", dest = %dest.display(), "cache already exists, skipping copy");
                 return Ok(dest);
             }
-            warn!(event = "cache.replaced", dest = %dest.display(), src = %part_path.display(), "cache entry content mismatch; replacing with freshly sealed part");
+            warn!(event = "cache.replaced", dest = %dest.display(), src = %part_path.display(), "cache entry content mismatch; replacing with freshly packaged archive");
             std::fs::remove_file(&dest).map_err(|e| CacheError::Io {
                 path: dest.clone(),
                 source: e,

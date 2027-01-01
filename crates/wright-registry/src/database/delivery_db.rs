@@ -31,7 +31,7 @@ impl ReadOnlyDb {
     pub async fn get_ops_for_delivery(&self, tx_id: i64) -> Result<Vec<TransactionOp>> {
         self.read(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, transaction_id, part_name, part_hash, action_type, execution_order, status, old_hash, error_msg
+                "SELECT id, transaction_id, package_name, package_hash, action_type, execution_order, status, old_hash, error_msg
                  FROM transaction_ops
                  WHERE transaction_id = ?1
                  ORDER BY execution_order",
@@ -82,22 +82,22 @@ impl InstalledDb {
     pub async fn insert_transaction_op(
         &self,
         tx_id: i64,
-        part_name: &str,
-        part_hash: &str,
+        package_name: &str,
+        package_hash: &str,
         action_type: &str,
         execution_order: i64,
         old_hash: Option<&str>,
     ) -> Result<i64> {
-        let part_name = part_name.to_string();
-        let part_hash = part_hash.to_string();
+        let package_name = package_name.to_string();
+        let package_hash = package_hash.to_string();
         let action_type = action_type.to_string();
         let old_hash = old_hash.map(|s| s.to_string());
 
         self.write(move |conn| {
             conn.execute(
-                "INSERT INTO transaction_ops (transaction_id, part_name, part_hash, action_type, execution_order, status, old_hash)
+                "INSERT INTO transaction_ops (transaction_id, package_name, package_hash, action_type, execution_order, status, old_hash)
                  VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
-                params![tx_id, part_name, part_hash, action_type, execution_order, old_hash],
+                params![tx_id, package_name, package_hash, action_type, execution_order, old_hash],
             )
             .map_err(|e| WrightError::context("failed to insert transaction op", e))?;
             Ok(conn.last_insert_rowid())
@@ -114,14 +114,14 @@ impl InstalledDb {
         let ops = ops.to_vec();
         self.write(move |conn| {
             let mut stmt = conn.prepare(
-                "INSERT INTO transaction_ops (transaction_id, part_name, part_hash, action_type, execution_order, status, old_hash)
+                "INSERT INTO transaction_ops (transaction_id, package_name, package_hash, action_type, execution_order, status, old_hash)
                  VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
             )?;
-            for (part_name, part_hash, action_type, execution_order, old_hash) in &ops {
+            for (package_name, package_hash, action_type, execution_order, old_hash) in &ops {
                 stmt.execute(params![
                     tx_id,
-                    part_name,
-                    part_hash,
+                    package_name,
+                    package_hash,
                     action_type,
                     execution_order,
                     old_hash,

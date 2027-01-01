@@ -48,7 +48,7 @@ pub fn export_image_registry(source: &Path, output: &Path, epoch: u32) -> Result
 
     for statement in [
         "UPDATE plans SET registered_at=datetime(?1,'unixepoch') WHERE registered_at IS NOT NULL",
-        "UPDATE parts SET installed_at=datetime(?1,'unixepoch') WHERE installed_at IS NOT NULL",
+        "UPDATE packages SET installed_at=datetime(?1,'unixepoch') WHERE installed_at IS NOT NULL",
         "UPDATE shadowed_files SET timestamp=datetime(?1,'unixepoch') WHERE timestamp IS NOT NULL",
         "UPDATE delivery_transactions SET created_at=datetime(?1,'unixepoch'), updated_at=datetime(?1,'unixepoch')",
         // Materialize before updating so a replacement ID cannot collide
@@ -160,33 +160,33 @@ fn canonicalize_ids(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         }
         Ok(())
     };
-    reorder("plans", "name", &[("parts", "plan_id")])?;
+    reorder("plans", "name", &[("packages", "plan_id")])?;
     reorder(
-        "parts",
+        "packages",
         "name",
         &[
-            ("files", "part_id"),
-            ("dependencies", "part_id"),
-            ("conflicts", "part_id"),
-            ("replaces", "part_id"),
+            ("files", "package_id"),
+            ("dependencies", "package_id"),
+            ("conflicts", "package_id"),
+            ("replaces", "package_id"),
             ("shadowed_files", "original_owner_id"),
             ("shadowed_files", "shadowed_by_id"),
         ],
     )?;
-    reorder("files", "part_id, path", &[])?;
+    reorder("files", "package_id, path", &[])?;
     reorder(
         "dependencies",
-        "part_id, depends_on, version_constraint",
+        "package_id, depends_on, version_constraint",
         &[],
     )?;
-    reorder("conflicts", "part_id, name", &[])?;
-    reorder("replaces", "part_id, name", &[])?;
+    reorder("conflicts", "package_id, name", &[])?;
+    reorder("replaces", "package_id, name", &[])?;
     reorder(
         "shadowed_files",
         "path, original_owner_id, shadowed_by_id",
         &[],
     )?;
-    reorder("history", "session_id, part_name, id", &[])?;
+    reorder("history", "session_id, package_name, id", &[])?;
     if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
         return Err(StateError::DatabaseError(
             "invalid image registry references".into(),
@@ -289,16 +289,16 @@ mod tests {
                 )
                 .unwrap();
                 db.execute(
-                    "INSERT INTO parts(name,plan_id) VALUES (?1, last_insert_rowid())",
+                    "INSERT INTO packages(name,plan_id) VALUES (?1, last_insert_rowid())",
                     [name],
                 )
                 .unwrap();
                 db.execute(
-                    "INSERT INTO files(part_id,path,file_type) VALUES (last_insert_rowid(), ?1, 'file')",
+                    "INSERT INTO files(package_id,path,file_type) VALUES (last_insert_rowid(), ?1, 'file')",
                     [name],
                 ).unwrap();
                 db.execute(
-                    "INSERT INTO history(session_id, command, part_name, action, status)
+                    "INSERT INTO history(session_id, command, package_name, action, status)
                         VALUES ('a','install',?1,'install','completed')",
                     [name],
                 )
@@ -308,7 +308,7 @@ mod tests {
             let image = Connection::open(&dest).unwrap();
             let matched: u32 = image
                 .query_row(
-                    "SELECT count(*) FROM files f JOIN parts p ON f.part_id=p.id
+                    "SELECT count(*) FROM files f JOIN packages p ON f.package_id=p.id
                  JOIN plans l ON p.plan_id=l.id WHERE f.path=p.name AND p.name=l.name",
                     [],
                     |row| row.get(0),
@@ -330,7 +330,7 @@ mod tests {
         configure_connection(&mut db).unwrap();
         run_migrations(&mut db, None).unwrap();
         db.execute_batch(
-            "INSERT INTO history (session_id, command, part_name, action, status)
+            "INSERT INTO history (session_id, command, package_name, action, status)
                VALUES ('a','install','alpha','install','completed'),
                       ('a','install','beta','install','completed'),
                       ('b','install','gamma','install','completed')",

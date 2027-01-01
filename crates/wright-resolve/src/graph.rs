@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use tracing::{debug, trace};
 
@@ -14,10 +14,18 @@ use wright_registry::database::{Origin, ReadOnlyDb};
 
 use crate::{BuildPlanOptions, DepDomain, MatchPolicy, RebuildReason};
 
+/// The pending declarations have already been checked for conflicts with
+/// installed packages. Existing, unchanged providers are visible in db.
+#[derive(Clone, Copy)]
+pub(super) struct DependencyState<'a> {
+    pub db: &'a ReadOnlyDb,
+    pub pending_provides: &'a BTreeMap<String, String>,
+}
+
 pub(super) async fn expand_missing_dependencies(
     plans_to_build: &mut HashSet<PathBuf>,
     index: &PlanIndex,
-    db: &ReadOnlyDb,
+    state: DependencyState<'_>,
     policies: &[MatchPolicy],
     domain: DepDomain,
     max_depth: usize,
@@ -118,7 +126,8 @@ pub(super) async fn expand_missing_dependencies(
             }
 
             if !build_set.contains(&dep_plan_name)
-                && let Some(label) = dependency_match_label(&dep_ref, index, db, policies).await?
+                && let Some(label) =
+                    dependency_match_label(&dep_ref, index, state, policies).await?
                 && let Some(plan_path) = index.path_for(&dep_plan_name)?
             {
                 debug!(event = "graph.resolving", plan_name = %dep_plan_name, "Resolving dependency");
@@ -197,7 +206,7 @@ pub(super) async fn expand_missing_dependencies(
 
                         if !build_set.contains(&rdep_plan_name)
                             && let Some(label) =
-                                dependency_match_label(&rdep_ref, index, db, policies).await?
+                                dependency_match_label(&rdep_ref, index, state, policies).await?
                             && let Some(rdep_plan_path) = index.path_for(&rdep_plan_name)?
                         {
                             debug!(event = "graph.resolving", plan_name = %rdep_plan_name, needed_by = %build_dep_plan_name, "Resolving dependency");
@@ -242,7 +251,7 @@ enum DepDeployment {
 async fn dep_deployment(db: &ReadOnlyDb, dep_ref: &version::DepRef) -> Result<DepDeployment> {
     match dep_ref.output() {
         Some(output) => {
-            let Some(part) = db.get_part_with_plan(output).await? else {
+            let Some(part) = db.get_package_with_plan(output).await? else {
                 return Ok(DepDeployment::Missing);
             };
             // An externally provided part satisfies any reference to its
@@ -259,7 +268,7 @@ async fn dep_deployment(db: &ReadOnlyDb, dep_ref: &version::DepRef) -> Result<De
             let Some(plan_id) = db.get_plan_id_by_name(dep_ref.plan()).await? else {
                 return Ok(DepDeployment::Missing);
             };
-            let parts = db.get_parts_by_plan_id(plan_id).await?;
+            let parts = db.get_packages_by_plan_id(plan_id).await?;
             if parts.is_empty() {
                 return Ok(DepDeployment::Missing);
             }
@@ -275,10 +284,16 @@ async fn dep_deployment(db: &ReadOnlyDb, dep_ref: &version::DepRef) -> Result<De
 async fn dependency_match_label(
     dep_ref: &version::DepRef,
     index: &PlanIndex,
-    db: &ReadOnlyDb,
+    state: DependencyState<'_>,
     policies: &[MatchPolicy],
 ) -> Result<Option<&'static str>> {
-    let deployment = dep_deployment(db, dep_ref).await?;
+    let db = state.db;
+    let name = dep_ref.output().unwrap_or_else(|| dep_ref.plan());
+    let deployment = if state.pending_provides.contains_key(name) {
+        DepDeployment::Deployed { all_external: true }
+    } else {
+        dep_deployment(db, dep_ref).await?
+    };
     for policy in policies {
         let label = match policy {
             MatchPolicy::All => Some("--match=all"),
@@ -314,13 +329,13 @@ async fn dependency_match_label(
 pub(super) async fn dependency_matches_policy(
     dep_name: &str,
     index: &PlanIndex,
-    db: &ReadOnlyDb,
+    state: DependencyState<'_>,
     policies: &[MatchPolicy],
 ) -> Result<bool> {
     // Exact namespaces make the multi-output fallback unnecessary: a bare
     // plan name is satisfied by any deployed output of that plan.
     let dep_ref = version::parse_dep_ref(dep_name);
-    Ok(dependency_match_label(&dep_ref, index, db, policies)
+    Ok(dependency_match_label(&dep_ref, index, state, policies)
         .await?
         .is_some())
 }
@@ -732,7 +747,7 @@ pub(super) fn build_dep_map(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_registry::database::{NewPart, NewPlan};
+    use wright_registry::database::{NewPackage, NewPlan};
 
     async fn test_db() -> InstalledDb {
         InstalledDb::open_in_memory().await.unwrap()
@@ -749,7 +764,7 @@ mod tests {
             .await
             .unwrap();
         for (output, origin) in outputs {
-            db.insert_part(NewPart {
+            db.insert_package(NewPackage {
                 name: output,
                 plan_id,
                 origin: *origin,
@@ -865,7 +880,11 @@ mod tests {
         let index = PlanIndex::discover(&[index_dir.path().to_path_buf()]).unwrap();
 
         let dep_ref = version::parse_dep_ref("x");
-        let label = dependency_match_label(&dep_ref, &index, &db, &[MatchPolicy::Missing])
+        let state = DependencyState {
+            db: &db,
+            pending_provides: &BTreeMap::new(),
+        };
+        let label = dependency_match_label(&dep_ref, &index, state, &[MatchPolicy::Missing])
             .await
             .unwrap();
         assert_eq!(label, Some("missing"));

@@ -40,7 +40,7 @@ pub async fn execute_check(request: CheckRequest<'_>) -> Result<()> {
             let ident = Identifier::parse(target)?;
             match crate::identify::resolve(db, &ident).await? {
                 ResolvedTarget::Output { part } => {
-                    let scope = format!("part '{}'", part.name);
+                    let scope = format!("package '{}'", part.name);
                     (Some(vec![part.name.clone()]), scope)
                 }
                 ResolvedTarget::Plan { plan, parts } => {
@@ -128,7 +128,7 @@ fn error_flag_label(deep: bool, check_files: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_registry::database::{FileEntry, FileType, InstalledDb, NewPart, NewPlan};
+    use wright_registry::database::{FileEntry, FileType, InstalledDb, NewPackage, NewPlan};
 
     async fn test_db() -> InstalledDb {
         InstalledDb::open_in_memory().await.unwrap()
@@ -145,8 +145,8 @@ mod tests {
             .await
             .unwrap();
         for output in outputs {
-            let part_id = db
-                .insert_part(NewPart {
+            let package_id = db
+                .insert_package(NewPackage {
                     name: output,
                     plan_id,
                     ..Default::default()
@@ -154,7 +154,7 @@ mod tests {
                 .await
                 .unwrap();
             db.insert_files(
-                part_id,
+                package_id,
                 &[FileEntry {
                     path: format!("/usr/bin/{}", output),
                     file_hash: None,
@@ -270,7 +270,7 @@ mod tests {
         .await
         .unwrap_err();
         assert!(
-            matches!(err, WrightError::PartNotFound(_)),
+            matches!(err, WrightError::PackageNotFound(_)),
             "expected part not found, got: {}",
             err
         );

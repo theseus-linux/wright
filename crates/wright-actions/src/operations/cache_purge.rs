@@ -1,7 +1,7 @@
 //! Transactional cold-cache purge (ADR-0057).
 //!
 //! A cold build discards the pure caches — the CAS store and the source cache —
-//! without ever touching `parts_dir`, the registry, the ledger, or logs. The
+//! without ever touching `packages_dir`, the registry, the ledger, or logs. The
 //! purge is staged per root under a hidden directory, journaled, and then
 //! committed, so a crash or an I/O failure cannot leave a half-purged cache.
 //!
@@ -23,9 +23,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::builder::fetch::pinned_cache_entries;
 use crate::config::GlobalConfig;
 use crate::error::{Result, WrightError};
-use crate::foundry::charge::pinned_cache_entries;
 use crate::operations::clean::{io_error, reclaimed_bytes, validate_cleanup_root};
 use crate::util::checksum;
 use wright_plan::manifest::PlanManifest;
@@ -724,10 +724,10 @@ mod tests {
         let mut config = GlobalConfig::default();
         config.general.source_dir = root.join("sources");
         config.general.store_dir = root.join("store");
-        config.general.parts_dir = root.join("parts");
+        config.general.packages_dir = root.join("parts");
         config.general.ledger_dir = root.join("ledger");
         config.general.logs_dir = root.join("logs");
-        config.build.forge_dir = root.join("forge");
+        config.build.work_dir = root.join("forge");
         config
     }
 
@@ -759,7 +759,7 @@ mod tests {
             &config,
             &root.path().join("wright.db"),
             &keep,
-            &config.general.parts_dir,
+            &config.general.packages_dir,
         )
         .unwrap();
 
@@ -784,7 +784,7 @@ mod tests {
             &config,
             &root.path().join("wright.db"),
             &[],
-            &config.general.parts_dir,
+            &config.general.packages_dir,
         )
         .unwrap();
         assert_eq!(plan.roots.len(), 2);
@@ -797,14 +797,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut config = config_in(root.path());
         config.general.source_dir = root.path().join("cache");
-        config.general.parts_dir = root.path().join("cache/parts");
+        config.general.packages_dir = root.path().join("cache/parts");
         fs::create_dir_all(&config.general.source_dir).unwrap();
 
         let error = plan(
             &config,
             &root.path().join("wright.db"),
             &[],
-            &config.general.parts_dir,
+            &config.general.packages_dir,
         )
         .unwrap_err()
         .to_string();
@@ -817,12 +817,12 @@ mod tests {
         let config = config_in(root.path());
         fs::create_dir_all(&config.general.source_dir).unwrap();
         fs::create_dir_all(&config.general.store_dir).unwrap();
-        fs::create_dir_all(&config.general.parts_dir).unwrap();
+        fs::create_dir_all(&config.general.packages_dir).unwrap();
         fs::write(config.general.source_dir.join("src.tar.gz"), b"source").unwrap();
         fs::write(config.general.store_dir.join("fp-part.part"), b"store").unwrap();
-        let archive = config.general.parts_dir.join("keepme.wright.tar.zst");
+        let archive = config.general.packages_dir.join("keepme.wright.tar.zst");
         fs::write(&archive, b"inventory").unwrap();
-        let parts = config.general.parts_dir.clone();
+        let parts = config.general.packages_dir.clone();
 
         let plan = plan(&config, &root.path().join("wright.db"), &[], &parts).unwrap();
         execute_silent(&plan).await.unwrap();
@@ -832,7 +832,7 @@ mod tests {
         assert!(
             !plan.journal_dir.exists() || fs::read_dir(&plan.journal_dir).unwrap().next().is_none()
         );
-        assert!(archive.exists(), "parts_dir is inventory, never purged");
+        assert!(archive.exists(), "packages_dir is inventory, never purged");
     }
 
     #[tokio::test]
@@ -928,7 +928,7 @@ mod tests {
         let plan = plan_entries(
             &config,
             &root.path().join("wright.db"),
-            &config.general.parts_dir,
+            &config.general.packages_dir,
             vec![(source_dir.clone(), vec![selected.clone()])],
         )
         .unwrap();
@@ -958,6 +958,9 @@ mod tests {
 
         fs::remove_file(&linked).unwrap();
         let bytes = reclaimed_bytes(std::slice::from_ref(&archive), &parts);
-        assert_eq!(bytes, 0, "an inode still live in parts_dir frees nothing");
+        assert_eq!(
+            bytes, 0,
+            "an inode still live in packages_dir frees nothing"
+        );
     }
 }

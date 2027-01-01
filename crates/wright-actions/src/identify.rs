@@ -20,7 +20,7 @@
 //! instead.
 
 use crate::error::{Diagnostic, Result, WrightError};
-use wright_registry::database::{PartWithPlan, PlanRecord, ReadOnlyDb};
+use wright_registry::database::{PackageWithPlan, PlanRecord, ReadOnlyDb};
 
 /// A parsed target identifier — pure syntax, no database access.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,15 +83,15 @@ pub enum ResolvedTarget {
     /// Plan-level: every deployed output of the plan, ordered by name.
     Plan {
         plan: PlanRecord,
-        parts: Vec<PartWithPlan>,
+        parts: Vec<PackageWithPlan>,
     },
     /// Output-level: exactly one deployed output.
-    Output { part: PartWithPlan },
+    Output { part: PackageWithPlan },
 }
 
 impl ResolvedTarget {
     /// Every deployed part this target addresses, ordered by name.
-    pub fn parts(&self) -> &[PartWithPlan] {
+    pub fn parts(&self) -> &[PackageWithPlan] {
         match self {
             ResolvedTarget::Plan { parts, .. } => parts,
             ResolvedTarget::Output { part } => std::slice::from_ref(part),
@@ -116,9 +116,9 @@ async fn resolve_bare(db: &ReadOnlyDb, name: &str) -> Result<ResolvedTarget> {
         .await
         .map_err(|e| WrightError::context("failed to query plan", e))?;
     let part = db
-        .get_part_with_plan(name)
+        .get_package_with_plan(name)
         .await
-        .map_err(|e| WrightError::context("failed to query part", e))?;
+        .map_err(|e| WrightError::context("failed to query package", e))?;
 
     match (plan, part) {
         (Some(plan), Some(part)) => {
@@ -144,7 +144,7 @@ async fn resolve_bare(db: &ReadOnlyDb, name: &str) -> Result<ResolvedTarget> {
         }
         (Some(plan), None) => resolve_plan_parts(db, plan).await,
         (None, Some(part)) => Ok(ResolvedTarget::Output { part }),
-        (None, None) => Err(WrightError::PartNotFound(format!(
+        (None, None) => Err(WrightError::PackageNotFound(format!(
             "no deployed plan or output named '{}'",
             name
         ))),
@@ -161,7 +161,7 @@ fn ambiguous_target(
     name: &str,
     plan: &PlanRecord,
     plan_outputs: usize,
-    part: &PartWithPlan,
+    part: &PackageWithPlan,
 ) -> WrightError {
     let plural = if plan_outputs == 1 { "" } else { "s" };
     WrightError::diagnostic(
@@ -183,7 +183,7 @@ async fn resolve_plan(db: &ReadOnlyDb, name: &str) -> Result<ResolvedTarget> {
         .get_plan(name)
         .await
         .map_err(|e| WrightError::context("failed to query plan", e))?
-        .ok_or_else(|| WrightError::PartNotFound(format!("plan '{}' is not deployed", name)))?;
+        .ok_or_else(|| WrightError::PackageNotFound(format!("plan '{}' is not installed", name)))?;
     resolve_plan_parts(db, plan).await
 }
 
@@ -194,12 +194,14 @@ async fn resolve_output(db: &ReadOnlyDb, plan: &str, output: &str) -> Result<Res
         .get_plan(plan)
         .await
         .map_err(|e| WrightError::context("failed to query plan", e))?
-        .ok_or_else(|| WrightError::PartNotFound(format!("plan '{}' is not deployed", plan)))?;
+        .ok_or_else(|| WrightError::PackageNotFound(format!("plan '{}' is not installed", plan)))?;
     let part = db
-        .get_part_with_plan(output)
+        .get_package_with_plan(output)
         .await
-        .map_err(|e| WrightError::context("failed to query part", e))?
-        .ok_or_else(|| WrightError::PartNotFound(format!("output '{}' is not deployed", output)))?;
+        .map_err(|e| WrightError::context("failed to query package", e))?
+        .ok_or_else(|| {
+            WrightError::PackageNotFound(format!("output '{}' is not installed", output))
+        })?;
 
     if part.plan_id != plan_record.id {
         return Err(WrightError::diagnostic(
@@ -214,8 +216,8 @@ async fn resolve_output(db: &ReadOnlyDb, plan: &str, output: &str) -> Result<Res
 }
 
 /// Fetch the deployed outputs of a plan record.
-async fn plan_parts(db: &ReadOnlyDb, plan: &PlanRecord) -> Result<Vec<PartWithPlan>> {
-    db.get_parts_by_plan(&plan.name)
+async fn plan_parts(db: &ReadOnlyDb, plan: &PlanRecord) -> Result<Vec<PackageWithPlan>> {
+    db.get_packages_by_plan(&plan.name)
         .await
         .map_err(|e| WrightError::context("failed to query plan outputs", e))
 }
@@ -225,7 +227,7 @@ async fn plan_parts(db: &ReadOnlyDb, plan: &PlanRecord) -> Result<Vec<PartWithPl
 async fn resolve_plan_parts(db: &ReadOnlyDb, plan: PlanRecord) -> Result<ResolvedTarget> {
     let parts = plan_parts(db, &plan).await?;
     if parts.is_empty() {
-        return Err(WrightError::PartNotFound(format!(
+        return Err(WrightError::PackageNotFound(format!(
             "plan '{}' has no deployed outputs",
             plan.name
         )));
@@ -236,7 +238,7 @@ async fn resolve_plan_parts(db: &ReadOnlyDb, plan: PlanRecord) -> Result<Resolve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_registry::database::{InstalledDb, NewPart, NewPlan};
+    use wright_registry::database::{InstalledDb, NewPackage, NewPlan};
 
     async fn test_db() -> InstalledDb {
         InstalledDb::open_in_memory().await.unwrap()
@@ -251,7 +253,7 @@ mod tests {
             .await
             .unwrap();
         for output in outputs {
-            db.insert_part(NewPart {
+            db.insert_package(NewPackage {
                 name: output,
                 plan_id,
                 ..Default::default()
@@ -447,7 +449,7 @@ mod tests {
     async fn wildcard_on_unknown_plan_is_not_found() {
         let db = test_db().await;
         let err = resolve_str(&db, "nope:*").await.unwrap_err();
-        assert!(matches!(err, WrightError::PartNotFound(_)));
+        assert!(matches!(err, WrightError::PackageNotFound(_)));
     }
 
     #[tokio::test]
@@ -473,17 +475,17 @@ mod tests {
         );
 
         let err = resolve_str(&db, "llvm:nope").await.unwrap_err();
-        assert!(matches!(err, WrightError::PartNotFound(_)));
+        assert!(matches!(err, WrightError::PackageNotFound(_)));
 
         let err = resolve_str(&db, "nope:clang").await.unwrap_err();
-        assert!(matches!(err, WrightError::PartNotFound(_)));
+        assert!(matches!(err, WrightError::PackageNotFound(_)));
     }
 
     #[tokio::test]
     async fn bare_unknown_name_is_not_found() {
         let db = test_db().await;
         let err = resolve_str(&db, "nope").await.unwrap_err();
-        let WrightError::PartNotFound(msg) = err else {
+        let WrightError::PackageNotFound(msg) = err else {
             panic!("expected part not found, got: {}", err);
         };
         assert!(msg.contains("nope"));

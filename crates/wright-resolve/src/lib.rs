@@ -3,7 +3,7 @@
 //! Resolve discovers plan files, builds a name→path index, resolves user
 //! targets to canonical `plan.toml` paths, expands dependency closures, and
 //! constructs a `BuildExecutionPlan` — the batched DAG that the build step
-//! executes inside the Foundry.
+//! executes inside the Builder.
 //!
 //! This is step 1 of the five-step Delivery flow: resolve → fetch → build → seal → deploy.
 
@@ -22,7 +22,7 @@ pub use resolver::{
 };
 pub use wright_config::GlobalConfig;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use tracing::info;
@@ -67,7 +67,7 @@ pub enum DependentsMode {
     None,
     Link,
     Runtime,
-    Forge,
+    Build,
     All,
 }
 
@@ -111,7 +111,7 @@ impl DepDomain {
             DependentsMode::None => Self::empty(),
             DependentsMode::Link => Self::LINK,
             DependentsMode::Runtime => Self::RUNTIME,
-            DependentsMode::Forge => Self::BUILD,
+            DependentsMode::Build => Self::BUILD,
             DependentsMode::All => Self::ALL,
         }
     }
@@ -154,7 +154,6 @@ pub struct BuildPlanOptions {
     /// Cold build (ADR-0057): purge shared caches and forbid every reuse
     /// decision for this invocation. Implies `clean`, but not `force`.
     pub no_cache: bool,
-    pub checksum: bool,
     pub skip_check: bool,
     pub verbose: bool,
     pub quiet: bool,
@@ -164,7 +163,7 @@ pub struct BuildPlanOptions {
 
 impl BuildPlanOptions {
     fn is_build_op(&self) -> bool {
-        !self.checksum && !self.fetch_only
+        !self.fetch_only
     }
 }
 
@@ -216,6 +215,8 @@ pub fn resolve_explicit_plan_names(
 /// which rebuilt dependency triggered its inclusion.
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedBuildSet {
+    /// External declarations the caller still needs to commit after approval.
+    pub pending_provides: BTreeMap<String, String>,
     pub names: Vec<String>,
     pub rebuild_reasons: HashMap<String, RebuildReason>,
     pub rebuild_triggers: HashMap<String, String>,
@@ -282,6 +283,18 @@ pub async fn resolve_build_set(
     targets: Vec<String>,
     opts: ResolveOptions,
 ) -> Result<ResolvedBuildSet> {
+    resolve_build_set_with_provides(config, db_path, targets, opts, BTreeMap::new()).await
+}
+
+/// Overlay the requested external providers on the installed state without
+/// creating a database or persisting any part of the proposed changes.
+pub async fn resolve_build_set_with_provides(
+    config: &GlobalConfig,
+    db_path: &Path,
+    targets: Vec<String>,
+    opts: ResolveOptions,
+    provides: BTreeMap<String, String>,
+) -> Result<ResolvedBuildSet> {
     let plan_dirs = plan_search_dirs(config);
     let index = wright_plan::discovery::PlanIndex::discover(&plan_dirs)?;
     let plans_to_build = resolve_targets(&targets, &index, &plan_dirs)
@@ -331,6 +344,7 @@ pub async fn resolve_build_set(
         Some(d) => d,
     };
 
+    let pending_provides;
     {
         // Keep the in-memory fallback alive for the whole resolution block.
         let in_memory_db;
@@ -348,6 +362,11 @@ pub async fn resolve_build_set(
         };
 
         db.check_target_arch(&config.general.arch).await?;
+        pending_provides = db.pending_provides(provides).await?;
+        let state = graph::DependencyState {
+            db,
+            pending_provides: &pending_provides,
+        };
         if !opts.deps.is_empty() {
             let dep_policies = opts
                 .dep_match_policies
@@ -357,7 +376,7 @@ pub async fn resolve_build_set(
             let dep_count = expand_missing_dependencies(
                 &mut plans_to_build,
                 &index,
-                db,
+                state,
                 dep_policies,
                 opts.deps,
                 actual_deps_max,
@@ -425,9 +444,8 @@ pub async fn resolve_build_set(
                             .unwrap_or(&[MatchPolicy::Missing])
                     };
 
-                    if graph::dependency_matches_policy(&m.metadata.name, &index, db, policies)
-                        .await
-                        .unwrap_or(true)
+                    if graph::dependency_matches_policy(&m.metadata.name, &index, state, policies)
+                        .await?
                     {
                         retained.insert(path);
                     }
@@ -449,7 +467,7 @@ pub async fn resolve_build_set(
                 .context("failed to list deployed plans for dependents filter")?
             {
                 if !db
-                    .get_parts_by_plan_id(plan.id)
+                    .get_packages_by_plan_id(plan.id)
                     .await
                     .context("failed to list plan outputs")?
                     .is_empty()
@@ -545,6 +563,7 @@ pub async fn resolve_build_set(
     }
 
     Ok(ResolvedBuildSet {
+        pending_provides,
         names,
         rebuild_reasons,
         rebuild_triggers,

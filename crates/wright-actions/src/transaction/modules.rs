@@ -296,7 +296,7 @@ mod tests {
 
     #[tokio::test]
     async fn pruning_a_retired_tree_rolls_back_on_failure_then_removes_every_owned_directory() {
-        use crate::transaction::{deploy_part, upgrade_part, verify_part};
+        use crate::transaction::{install_package, upgrade_package, verify_package};
         use wright_plan::manifest::PlanManifest;
         use wright_registry::database::{InstalledDb, SessionContext};
 
@@ -318,7 +318,7 @@ script = "true"
 "#
             ))
             .unwrap();
-            crate::seal::create_part(stage.path(), &plan, tmp.path(), None).unwrap()
+            crate::package::create_package(stage.path(), &plan, tmp.path(), None).unwrap()
         };
         let old = seal(&["1", "2"], 1);
         let next = seal(&["2", "3"], 2);
@@ -328,7 +328,7 @@ script = "true"
             id: "test".into(),
             command: "upgrade kernel-test".into(),
         };
-        deploy_part(&db, &old, &root, false, session.clone(), tmp.path())
+        install_package(&db, &old, &root, false, session.clone(), tmp.path())
             .await
             .unwrap();
         db.write(|conn| {
@@ -340,7 +340,7 @@ script = "true"
         })
         .await
         .unwrap();
-        let err = upgrade_part(&db, &next, &root, false, false, session.clone(), tmp.path())
+        let err = upgrade_package(&db, &next, &root, false, false, session.clone(), tmp.path())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("forced rollback"), "{err}");
@@ -348,7 +348,7 @@ script = "true"
         assert!(trees.join("1/kernel/driver.ko").is_file());
         assert!(!trees.join("3").exists());
         assert!(
-            verify_part(&db, "kernel-test", &root)
+            verify_package(&db, "kernel-test", &root)
                 .await
                 .unwrap()
                 .is_empty()
@@ -359,14 +359,14 @@ script = "true"
         })
         .await
         .unwrap();
-        upgrade_part(&db, &next, &root, false, false, session, tmp.path())
+        upgrade_package(&db, &next, &root, false, false, session, tmp.path())
             .await
             .unwrap();
         assert!(!trees.join("1").exists());
         assert!(trees.join("2/kernel/driver.ko").is_file());
         assert!(trees.join("3/kernel/driver.ko").is_file());
         assert!(
-            verify_part(&db, "kernel-test", &root)
+            verify_package(&db, "kernel-test", &root)
                 .await
                 .unwrap()
                 .is_empty()

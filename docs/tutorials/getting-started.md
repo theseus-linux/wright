@@ -19,8 +19,8 @@ sudo install -m755 target/release/wright /usr/bin/   # or: scripts/install.sh
 
 ## Mental Model
 
-- `wright build` turns plans into staging directories (and with `--seal`, into local `.wright.tar.zst` part archives).
-- `wright install` is the primary source-first workflow: fetch, build, seal, and deploy plans onto the live system (or pass `--no-build` / `.wright.tar.zst` paths to deploy pre-built archives directly).
+- `wright build` turns plans into staging directories (and with `--package`, into local `.wright.tar.zst` package archives).
+- `wright install` is the primary source-first workflow: fetch, build, package, and install plans onto the live system (or pass `--package-set` / `--no-build` / `.wright.tar.zst` paths to install pre-built archives directly).
 
 ## First Part
 
@@ -61,11 +61,11 @@ Build and install it with the source-first combo command:
 wright install plans/hello
 ```
 
-Or separate building and deploying:
+Or separate building and installing with an exact package set:
 
 ```bash
-wright build --seal plans/hello
-sudo wright install --no-build hello
+wright build --package --package-set ./release plans/hello
+sudo wright install --package-set ./release
 ```
 
 ## Verify and Remove

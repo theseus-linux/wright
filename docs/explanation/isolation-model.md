@@ -82,7 +82,7 @@ mount -t overlay overlay \
 Every build task gets a distinct scratch directory:
 
 ```text
-<forge_dir>/.wright-isolation/<task_id>/
+<work_dir>/.wright-isolation/<task_id>/
 |-- root/
 |-- upper/
 `-- work/
@@ -157,7 +157,7 @@ OverlayFS mounts ([ADR-0037](../adr/0037-real-directory-stage-trees.md)), a
 crashed build normally leaves no active mounts behind.
 
 If an unexpected mount does remain inside a forge directory (for example, from
-a pre-ADR-0037 build tree or an external mount left under `<forge_dir>`), a
+a pre-ADR-0037 build tree or an external mount left under `<work_dir>`), a
 subsequent cleanup would otherwise fail with `EBUSY`. Wright handles this
 automatically: before wiping a build directory, it reads `/proc/self/mounts`,
 finds any mount targets inside that forge directory, lazy-unmounts them
@@ -168,8 +168,8 @@ normally.
 If manual cleanup is ever needed:
 
 ```bash
-sudo umount -R /var/tmp/wright/workshop/<plan>-<version>
-sudo rm -rf /var/tmp/wright/workshop/<plan>-<version>
+sudo umount -R /var/tmp/wright/work/<plan>-<version>
+sudo rm -rf /var/tmp/wright/work/<plan>-<version>
 ```
 
 ## Relationship to ADRs

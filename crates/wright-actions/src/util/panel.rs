@@ -103,7 +103,7 @@ pub fn format_resolution_report(rows: &[ResolutionRow]) -> Vec<String> {
             row.plan.clone()
         };
         let styled_range = match row.range.kind() {
-            RangeKind::Deploy => style(&range_text, ANSI_DIM_GREEN),
+            RangeKind::Install => style(&range_text, ANSI_DIM_GREEN),
             RangeKind::Resume => style(&range_text, ANSI_DIM_CYAN),
             RangeKind::Build => style(&range_text, ANSI_DIM),
         };
@@ -131,7 +131,7 @@ pub fn format_resolution_report(rows: &[ResolutionRow]) -> Vec<String> {
     lines
 }
 
-/// Format a compact plan breakdown phrase: `7 plans (3 build, 2 resume, 2 deploy)` or `1 plan`.
+/// Format a compact plan breakdown phrase: `7 plans (3 build, 2 resume, 2 install)` or `1 plan`.
 pub fn format_plan_breakdown(rows: &[ResolutionRow]) -> String {
     let total = rows.len();
     let plan_word = if total == 1 { "plan" } else { "plans" };
@@ -146,7 +146,7 @@ pub fn format_plan_breakdown(rows: &[ResolutionRow]) -> String {
         match row.range.kind() {
             RangeKind::Build => build += 1,
             RangeKind::Resume => resume += 1,
-            RangeKind::Deploy => deploy += 1,
+            RangeKind::Install => deploy += 1,
         }
     }
 
@@ -158,7 +158,7 @@ pub fn format_plan_breakdown(rows: &[ResolutionRow]) -> String {
         parts.push(format!("{resume} resume"));
     }
     if deploy > 0 {
-        parts.push(format!("{deploy} deploy"));
+        parts.push(format!("{deploy} install"));
     }
 
     if parts.is_empty() {
@@ -207,7 +207,11 @@ pub fn format_removal_preview(parts: &[(String, String)]) -> Vec<String> {
 
 /// Destructive prompts default to "no": Enter cancels.
 pub fn format_removal_prompt(total_parts: usize) -> String {
-    let part_word = if total_parts == 1 { "part" } else { "parts" };
+    let part_word = if total_parts == 1 {
+        "package"
+    } else {
+        "packages"
+    };
     format!("Remove {total_parts} {part_word}? [y/N] ")
 }
 
@@ -323,7 +327,7 @@ mod tests {
                 "curl",
                 Some("8.9.1"),
                 "8.10.0",
-                ExecutionRange::deploy_only(),
+                ExecutionRange::install_only(),
                 CausalOrigin::Target,
             ),
             ResolutionRow::new(
@@ -377,19 +381,19 @@ mod tests {
             .collect();
 
         assert_eq!(plain.len(), 5);
-        assert_eq!(plain[0], "curl     8.9.1 -> 8.10.0  deploy");
-        assert_eq!(plain[1], "ripgrep  14.1.1           fetch..deploy");
+        assert_eq!(plain[0], "curl     8.9.1 -> 8.10.0  install");
+        assert_eq!(plain[1], "ripgrep  14.1.1           fetch..install");
         assert_eq!(
             plain[2],
-            "openssl  3.3.1 -> 3.3.2   compile..deploy  link dep of curl"
+            "openssl  3.3.1 -> 3.3.2   compile..install  link dep of curl"
         );
         assert_eq!(
             plain[3],
-            "perl     5.40.0           fetch..deploy    build dep of c-ares (for curl)"
+            "perl     5.40.0           fetch..install    build dep of c-ares (for curl)"
         );
         assert_eq!(
             plain[4],
-            "git      2.46.0           fetch..deploy    links curl"
+            "git      2.46.0           fetch..install    links curl"
         );
     }
 
@@ -430,19 +434,19 @@ mod tests {
                 "c",
                 None,
                 "1.0",
-                ExecutionRange::deploy_only(),
+                ExecutionRange::install_only(),
                 CausalOrigin::Target,
             ),
         ];
         assert_eq!(
             format_confirmation_prompt(&many),
-            "Proceed with 3 plans (1 build, 1 resume, 1 deploy)? [Y/n] "
+            "Proceed with 3 plans (1 build, 1 resume, 1 install)? [Y/n] "
         );
     }
 
     #[test]
     fn removal_prompt_defaults_to_no() {
-        assert_eq!(format_removal_prompt(2), "Remove 2 parts? [y/N] ");
+        assert_eq!(format_removal_prompt(2), "Remove 2 packages? [y/N] ");
     }
 
     #[test]

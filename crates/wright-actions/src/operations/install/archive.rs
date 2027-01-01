@@ -9,7 +9,7 @@ use crate::resolve::{
     enrich_target_not_found, format_missing_target, plan_search_dirs, resolve_targets,
 };
 use crate::util::stdin::collect_stdin_args;
-use wright_part::store::{LocalPartStore, pick_latest};
+use wright_package::store::{LocalPackageStore, pick_latest};
 use wright_plan::manifest::PlanManifest;
 use wright_registry::database::{InstalledDb, SessionContext};
 
@@ -28,7 +28,7 @@ fn looks_like_archive_path(arg: &str) -> bool {
 /// - `plan:*` and unmatched bare names return `None`, leaving resolution
 ///   to the plan-directory fallback.
 async fn resolve_store_archive(
-    part_store: &LocalPartStore,
+    part_store: &LocalPackageStore,
     ident: &Identifier,
 ) -> Result<Option<(PathBuf, String)>> {
     match ident {
@@ -36,9 +36,9 @@ async fn resolve_store_archive(
             let candidates = part_store
                 .resolve_all_from_plan(output, plan)
                 .await
-                .map_err(|e| WrightError::context(format!("resolve part {}", output), e))?;
+                .map_err(|e| WrightError::context(format!("resolve package {}", output), e))?;
             let latest = pick_latest(&candidates).ok_or_else(|| {
-                WrightError::PartNotFound(format!(
+                WrightError::PackageNotFound(format!(
                     "no archive for '{}:{}' in the part store",
                     plan, output
                 ))
@@ -49,7 +49,7 @@ async fn resolve_store_archive(
             let all = part_store
                 .resolve_all(name)
                 .await
-                .map_err(|e| WrightError::context(format!("resolve part {}", name), e))?;
+                .map_err(|e| WrightError::context(format!("resolve package {}", name), e))?;
             if all.is_empty() {
                 return Ok(None);
             }
@@ -81,7 +81,7 @@ async fn resolve_store_archive(
 async fn resolve_plan_outputs(
     arg: &str,
     config: &GlobalConfig,
-    part_store: &LocalPartStore,
+    part_store: &LocalPackageStore,
     paths: &mut Vec<PathBuf>,
     explicit: &mut HashSet<String>,
 ) -> Result<()> {
@@ -95,7 +95,7 @@ async fn resolve_plan_outputs(
         let resolved = resolve_targets(&[arg.to_string()], &index, &plan_dirs)
             .map_err(|e| enrich_target_not_found(e, config))?;
         let Some(plan_path) = resolved.into_iter().next() else {
-            return Err(WrightError::PartNotFound(format!(
+            return Err(WrightError::PackageNotFound(format!(
                 "target not found: {}",
                 format_missing_target(arg, config)
             )));
@@ -116,10 +116,10 @@ async fn resolve_plan_outputs(
             .resolve_all_from_plan(&pn, &manifest.metadata.name)
             .await
             .map_err(|e| {
-                WrightError::context(format!("resolve part {} from plan {}", pn, arg), e)
+                WrightError::context(format!("resolve package {} from plan {}", pn, arg), e)
             })?;
         let resolved = pick_latest(&candidates).ok_or_else(|| {
-            WrightError::PartNotFound(format!("part {} not found in parts_dir", pn))
+            WrightError::PackageNotFound(format!("package {} not found in packages_dir", pn))
         })?;
         paths.push(resolved.path.clone());
         explicit.insert(pn);
@@ -127,7 +127,7 @@ async fn resolve_plan_outputs(
     Ok(())
 }
 
-/// Input for deploying sealed `.wright.tar.zst` archives directly or from `parts_dir`
+/// Input for deploying sealed `.wright.tar.zst` archives directly or from `packages_dir`
 /// without invoking the build pipeline (`wright install <archive>` / `--no-build`).
 pub struct ArchiveInstallRequest<'a> {
     pub targets: Vec<String>,
@@ -138,7 +138,7 @@ pub struct ArchiveInstallRequest<'a> {
     pub config: &'a GlobalConfig,
     pub db_path: &'a Path,
     pub root_dir: &'a Path,
-    pub part_store: &'a LocalPartStore,
+    pub part_store: &'a LocalPackageStore,
 }
 
 pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Result<()> {
@@ -158,20 +158,20 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
     if targets.is_empty() {
         if !std::io::stdin().is_terminal() {
             if path {
-                return Err(WrightError::ForgeError(
+                return Err(WrightError::BuildError(
                     "no archive paths received from stdin; did the build succeed?".into(),
                 ));
             }
-            return Err(WrightError::ForgeError(
+            return Err(WrightError::BuildError(
                 "no install targets received from stdin".into(),
             ));
         }
         if path {
-            return Err(WrightError::ForgeError(
+            return Err(WrightError::BuildError(
                 "no archive paths specified (pass `.wright.tar.zst` paths as arguments or via stdin)".into(),
             ));
         }
-        return Err(WrightError::ForgeError(
+        return Err(WrightError::BuildError(
             "no install targets specified (pass plan names/directories or `.wright.tar.zst` archive paths)".into(),
         ));
     }
@@ -179,7 +179,7 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
     if !path {
         for arg in &targets {
             if looks_like_archive_path(arg) {
-                return Err(WrightError::ForgeError(format!(
+                return Err(WrightError::BuildError(format!(
                     "'{}' looks like an archive path; run `wright install {}` directly without `--no-build`",
                     arg, arg
                 )));
@@ -197,7 +197,7 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
         for arg in &targets {
             let p = PathBuf::from(arg);
             if !p.is_file() {
-                return Err(WrightError::ForgeError(format!(
+                return Err(WrightError::BuildError(format!(
                     "archive path not found: {}",
                     p.display()
                 )));
@@ -229,27 +229,7 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
         part_store.read_part(archive)?;
     }
     if dry_run {
-        if db_path.try_exists()? {
-            wright_registry::database::ReadOnlyDb::open_read_only(db_path)
-                .await?
-                .check_target_arch(&config.general.arch)
-                .await?;
-        }
-        for p in &paths {
-            crate::cli_output!("{}", p.display());
-        }
-        let word = if paths.len() == 1 {
-            "archive"
-        } else {
-            "archives"
-        };
-        crate::cli_action!(
-            "dry-run",
-            "deploy {} {word} -> {}",
-            paths.len(),
-            root_dir.display()
-        );
-        return Ok(());
+        return preview(config, db_path, root_dir, &paths).await;
     }
 
     let command_str = if path {
@@ -272,19 +252,79 @@ pub async fn execute_archive_install(request: ArchiveInstallRequest<'_>) -> Resu
     .await
 }
 
+async fn preview(
+    config: &GlobalConfig,
+    db_path: &Path,
+    root_dir: &Path,
+    paths: &[PathBuf],
+) -> Result<()> {
+    if db_path.try_exists()? {
+        wright_registry::database::ReadOnlyDb::open_read_only(db_path)
+            .await?
+            .check_target_arch(&config.general.arch)
+            .await?;
+    }
+    for p in paths {
+        crate::cli_output!("{}", p.display());
+    }
+    let word = if paths.len() == 1 {
+        "archive"
+    } else {
+        "archives"
+    };
+    crate::cli_action!(
+        "dry-run",
+        "install {} {word} -> {}",
+        paths.len(),
+        root_dir.display()
+    );
+    Ok(())
+}
+
+/// A set is equivalent to explicit paths supplied by the operator. The build
+/// command emits only requested plans, not implicit dependency installations.
+pub async fn install_package_set(
+    directory: &Path,
+    config: &GlobalConfig,
+    db_path: &Path,
+    root_dir: &Path,
+    part_store: &LocalPackageStore,
+    force: bool,
+    nodeps: bool,
+    dry_run: bool,
+) -> Result<()> {
+    let set = crate::operations::package_set::VerifiedSet::read(directory, &config.general.arch)?;
+    if dry_run {
+        return preview(config, db_path, root_dir, &set.originals).await;
+    }
+    deploy_archives(
+        config,
+        db_path,
+        root_dir,
+        part_store,
+        &set.archives,
+        None,
+        format!("install --package-set {}", directory.display()),
+        force,
+        nodeps,
+        None,
+    )
+    .await
+}
+
 /// Keep the same delivery history and per-part transactions for local and
 /// repository archives. Only an explicit path list marks every part manual.
 pub(crate) async fn deploy_archives(
     config: &GlobalConfig,
     db_path: &Path,
     root_dir: &Path,
-    part_store: &LocalPartStore,
+    part_store: &LocalPackageStore,
     paths: &[PathBuf],
     explicit: Option<&HashSet<String>>,
     command_str: String,
     force: bool,
     nodeps: bool,
-    binary: Option<wright_registry::database::PartSource>,
+    binary: Option<wright_registry::database::PackageSource>,
 ) -> Result<()> {
     let db = InstalledDb::open(db_path)
         .await
@@ -303,7 +343,7 @@ pub(crate) async fn deploy_archives(
     let started = std::time::Instant::now();
     let warnings = crate::util::logging::cli_warn_count();
     let result = if let Some(explicit) = explicit {
-        crate::transaction::deploy_parts_with_explicit_targets(
+        crate::transaction::install_packages_with_explicit_targets(
             &db,
             paths,
             explicit,
@@ -313,12 +353,12 @@ pub(crate) async fn deploy_archives(
             nodeps,
             None,
             true,
-            crate::transaction::DeploymentSession::archives(session, binary),
+            crate::transaction::InstallSession::archives(session, binary),
             &ledger_dir,
         )
         .await
     } else {
-        crate::transaction::deploy_parts(
+        crate::transaction::install_packages(
             &db,
             paths,
             root_dir,
@@ -336,7 +376,7 @@ pub(crate) async fn deploy_archives(
         Ok(results) => results,
         Err(e) => {
             let _ = wright_registry::delivery::rollback_delivery(&db, tx_id).await;
-            return Err(WrightError::context("deploy archives", e));
+            return Err(WrightError::context("install archives", e));
         }
     };
 
@@ -362,17 +402,19 @@ pub(crate) async fn deploy_archives(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_part::archive::{PartHooks, PartSpec, PlanMetadata, Provenance, write_part};
+    use wright_package::archive::{
+        PackageHooks, PackageSpec, PlanMetadata, Provenance, write_package,
+    };
 
     /// Seal a `prism-<version>` archive for `plan` into the plan's
-    /// subdirectory of `parts_dir`, mirroring the current layout.
-    fn seal_prism(parts_dir: &Path, plan: &str, version: &str) -> PathBuf {
+    /// subdirectory of `packages_dir`, mirroring the current layout.
+    fn seal_prism(packages_dir: &Path, plan: &str, version: &str) -> PathBuf {
         let staging = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(staging.path().join("usr/lib")).unwrap();
         std::fs::write(staging.path().join("usr/lib/prism"), plan).unwrap();
-        let output_dir = parts_dir.join(plan);
+        let output_dir = packages_dir.join(plan);
         std::fs::create_dir_all(&output_dir).unwrap();
-        let spec = PartSpec {
+        let spec = PackageSpec {
             archive_name: format!("prism-{version}-1-x86_64.wright.tar.zst"),
             name: "prism".to_string(),
             runtime_deps: Vec::new(),
@@ -396,25 +438,25 @@ mod tests {
             },
             plan_source: None,
             build_info: None,
-            hooks: PartHooks::default(),
+            hooks: PackageHooks::default(),
         };
-        write_part(staging.path(), &spec, &output_dir).unwrap()
+        write_package(staging.path(), &spec, &output_dir).unwrap()
     }
 
-    fn test_store(parts_dir: &Path) -> LocalPartStore {
-        let mut store = LocalPartStore::new();
-        store.add_search_dir(parts_dir.to_path_buf());
+    fn test_store(packages_dir: &Path) -> LocalPackageStore {
+        let mut store = LocalPackageStore::new();
+        store.add_search_dir(packages_dir.to_path_buf());
         store
     }
 
     #[tokio::test]
     async fn bare_name_matching_one_plan_picks_latest() {
         let tmp = tempfile::tempdir().unwrap();
-        let parts_dir = tmp.path().join("parts");
-        std::fs::create_dir(&parts_dir).unwrap();
-        seal_prism(&parts_dir, "optics", "1.0.0");
-        let new = seal_prism(&parts_dir, "optics", "2.0.0");
-        let store = test_store(&parts_dir);
+        let packages_dir = tmp.path().join("parts");
+        std::fs::create_dir(&packages_dir).unwrap();
+        seal_prism(&packages_dir, "optics", "1.0.0");
+        let new = seal_prism(&packages_dir, "optics", "2.0.0");
+        let store = test_store(&packages_dir);
 
         let (path, name) = resolve_store_archive(&store, &Identifier::parse("prism").unwrap())
             .await
@@ -427,11 +469,11 @@ mod tests {
     #[tokio::test]
     async fn bare_name_matching_multiple_plans_is_ambiguous() {
         let tmp = tempfile::tempdir().unwrap();
-        let parts_dir = tmp.path().join("parts");
-        std::fs::create_dir(&parts_dir).unwrap();
-        seal_prism(&parts_dir, "optics", "1.0.0");
-        seal_prism(&parts_dir, "prism", "9.0.537");
-        let store = test_store(&parts_dir);
+        let packages_dir = tmp.path().join("parts");
+        std::fs::create_dir(&packages_dir).unwrap();
+        seal_prism(&packages_dir, "optics", "1.0.0");
+        seal_prism(&packages_dir, "prism", "9.0.537");
+        let store = test_store(&packages_dir);
 
         let err = resolve_store_archive(&store, &Identifier::parse("prism").unwrap())
             .await
@@ -448,12 +490,12 @@ mod tests {
     #[tokio::test]
     async fn qualified_target_pins_the_plan() {
         let tmp = tempfile::tempdir().unwrap();
-        let parts_dir = tmp.path().join("parts");
-        std::fs::create_dir(&parts_dir).unwrap();
-        let optics = seal_prism(&parts_dir, "optics", "0.0.14");
+        let packages_dir = tmp.path().join("parts");
+        std::fs::create_dir(&packages_dir).unwrap();
+        let optics = seal_prism(&packages_dir, "optics", "0.0.14");
         // A foreign plan's much newer same-named archive must not win.
-        seal_prism(&parts_dir, "prism", "9.0.537");
-        let store = test_store(&parts_dir);
+        seal_prism(&packages_dir, "prism", "9.0.537");
+        let store = test_store(&packages_dir);
 
         let (path, name) =
             resolve_store_archive(&store, &Identifier::parse("optics:prism").unwrap())
@@ -466,7 +508,7 @@ mod tests {
         let err = resolve_store_archive(&store, &Identifier::parse("nope:prism").unwrap())
             .await
             .unwrap_err();
-        assert!(matches!(err, WrightError::PartNotFound(_)));
+        assert!(matches!(err, WrightError::PackageNotFound(_)));
 
         // `plan:*` never resolves through the store: it falls back to
         // plan-directory resolution.

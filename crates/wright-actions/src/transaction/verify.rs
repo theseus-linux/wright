@@ -3,11 +3,11 @@ use crate::util::checksum;
 use std::path::Path;
 use wright_registry::database::{FileType, ReadOnlyDb};
 
-pub async fn verify_part(db: &ReadOnlyDb, name: &str, root_dir: &Path) -> Result<Vec<String>> {
+pub async fn verify_package(db: &ReadOnlyDb, name: &str, root_dir: &Path) -> Result<Vec<String>> {
     let part = db
-        .get_part(name)
+        .get_package(name)
         .await?
-        .ok_or_else(|| WrightError::PartNotFound(name.to_string()))?;
+        .ok_or_else(|| WrightError::PackageNotFound(name.to_string()))?;
 
     let files = db.get_files(part.id).await?;
     let mut issues = Vec::new();
@@ -61,7 +61,7 @@ pub async fn verify_part(db: &ReadOnlyDb, name: &str, root_dir: &Path) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wright_registry::database::{FileEntry, InstalledDb, NewPart, NewPlan};
+    use wright_registry::database::{FileEntry, InstalledDb, NewPackage, NewPlan};
 
     #[tokio::test]
     async fn verify_part_accepts_valid_dangling_symlink_and_detects_target_drift() {
@@ -81,8 +81,8 @@ mod tests {
             })
             .await
             .unwrap();
-        let part_id = db
-            .insert_part(NewPart {
+        let package_id = db
+            .insert_package(NewPackage {
                 name: "filesystem",
                 plan_id,
                 ..Default::default()
@@ -90,7 +90,7 @@ mod tests {
             .await
             .unwrap();
         db.insert_files(
-            part_id,
+            package_id,
             &[FileEntry {
                 path: "/var/lock".to_string(),
                 file_hash: Some("../run/lock".to_string()),
@@ -103,12 +103,12 @@ mod tests {
         .await
         .unwrap();
 
-        let issues = verify_part(&db, "filesystem", root).await.unwrap();
+        let issues = verify_package(&db, "filesystem", root).await.unwrap();
         assert!(issues.is_empty(), "expected no issues, got {issues:?}");
 
         std::fs::remove_file(root.join("var/lock")).unwrap();
         std::os::unix::fs::symlink("../run/other", root.join("var/lock")).unwrap();
-        let drifted = verify_part(&db, "filesystem", root).await.unwrap();
+        let drifted = verify_package(&db, "filesystem", root).await.unwrap();
         assert_eq!(drifted, vec!["MODIFIED: /var/lock"]);
     }
 }

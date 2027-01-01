@@ -11,7 +11,7 @@ when work is skipped or repeated.
 
 | Location | Purpose | Typical contents | Lifecycle |
 |----------|---------|------------------|-----------|
-| `forge_dir` (default `/var/tmp/wright/workshop`) | Live working directory for a build | `source/`, `base/`, `target/`, `layers/`, `staging/`, `logs/` (plus `outputs/` when sealing) | Scratch/workspace; may be deleted and recreated freely |
+| `work_dir` (default `/var/tmp/wright/work`) | Live working directory for a build | `source/`, `base/`, `target/`, `layers/`, `staging/`, `logs/` (plus `outputs/` when packaging) | Scratch/workspace; may be deleted and recreated freely |
 | `source_dir` (default `/var/lib/wright/sources`) | Reusable source input cache | Downloaded tarballs, zip files, git source snapshots | Persistent cache across builds |
 
 ### How the two layers relate
@@ -31,13 +31,13 @@ Execution order:
 ## Build Directory Layout
 
 - x86_64 workspaces retain the layout below.
-- Other targets use `<forge_dir>/@<arch>/` as the base directory, separating stage checkpoints, source trees and staging directories.
+- Other targets use `<work_dir>/@<arch>/` as the base directory, separating stage checkpoints, source trees and staging directories.
 
-Each part gets its own working directory under `forge_dir`
-(default `/var/tmp/wright/workshop`):
+Each part gets its own working directory under `work_dir`
+(default `/var/tmp/wright/work`):
 
 ```
-<forge_dir>/<name>-<version>/¹
+<work_dir>/<name>-<version>/¹
 ├── .wright-checkpoint.json  # Stage state machine (hash-chain checkpoint records)
 ├── source/                # Immutable extracted source tree (Charge output)
 ├── base/                  # Merged base: reflink/hard-link union of source +
@@ -80,7 +80,7 @@ If multiple outputs are defined in `plan.toml` (split-parts), additional
 output directories are created:
 
 ```
-<forge_dir>/<name>-<version>/¹
+<work_dir>/<name>-<version>/¹
 ├── staging/         # Build script output (preserved for inspection)
 ├── outputs/
 │   ├── default/     # Catch-all output (hard-linked from staging/)
@@ -98,7 +98,7 @@ During sub-part staging, the main part's output is mounted read-only at
 Every pipeline stage writes a log file under `logs/`:
 
 ```
-<forge_dir>/<name>-<version>/logs/
+<work_dir>/<name>-<version>/logs/
 ├── configure.log
 ├── compile.log
 ├── staging.log
@@ -110,7 +110,7 @@ Each file contains:
 ```
 === Stage: compile ===
 === Exit code: 0 ===
-=== Working dir: /var/tmp/wright/workshop/zlib-1.3.1/target ===
+=== Working dir: /var/tmp/wright/work/zlib-1.3.1/target ===
 
 --- script ---
 make
@@ -127,20 +127,20 @@ additionally echoes output to the terminal in real time.
 
 ### Permissions and Diagnostic Accessibility
 
-In accordance with ADR-0050 and ADR-0053, Wright enforces deterministic, umask-immune permissions across the forge, package sealing, and deployment pipelines:
-- **Build Root and Log Directories** (`<forge_dir>/<name>-<version>/`, `logs/`, `staging/`, `outputs/`): created with mode `0755` (`drwxr-xr-x`).
+In accordance with ADR-0050 and ADR-0053, Wright enforces deterministic, umask-immune permissions across the build, packaging, and installation pipelines:
+- **Build Root and Log Directories** (`<work_dir>/<name>-<version>/`, `logs/`, `staging/`, `outputs/`): created with mode `0755` (`drwxr-xr-x`).
 - **Stage Logs** (`logs/*.log`, `slice-errors.log`): created with mode `0644` (`-rw-r--r--`).
 - **Isolation Scratch** (`.wright-isolation/`): created with mode `0700` (`drwx------`) to strictly isolate kernel mounts and OverlayFS work directories.
 - **Triple-Defense Payload Immunity (ADR-0053)**:
-  1. *Subprocess Execution*: Sandbox child processes, direct runners, and deploy hooks reset process umask to `0022` prior to command execution (`[INV-PERM-04]`).
-  2. *Archive Sealing*: Package archives (`.wright.tar.zst`) canonicalize directories to `0755` (preserving sticky/setgid bits), executable binaries to `0755`, and regular data files to `0644` (`[INV-PERM-05]`).
-  3. *Deployment Materialization*: Directory hierarchies created during rootfs deployment explicitly enforce `0755`, self-healing any pre-existing restricted directories and preventing ambient caller umasks (e.g. `sudo`'s `0077`) from contaminating host paths (`[INV-PERM-06]`).
+  1. *Subprocess Execution*: Sandbox child processes, direct runners, and install hooks reset process umask to `0022` prior to command execution (`[INV-PERM-04]`).
+  2. *Archive Packaging*: Package archives (`.wright.tar.zst`) canonicalize directories to `0755` (preserving sticky/setgid bits), executable binaries to `0755`, and regular data files to `0644` (`[INV-PERM-05]`).
+  3. *Installation Materialization*: Directory hierarchies created during rootfs installation explicitly enforce `0755`, self-healing any pre-existing restricted directories and preventing ambient caller umasks (e.g. `sudo`'s `0077`) from contaminating host paths (`[INV-PERM-06]`).
 
 The managed tree remains traversable under a restrictive umask such as
 `0077` (`[INV-PERM-07]`). Wright leaves the parents of `general.logs_dir`
-and `build.forge_dir` unchanged. A private home or workspace can still
+and `build.work_dir` unchanged. A private home or workspace can still
 restrict access to the logs. Use direct directory paths without symlinks
-for diagnostic logs and the forge. See
+for diagnostic logs and the build workspace. See
 [ADR-0082](../adr/0082-managed-diagnostic-permissions.md).
 
 ### On failure
@@ -158,10 +158,10 @@ path.
 
 ### Directory pipeline rules
 
-A verified staging hit preserves the workspace. When Forge runs, it recreates
-`staging/` and `logs/` and can restore the last staging snapshot. Sealing
+A verified staging hit preserves the workspace. When the build pipeline runs, it recreates
+`staging/` and `logs/` and can restore the last staging snapshot. Packaging
 rebuilds `outputs/`. An installation cache hit restores the archive directly
-into `parts_dir` and skips fetch and forge.
+into `packages_dir` and skips fetch and build.
 
 ## Source Cache
 
@@ -198,15 +198,15 @@ named-ref snapshots, `SKIP` entries, and local cache copies are discarded. That
 is the only way to pick up a git ref that moved under the same name: a snapshot
 is an explicit pin, so its content address does not change when the ref does
 (ADR-0054, ADR-0057). The purge is staged and journaled, so a crash leaves the
-cache either untouched or fully purged. `parts_dir` archives are never deleted;
+cache either untouched or fully purged. `packages_dir` archives are never deleted;
 they are the local inventory, not a cache.
 
 ## FHS Validation
 
-During the `seal` step (after output slicing completes, ADR-0072), Wright validates every
+During the `package` step (after output slicing completes, ADR-0072), Wright validates every
 file and symlink in the sliced output against the distribution's FHS whitelist before
-creating the part. This catches silent packaging mistakes
-— such as forgetting `--prefix=/usr` — at seal time with a clear error:
+creating the package archive. This catches silent packaging mistakes
+— such as forgetting `--prefix=/usr` — at package time with a clear error:
 
 ```
 validation error: part 'foo': file '/bin/foo' violates FHS — install to /usr/bin
@@ -229,10 +229,10 @@ skip_fhs_check = true
 ## Output parts (Components)
 
 Sealing writes each part archive to
-`parts_dir` (default `/var/lib/wright/parts`):
+`packages_dir` (default `/var/lib/wright/packages`):
 
 ```
-<parts_dir>/
+<packages_dir>/
 └── zlib/
     ├── zlib-1.3.1-1-x86_64.wright.tar.zst
     └── zlib-devel-1.3.1-1-x86_64.wright.tar.zst  # sub-part
@@ -244,12 +244,12 @@ part filename format:
 
 ### Skip condition
 
-An existing archive in `parts_dir` does not skip sealing. Use `wright build --seal`
+An existing archive in `packages_dir` does not skip packaging. Use `wright build --package`
 to write a fresh archive even when Wright can reuse the staging tree.
 Reuse is decided earlier and from content, by the charge marker, the forge
 checkpoints, and the CAS fingerprint. Use `--force` or `--no-cache` to deny all
 of them; neither deletes the previous archive, which remains the rollback copy
-until seal overwrites it.
+until packaging overwrites it.
 
 ### What the part contains
 
@@ -279,11 +279,11 @@ directory is left intact for inspection after the build completes.
 
 ## Flag Quick Reference
 
-A plain `wright build` stops at staging. Add `--seal` to write an archive.
+A plain `wright build` stops at staging. Add `--package` to write an archive, and `--package-set <DIR>` to emit a standalone directory with `manifest.json`.
 
 `--fresh` and `--force` address orthogonal concerns and compose naturally:
 - `--fresh` — force a clean `layers/` re-extraction; clears all stage checkpoints
-- `--force` — re-run all forge stages even when their checkpoints exist (and bypass CAS during `install`/`upgrade`). Note that `seal` always slices `outputs/` freshly from `staging/` and rewrites the archive (ADR-0072).
+- `--force` — re-run all forge stages even when their checkpoints exist (and bypass CAS during `install`/`upgrade`). Note that packaging always slices `outputs/` freshly from `staging/` and rewrites the archive (ADR-0072).
 - `--fresh --force` — "start completely from scratch": re-extract sources and re-run all stages
 - `--no-cache` — a strictly stronger, explicit mode (ADR-0057): transactionally purge the unverifiable source cache and the CAS store (verified pinned inputs are kept), refetch every unproven source, and deny every reuse decision. `--force` and `--fresh` keep their meanings; `--no-cache` does not redefine them.
 
@@ -306,4 +306,4 @@ To re-run all pipeline stages without requesting a fresh extraction, use `--forc
 To also discard the unverifiable source cache and the CAS — the only way to see
 a named git ref move — use `--no-cache` (ADR-0057). It stages and journals the
 purge, keeps verified pinned inputs, and rebuilds from freshly fetched sources;
-`parts_dir` archives are left in place.
+`packages_dir` archives are left in place.

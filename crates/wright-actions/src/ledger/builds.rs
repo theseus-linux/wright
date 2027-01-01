@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use wright_part::platform::HostInfo;
+use wright_package::platform::HostInfo;
 
 use crate::error::{Result, WrightError};
 

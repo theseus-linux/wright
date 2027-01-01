@@ -1,8 +1,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use wright::builder::{BuildOptions, Builder, FetchOptions};
 use wright::config::GlobalConfig;
-use wright::foundry::{FetchOptions, ForgeOptions, Foundry};
 use wright::plan::manifest::PlanManifest;
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -30,13 +30,13 @@ async fn test_build_log_and_workspace_permissions_under_strict_umask() {
     let build_tmp = tempfile::tempdir().unwrap();
     let config = GlobalConfig::default().rooted_for_target(build_tmp.path());
 
-    let foundry = Foundry::new(config);
+    let foundry = Builder::new(config);
     let charge = foundry
         .fetch(&manifest, plan_dir.as_ref(), FetchOptions::default())
         .await
         .unwrap();
     let result = foundry
-        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+        .forge(&manifest, &charge, Path::new("/"), BuildOptions::default())
         .await
         .unwrap();
 
@@ -144,18 +144,18 @@ async fn test_slice_errors_log_world_readable() {
 
     let build_tmp = tempfile::tempdir().unwrap();
     let mut config = GlobalConfig::default().rooted_for_target(build_tmp.path());
-    config.build.forge_dir = build_tmp.path().to_path_buf();
+    config.build.work_dir = build_tmp.path().to_path_buf();
 
-    let foundry = Foundry::new(config.clone());
+    let foundry = Builder::new(config.clone());
     let charge = foundry
         .fetch(&manifest, plan_dir.as_ref(), FetchOptions::default())
         .await
         .unwrap();
     foundry
-        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+        .forge(&manifest, &charge, Path::new("/"), BuildOptions::default())
         .await
         .unwrap();
-    let build_err = wright::seal::package_manifest(&manifest, &config, false)
+    let build_err = wright::package::package_manifest(&manifest, &config)
         .await
         .unwrap_err();
 
@@ -303,7 +303,7 @@ fn test_staging_and_archive_sealing_permissions_under_strict_umask() {
     // Create archive
     let out_tmp = tempfile::tempdir().unwrap();
     let archive_path = out_tmp.path().join("test.tar.zst");
-    wright::part::compression::create_tar_zst(staging_dir, &archive_path).unwrap();
+    wright::package::compression::create_tar_zst(staging_dir, &archive_path).unwrap();
 
     // Verify tar archive headers contain canonicalized permissions (0755 dirs/executables, 0644 files)
     let file = std::fs::File::open(&archive_path).unwrap();
@@ -334,7 +334,7 @@ fn test_staging_and_archive_sealing_permissions_under_strict_umask() {
 
     // Verify unpacking under strict umask 0077 still materializes 0755 dirs and 0644 files
     let extract_tmp = tempfile::tempdir().unwrap();
-    wright::part::compression::extract_tar_zst(&archive_path, extract_tmp.path()).unwrap();
+    wright::package::compression::extract_tar_zst(&archive_path, extract_tmp.path()).unwrap();
 
     unsafe { libc::umask(old_umask) };
 
@@ -433,21 +433,25 @@ echo '; lisp' > ${STAGING_DIR}/usr/share/mytool/lisp/init.el
     let build_tmp = tempfile::tempdir().unwrap();
     let mut config = GlobalConfig::default().rooted_for_target(build_tmp.path());
     let parts_tmp = tempfile::tempdir().unwrap();
-    config.general.parts_dir = parts_tmp.path().to_path_buf();
+    config.general.packages_dir = parts_tmp.path().to_path_buf();
 
-    let foundry = Foundry::new(config.clone());
+    let foundry = Builder::new(config.clone());
     let charge = foundry
         .fetch(&manifest, plan_tmp.path(), FetchOptions::default())
         .await
         .unwrap();
     let result = foundry
-        .forge(&manifest, &charge, Path::new("/"), ForgeOptions::default())
+        .forge(&manifest, &charge, Path::new("/"), BuildOptions::default())
         .await
         .unwrap();
 
-    let archive =
-        wright::part::archive::create_part(&result.staging_dir, &manifest, parts_tmp.path(), None)
-            .unwrap();
+    let archive = wright::package::archive::create_package(
+        &result.staging_dir,
+        &manifest,
+        parts_tmp.path(),
+        None,
+    )
+    .unwrap();
     assert!(
         archive.exists(),
         "sealed archive must exist at {}",
@@ -460,7 +464,7 @@ echo '; lisp' > ${STAGING_DIR}/usr/share/mytool/lisp/init.el
     };
 
     // Deploy to target root under strict umask 0077
-    wright::transaction::deploy_part(&db, &archive, root.path(), false, session, ledger.path())
+    wright::transaction::install_package(&db, &archive, root.path(), false, session, ledger.path())
         .await
         .unwrap();
 

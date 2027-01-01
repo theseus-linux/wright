@@ -78,7 +78,7 @@ async fn info_files_single_output_keeps_the_flat_json_shape() {
     let out = root.run_ok(&["info", "zlib", "--files", "--json"]);
     let value: Value =
         serde_json::from_slice(&out.stdout).expect("info --files --json is valid JSON");
-    assert_eq!(value["part"], "zlib");
+    assert_eq!(value["package"], "zlib");
     assert_eq!(value["files"][0], "/usr/bin/zlib");
     assert!(
         value.get("outputs").is_none(),
@@ -117,7 +117,7 @@ async fn remove_dry_run_expands_a_plan_target() {
     let plan = root.run_ok(&["remove", "--dry-run", "networkmanager"]);
     let stderr = String::from_utf8_lossy(&plan.stderr);
     assert!(
-        stderr.contains("dry-run     remove 2 parts"),
+        stderr.contains("dry-run     remove 2 packages"),
         "plan target must expand: {stderr}"
     );
     assert!(stderr.contains("libnm"), "missing libnm: {stderr}");
@@ -129,7 +129,7 @@ async fn remove_dry_run_expands_a_plan_target() {
     let output = root.run_ok(&["remove", "--dry-run", "networkmanager:libnm"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("dry-run     remove 1 part"),
+        stderr.contains("dry-run     remove 1 package"),
         "output target must not expand: {stderr}"
     );
 }
@@ -172,7 +172,7 @@ async fn remove_multi_part_prompt_cancels_on_no() {
 
     let text = String::from_utf8_lossy(&raw);
     assert!(
-        text.contains("Remove 2 parts? [y/N]"),
+        text.contains("Remove 2 packages? [y/N]"),
         "confirmation prompt missing: {text}"
     );
     assert!(
@@ -182,11 +182,11 @@ async fn remove_multi_part_prompt_cancels_on_no() {
 
     let db = InstalledDb::open(&root.db_path).await.unwrap();
     assert!(
-        db.get_part("libnm").await.unwrap().is_some(),
+        db.get_package("libnm").await.unwrap().is_some(),
         "declining must not remove libnm"
     );
     assert!(
-        db.get_part("networkmanager").await.unwrap().is_some(),
+        db.get_package("networkmanager").await.unwrap().is_some(),
         "declining must not remove networkmanager"
     );
 }
@@ -304,19 +304,19 @@ async fn doctor_verify_honors_json_and_root() {
     assert_eq!(value["scope"], "zlib");
     assert_eq!(value["checked"], 1);
     assert_eq!(value["issue_count"], 1);
-    assert_eq!(value["failures"][0]["part"], "zlib");
+    assert_eq!(value["failures"][0]["package"], "zlib");
 }
 
 #[tokio::test]
 async fn launch_and_image_require_global_root() {
     let root = seeded().await;
 
-    let launch_err = root.run(&["launch", "zlib"]);
-    assert!(!launch_err.status.success());
+    let provision_err = root.run(&["provision", "zlib"]);
+    assert!(!provision_err.status.success());
     assert!(
-        String::from_utf8_lossy(&launch_err.stderr).contains("--root <DIR>"),
-        "launch without --root must explain requirement: {}",
-        String::from_utf8_lossy(&launch_err.stderr)
+        String::from_utf8_lossy(&provision_err.stderr).contains("--root <DIR>"),
+        "provision without --root must explain requirement: {}",
+        String::from_utf8_lossy(&provision_err.stderr)
     );
 
     let image_err = root.run(&["image", "--output", "/tmp/out.squashfs"]);
@@ -354,12 +354,12 @@ chmod 755 "${STAGING_DIR}/usr/bin/hello-arch"
     )
     .unwrap();
 
-    // 1. Build and seal locally without deploying.
-    let built = root.run_ok(&["build", "--seal", "hello-arch"]);
+    // 1. Build and package locally without installing.
+    let built = root.run_ok(&["build", "--package", "hello-arch"]);
     let archive_path = String::from_utf8_lossy(&built.stdout)
         .lines()
         .find(|line| line.trim().ends_with(".wright.tar.zst"))
-        .expect("build --seal must print archive path")
+        .expect("build --package must print archive path")
         .trim()
         .to_string();
 
@@ -395,7 +395,7 @@ chmod 755 "${STAGING_DIR}/usr/bin/hello-arch"
         "archive deploy must record install in history, got: {command}"
     );
 
-    // 3. Redeploy from parts_dir without building via `wright install --no-build --force`.
+    // 3. Redeploy from packages_dir without building via `wright install --no-build --force`.
     root.run_ok(&[
         "install",
         "--no-build",
@@ -411,20 +411,20 @@ chmod 755 "${STAGING_DIR}/usr/bin/hello-arch"
 async fn unsynced_remote_repo_gives_sync_hint_and_doctor_separates_advisory_from_issues() {
     let temp = tempfile::tempdir().unwrap();
     let target_root = temp.path().join("root");
-    let parts_dir = temp.path().join("parts");
+    let packages_dir = temp.path().join("parts");
     let store_dir = temp.path().join("store");
     let source_dir = temp.path().join("sources");
     let logs_dir = temp.path().join("logs");
-    let forge_dir = temp.path().join("forge");
+    let work_dir = temp.path().join("forge");
     let db_path = temp.path().join("wright.db");
     let remote_dir = temp.path().join("repos/official");
     for d in [
         &target_root,
-        &parts_dir,
+        &packages_dir,
         &store_dir,
         &source_dir,
         &logs_dir,
-        &forge_dir,
+        &work_dir,
     ] {
         std::fs::create_dir_all(d).unwrap();
     }
@@ -442,14 +442,14 @@ async fn unsynced_remote_repo_gives_sync_hint_and_doctor_separates_advisory_from
         std::fs::write(
             &cfg,
             format!(
-                "[general]\nplans_dir = \"{}\"\nparts_dir = \"{}\"\nstore_dir = \"{}\"\nsource_dir = \"{}\"\ndb_path = \"{}\"\nlogs_dir = \"{}\"\n\n[build]\nforge_dir = \"{}\"\n\n[[repos]]\nname = \"official\"\npath = \"{}\"\n[repos.sync]\ntype = \"git\"\nurl = \"https://git.example.org/official.git\"\nrequire_https = true\nverify_signatures = true\nallowed_signers_file = \"{}\"\nrequire_fast_forward = true\n{extra}",
+                "[general]\nplans_dir = \"{}\"\npackages_dir = \"{}\"\nstore_dir = \"{}\"\nsource_dir = \"{}\"\ndb_path = \"{}\"\nlogs_dir = \"{}\"\n\n[build]\nwork_dir = \"{}\"\n\n[[repos]]\nname = \"official\"\npath = \"{}\"\n[repos.sync]\ntype = \"git\"\nurl = \"https://git.example.org/official.git\"\nrequire_https = true\nverify_signatures = true\nallowed_signers_file = \"{}\"\nrequire_fast_forward = true\n{extra}",
                 temp.path().join("repo").display(),
-                parts_dir.display(),
+                packages_dir.display(),
                 store_dir.display(),
                 source_dir.display(),
                 db_path.display(),
                 logs_dir.display(),
-                forge_dir.display(),
+                work_dir.display(),
                 remote_dir.display(),
                 signers_path.display(),
             ),

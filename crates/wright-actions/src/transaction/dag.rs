@@ -1,14 +1,14 @@
 use crate::error::Result;
 use std::collections::{HashMap, HashSet};
 use wright_model::version;
-use wright_part::store::ResolvedPart;
+use wright_package::store::ResolvedPackage;
 
 /// Order parts so dependencies deploy before their dependents.
 ///
 /// Runtime dependencies may legitimately form cycles between deployed
 /// parts (systemd ↔ dbus); deploy order cannot honour a cycle, so the
 /// back-edge is logged and skipped rather than treated as an error.
-pub fn sort_dependencies(resolved_map: &HashMap<String, ResolvedPart>) -> Result<Vec<String>> {
+pub fn sort_dependencies(resolved_map: &HashMap<String, ResolvedPackage>) -> Result<Vec<String>> {
     let mut sorted_names = Vec::new();
     let mut visited = HashSet::new();
     let mut visiting = HashSet::new();
@@ -28,7 +28,7 @@ pub fn sort_dependencies(resolved_map: &HashMap<String, ResolvedPart>) -> Result
 
 fn visit_resolved(
     name: &str,
-    map: &HashMap<String, ResolvedPart>,
+    map: &HashMap<String, ResolvedPackage>,
     visited: &mut HashSet<String>,
     visiting: &mut HashSet<String>,
     sorted: &mut Vec<String>,
@@ -39,7 +39,7 @@ fn visit_resolved(
     if visiting.contains(name) {
         tracing::warn!(
             event = "deploy.dependency_cycle",
-            part_name = %name,
+            package_name = %name,
             "runtime dependency cycle detected; breaking deploy order at this edge"
         );
         return Ok(());

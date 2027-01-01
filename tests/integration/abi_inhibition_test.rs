@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use wright::part::abi::{
-    AbiBreakReason, AbiCompatibility, ElfAbi, PartAbi, diff_abi, read_abi_info, write_abi_info,
+use wright::package::abi::{
+    AbiBreakReason, AbiCompatibility, ElfAbi, PackageAbi, diff_abi, read_abi_info, write_abi_info,
 };
 use wright::plan::manifest::{AbiStability, PlanManifest};
 
@@ -18,7 +18,7 @@ fn test_diff_abi_identical() {
         abi_hash: "hash_v1".to_string(),
     };
 
-    let mut old_abi = PartAbi::default();
+    let mut old_abi = PackageAbi::default();
     old_abi
         .libraries
         .insert("usr/lib/libcrypto.so.3".to_string(), lib);
@@ -53,13 +53,13 @@ fn test_diff_abi_backward_compatible_superset() {
         abi_hash: "hash_new".to_string(),
     };
 
-    let mut old_abi = PartAbi::default();
+    let mut old_abi = PackageAbi::default();
     old_abi
         .libraries
         .insert("usr/lib/libssl.so.3".to_string(), old_lib);
     old_abi.recompute_overall_hash();
 
-    let mut new_abi = PartAbi::default();
+    let mut new_abi = PackageAbi::default();
     new_abi
         .libraries
         .insert("usr/lib/libssl.so.3".to_string(), new_lib);
@@ -96,13 +96,13 @@ fn test_diff_abi_symbol_removal_breakage() {
         abi_hash: "hash_v2".to_string(),
     };
 
-    let mut old_abi = PartAbi::default();
+    let mut old_abi = PackageAbi::default();
     old_abi
         .libraries
         .insert("usr/lib/libxml2.so.2".to_string(), old_lib);
     old_abi.recompute_overall_hash();
 
-    let mut new_abi = PartAbi::default();
+    let mut new_abi = PackageAbi::default();
     new_abi
         .libraries
         .insert("usr/lib/libxml2.so.2".to_string(), new_lib);
@@ -135,13 +135,13 @@ fn test_diff_abi_soname_bump_breakage() {
         abi_hash: "curl_v5".to_string(),
     };
 
-    let mut old_abi = PartAbi::default();
+    let mut old_abi = PackageAbi::default();
     old_abi
         .libraries
         .insert("usr/lib/libcurl.so.4".to_string(), old_lib);
     old_abi.recompute_overall_hash();
 
-    let mut new_abi = PartAbi::default();
+    let mut new_abi = PackageAbi::default();
     new_abi
         .libraries
         .insert("usr/lib/libcurl.so.5".to_string(), new_lib);
@@ -167,13 +167,13 @@ fn test_diff_abi_library_removed() {
         abi_hash: "sub_hash".to_string(),
     };
 
-    let mut old_abi = PartAbi::default();
+    let mut old_abi = PackageAbi::default();
     old_abi
         .libraries
         .insert("usr/lib/libsub.so.1".to_string(), old_lib);
     old_abi.recompute_overall_hash();
 
-    let new_abi = PartAbi::default(); // empty in new version!
+    let new_abi = PackageAbi::default(); // empty in new version!
 
     let result = diff_abi(&old_abi, &new_abi);
     assert!(matches!(
@@ -185,8 +185,8 @@ fn test_diff_abi_library_removed() {
 
 #[test]
 fn test_diff_abi_no_shared_libraries() {
-    let old_abi = PartAbi::default();
-    let new_abi = PartAbi::default();
+    let old_abi = PackageAbi::default();
+    let new_abi = PackageAbi::default();
 
     let result = diff_abi(&old_abi, &new_abi);
     assert_eq!(
@@ -247,7 +247,7 @@ fn test_abiinfo_serialization_roundtrip() {
         abi_hash: "zlib_hash_123".to_string(),
     };
 
-    let mut original_abi = PartAbi::default();
+    let mut original_abi = PackageAbi::default();
     original_abi
         .libraries
         .insert("usr/lib/libz.so.1.3.1".to_string(), lib);
@@ -263,7 +263,7 @@ fn test_abiinfo_serialization_roundtrip() {
 async fn test_targeted_install_does_not_propagate_updates_to_satisfied_deps() {
     use std::fs;
     use wright::config::GlobalConfig;
-    use wright::database::{InstalledDb, NewPart, NewPlan, Origin};
+    use wright::database::{InstalledDb, NewPackage, NewPlan, Origin};
     use wright::resolve::{DepDomain, MatchPolicy, ResolveOptions, resolve_build_set};
 
     let temp = tempfile::tempdir().unwrap();
@@ -292,10 +292,10 @@ async fn test_targeted_install_does_not_propagate_updates_to_satisfied_deps() {
         .await
         .unwrap();
 
-    db.insert_part(NewPart {
+    db.insert_package(NewPackage {
         name: "dep-satisfied",
         plan_id,
-        part_hash: Some("dummy_hash_1"),
+        package_hash: Some("dummy_hash_1"),
         deploy_scripts: None,
         origin: Origin::Manual,
     })
@@ -365,7 +365,7 @@ script = "echo ok"
     .unwrap();
 
     let mut config = GlobalConfig::default();
-    config.general.parts_dir = parts;
+    config.general.packages_dir = parts;
     config.general.db_path = db_path.clone();
     config.general.plans_dir = plans.clone();
 

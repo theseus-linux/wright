@@ -34,7 +34,7 @@ confirm the space is real before committing.
 `wright clean` is for reclaiming space. If the goal is instead "the next build
 must not trust unproven cache state", use the cold-build flag on the build
 command itself: `wright build <plan> --no-cache`, `wright install`/`upgrade
---no-cache`, or `wright launch ... --no-cache`. It transactionally purges
+--no-cache`, or `wright provision ... --no-cache`. It transactionally purges
 `sources` and `store` as part of the run, keeps verified pinned inputs, previews
 with `-n`, and never touches `parts` (ADR-0057).
 
@@ -73,7 +73,7 @@ with `-n`, and never touches `parts` (ADR-0057).
 A failed migration or a corrupted database file leaves `wright.db` unreadable.
 `wright.db` is a **derived index**: part identity, file ownership,
 dependencies, conflicts, and replaces all live in the archives'
-`.PARTINFO`/`.FILELIST`. So the registry is rebuildable, and the `history` table
+`.PKGINFO`/`.FILELIST`. So the registry is rebuildable, and the `history` table
 is the only thing that is not.
 
 **First, check whether `doctor` still runs.** It degrades rather than dying
@@ -111,7 +111,7 @@ wright db repair              # rebuild
 wright doctor                 # confirm
 ```
 
-`db repair` reads every archive's `.PARTINFO` and `.FILELIST`, stats each recorded
+`db repair` reads every archive's `.PKGINFO` and `.FILELIST`, stats each recorded
 path against the live root, and replaces the registry in a single transaction.
 It never touches `history`. What it cannot re-derive it reports rather than
 fakes: `installed_at` timestamps are left NULL, and a part's original `origin`
@@ -122,7 +122,7 @@ the same `VACUUM INTO` mechanism.
 
 ## 3. Audit for files Wright does not know about
 
-`wright doctor --drift` walks the managed scope — the same FHS whitelist the seal step
+`wright doctor --drift` walks the managed scope — the same FHS whitelist the package step
 enforces — and reports files that no deployed part owns. It is the mirror of
 `doctor --files` (which finds owned files that went missing) and
 `doctor --verify` (which finds owned files that changed):

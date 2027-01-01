@@ -212,14 +212,14 @@ fn isolated_stage_uses_running_image_after_cli_replacement() {
         format!(
             r#"[general]
 plans_dir = "{dir}/plans"
-parts_dir = "{dir}/parts"
+packages_dir = "{dir}/parts"
 source_dir = "{dir}/sources"
 store_dir = "{dir}/store"
 db_path = "{dir}/state/wright.db"
 logs_dir = "{dir}/logs"
 ledger_dir = "{dir}/ledger"
 [build]
-forge_dir = "{dir}/forge"
+work_dir = "{dir}/forge"
 [build.env]
 TEST_DIR = "{dir}"
 "#,
@@ -248,12 +248,26 @@ script = 'echo ok > "$STAGING_DIR/result"'
 "#,
     )
     .unwrap();
-    let output = Command::new(&cli)
-        .arg("--config")
-        .arg(config)
-        .args(["build", "demo"])
-        .output()
-        .unwrap();
+    let output = {
+        let mut attempts = 0;
+        loop {
+            match Command::new(&cli)
+                .arg("--config")
+                .arg(&config)
+                .args(["build", "demo"])
+                .output()
+            {
+                Ok(out) => break out,
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(err) => panic!("failed to run copied wright binary: {err}"),
+            }
+        }
+    };
     let stderr = String::from_utf8_lossy(&output.stderr);
     if std::env::var_os("WRIGHT_REQUIRE_ISOLATION").is_none()
         && stderr.contains("Namespace isolation unavailable")

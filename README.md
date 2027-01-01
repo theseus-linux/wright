@@ -3,11 +3,11 @@
 A source-first package manager for Linux.
 
 A repository maintains plans. A plan describes how to build one or more
-installable parts. Wright can build them locally or obtain them from a
+installable packages. Wright can build them locally or obtain them from a
 verified binary release. Both paths use the same installed registry,
 file ownership checks and recovery machinery.
 
-Use `wright info NAME --source` to see where an installed part came from.
+Use `wright info NAME --source` to see where an installed package came from.
 Preview a change of build location with `wright switch --source NAME -n`
 or `wright switch --binary NAME -n`. See the
 [distribution model](docs/explanation/distribution-model.md) and
@@ -18,10 +18,10 @@ or `wright switch --binary NAME -n`. See the
 - Declarative TOML plans
 - Sandboxed builds via Linux namespaces and OverlayFS
 - Transactional install / upgrade / remove
-- Local part inventory for reuse and rollback
+- Local package inventory for reuse and rollback
 - Source-first maintenance through wave-aware `wright install`
 - Declarative local and remote plan repositories via `[[repos]]` and pure-Rust `wright sync`
-- Target-root provisioning with `wright launch`, including boot contracts and target-context finalize hooks
+- Target-root provisioning with `wright provision`, including boot contracts and target-context finalize hooks
 - RootFS image export with `wright image` (squashfs + manifest)
 
 ## Build
@@ -39,8 +39,8 @@ prefix is not writable. See `scripts/install.sh --help` for `--prefix`,
 
 ## Quick Start
 
-`wright install` drives the full source-first pipeline — fetch, build, seal,
-deploy — in one command:
+`wright install` drives the full source-first pipeline — fetch, build, package,
+install — in one command:
 
 ```bash
 wright install hello
@@ -48,8 +48,9 @@ wright clean --stale
 wright list
 ```
 
-For separated unprivileged build and privileged deploy, run: `wright build --seal hello`,
-then `sudo wright install --no-build hello` (or `sudo wright install ./path/to/hello.wright.tar.zst`).
+For separated unprivileged build and privileged install, run:
+`wright build --package --package-set ./release hello`,
+then `sudo wright install --package-set ./release` (or `wright build --package hello` followed by `sudo wright install ./path/to/hello.wright.tar.zst`).
 
 ## Documentation
 
@@ -67,11 +68,11 @@ Wright's documentation follows the [Diátaxis](https://diataxis.fr/) framework.
 
 ## Terms
 
-- **Plan**: the `plan.toml` blueprint for building one part
-- **Part**: the built `.wright.tar.zst` part
+- **Plan**: the `plan.toml` blueprint for building one or more packages
+- **Package**: the built `.wright.tar.zst` archive (stored under `packages_dir` with `.PKGINFO` metadata)
 - **Folio**: a `<name>.toml` manifest naming a coherent set of plans
 - **Assembly**: an informal grouping of plans (a directory of plan directories) processed together
-- **Inventory**: the local stock of built part archives on this machine
+- **Inventory**: the local stock of built package archives on this machine
 - **System**: the live machine being maintained
 
 ## License

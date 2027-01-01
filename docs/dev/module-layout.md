@@ -6,10 +6,10 @@
 ├── crates/
 │   ├── wright-actions/                # application use cases and physical actions
 │   │   └── src/
-│   │       ├── operations/            # 13 command-aligned use cases (install/, upgrade, remove, launch, db/, build, image, clean, sync, list, info/, doctor/, lint)
-│   │       ├── foundry/               # charge (fetch) and forge (stage execution)
-│   │       ├── seal/                  # mold output slicing and archive sealing
-│   │       ├── transaction/           # deploy, upgrade, and remove
+│   │       ├── operations/            # 14 command-aligned use cases (install/, upgrade, remove, switch, provision, db/, build, image, clean, sync, list, info/, doctor/, lint)
+│   │       ├── builder/               # fetch (source acquisition) and pipeline (stage execution)
+│   │       ├── package/               # mold output slicing and archive packaging
+│   │       ├── transaction/           # install, upgrade, verify, and remove
 │   │       ├── ledger/                # build records and ledger paths
 │   │       └── util/                  # output, filesystem, logging utilities
 │   ├── wright-resolve/                # target resolution, Package DAG, build waves
@@ -20,24 +20,24 @@
 │   ├── wright-lock/                   # advisory cross-process file locks
 │   ├── wright-sandbox/                # namespaces, OverlayFS, resource limits
 │   ├── wright-config/                 # configuration schemas and loaders
-│   ├── wright-part/                   # archives, folios, system manifests, stores, FHS/ELF/ABI checks
+│   ├── wright-package/                # archives, folios, system manifests, stores, FHS/ELF/ABI checks
 │   ├── wright-plan/                   # plan parsing, linting, and discovery
 │   └── wright-model/                  # dependency-free domain values
 └── src/
     ├── bin/
     │   └── wright.rs                  # CLI entry point
-    ├── lib.rs                         # compatibility facade
+    ├── lib.rs                         # library facade
     └── cli/                           # clap schemas and per-command adapters
 ```
 
 The dependency direction is:
 
 ```text
-wright           -> wright-{actions,lock,part,plan,registry,sandbox}
-wright-actions   -> wright-{cache,config,ledger,lock,model,part,plan,registry,resolve,sandbox}
-wright-resolve   -> wright-{config,model,part,plan,registry}
+wright           -> wright-{actions,lock,package,plan,registry,sandbox}
+wright-actions   -> wright-{cache,config,ledger,lock,model,package,plan,registry,resolve,sandbox}
+wright-resolve   -> wright-{config,model,package,plan,registry}
 wright-registry  -> wright-lock
-wright-part      -> wright-model
+wright-package   -> wright-model
 wright-plan      -> wright-model
 wright-config    -> wright-model
 wright-sandbox   -> wright-model
@@ -58,7 +58,7 @@ Choose an owner by responsibility, not by which caller needs the code first.
 | Responsibility | Owner | Examples |
 |----------------|-------|----------|
 | Command syntax and argument translation | root `src/cli/` | clap `Args`, command dispatch, CLI-only enums |
-| Command use cases and orchestration | `wright-actions` | build, install, upgrade, launch, image, sync, seal, deploy |
+| Command use cases and orchestration | `wright-actions` | build, install, upgrade, remove, switch, provision, image, sync, package |
 | Target and dependency resolution | `wright-resolve` | target expansion, bootstrap passes, build waves |
 | Persistent installed state | `wright-registry` | SQLite queries, migrations, delivery transactions |
 | Build artefact reuse | `wright-cache` | closure fingerprints, CAS entries |
@@ -66,7 +66,7 @@ Choose an owner by responsibility, not by which caller needs the code first.
 | Process coordination | `wright-lock` | advisory command and database locks |
 | Sandbox mechanics | `wright-sandbox` | namespaces, OverlayFS, cgroup limits, cancellation |
 | Configuration | `wright-config` | `GlobalConfig`, path defaults, environment overlays |
-| Part and system formats | `wright-part` | archives, compression, folios, system manifests, FHS, ELF, SONAME, ABI |
+| Package and system formats | `wright-package` | archives, compression, folios, system manifests, FHS, ELF, SONAME, ABI |
 | Plan source interpretation | `wright-plan` | parsing, discovery, variables, static linting |
 | Dependency-free domain values | `wright-model` | versions, pipeline stages, isolation policy, diagnostic reports |
 
@@ -86,7 +86,7 @@ Apply these rules when adding or moving code:
 
 ## Naming and Visibility
 
-- Name domain modules with nouns such as `plan`, `part`, and `registry`. Name
+- Name domain modules with nouns such as `plan`, `package`, and `registry`. Name
   use-case modules after the command verb, such as `install/` or `clean.rs`.
 - Use `lib.rs` only as a crate facade. Use `mod.rs` to define a multi-file
   subsystem, not as a home for unrelated behavior.
@@ -113,11 +113,11 @@ src/bin/wright.rs -> src/cli/mod.rs::dispatch -> src/cli/<cmd>::run -> wright-ac
 - `src/cli/common.rs` owns the per-invocation CLI context and shared clap
   enums.
 - `crates/wright-actions/src/operations/` owns use cases such as install and
-  launch. Operations accept request types, not clap types.
+  provision. Operations accept request types, not clap types.
 - `crates/wright-resolve/` owns target expansion, bootstrap cycle handling,
   and build-wave planning.
-- `crates/wright-actions/src/foundry/` owns source acquisition and build
-  execution. `crates/wright-part/` owns archive and output validation
+- `crates/wright-actions/src/builder/` owns source acquisition (`fetch/`) and build
+  execution (`pipeline/`). `crates/wright-package/` owns archive and output validation
   mechanics.
 - `crates/wright-sandbox/` owns sandbox execution. Its direct runner handles
   explicit host execution; its application-side process supervisor owns

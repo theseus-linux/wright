@@ -8,7 +8,7 @@ use crate::operations::image::{ImageFormat, ImageRequest, ImageTools, execute_im
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
 pub enum ImageFormatArg {
-    /// A squashfs image of the launched root filesystem.
+    /// A squashfs image of the provisioned root filesystem.
     Squashfs,
 }
 
@@ -22,7 +22,7 @@ pub struct ImageArgs {
     #[arg(long, value_enum, default_value_t = ImageFormatArg::Squashfs)]
     pub format: ImageFormatArg,
 
-    /// Keep parts/store/source/ledger/workshop directories in the image.
+    /// Keep package, cache, source, ledger and build directories in the image.
     #[arg(long)]
     pub keep_build_state: bool,
 

@@ -12,9 +12,9 @@ pub struct PlanRecord {
     pub arch: String,
     pub registered_at: Option<String>,
     /// SHA-256 of the plan source that produced the registered parts, from
-    /// `.PARTINFO` `[provenance]`. NULL for parts sealed before ADR-0023.
+    /// `.PKGINFO` `[provenance]`. NULL for packages created before ADR-0023.
     pub plan_checksum: Option<String>,
-    /// Per-source content-address audit lines recorded in `.PARTINFO`
+    /// Per-source content-address audit lines recorded in `.PKGINFO`
     /// `[provenance]` when the registered parts were sealed (ADR-0023,
     /// ADR-0055). `plan_checksum` covers only `plan.toml`; these cover the
     /// sources it references, including files bundled beside it.
@@ -52,14 +52,14 @@ impl ReadOnlyDb {
         let arch = arch.to_owned();
         self.read(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT pl.name, pl.arch FROM plans pl JOIN parts p ON p.plan_id = pl.id
+                "SELECT pl.name, pl.arch FROM plans pl JOIN packages p ON p.plan_id = pl.id
                  WHERE pl.arch NOT IN (?1, 'any') AND p.origin != 'external' LIMIT 1"
             )?;
             let mut rows = stmt.query(params![arch])?;
             if let Some(row) = rows.next()? {
                 let name: String = row.get(0)?;
                 let installed: String = row.get(1)?;
-                return Err(WrightError::DeployError(format!(
+                return Err(WrightError::InstallError(format!(
                     "installed plan {name} has architecture {installed}, target architecture is {arch}"
                 )));
             }
@@ -110,15 +110,18 @@ impl ReadOnlyDb {
         .await
     }
 
-    pub async fn get_parts_by_plan_id(&self, plan_id: i64) -> Result<Vec<super::InstalledPart>> {
-        use super::PART_COLUMNS;
+    pub async fn get_packages_by_plan_id(
+        &self,
+        plan_id: i64,
+    ) -> Result<Vec<super::InstalledPackage>> {
+        use super::PACKAGE_COLUMNS;
         let sql = format!(
-            "SELECT {} FROM parts WHERE plan_id = ?1 ORDER BY name",
-            PART_COLUMNS
+            "SELECT {} FROM packages WHERE plan_id = ?1 ORDER BY name",
+            PACKAGE_COLUMNS
         );
         self.read(move |conn| {
             let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params![plan_id], super::InstalledPart::from_row)?;
+            let rows = stmt.query_map(params![plan_id], super::InstalledPackage::from_row)?;
             let mut parts = Vec::new();
             for r in rows {
                 parts.push(r?);
@@ -189,7 +192,7 @@ impl InstalledDb {
         .await
     }
 
-    /// Mirror the `[provenance]` section of `.PARTINFO` onto the plan row
+    /// Mirror the `[provenance]` section of `.PKGINFO` onto the plan row
     /// (ADR-0023). Descriptive audit data; parts sealed before ADR-0023 have
     /// no provenance and leave the columns NULL.
     pub async fn set_plan_provenance(

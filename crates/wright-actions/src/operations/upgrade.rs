@@ -9,7 +9,7 @@ use crate::resolve::{
     resolve_build_set,
 };
 use wright_model::version::Version;
-use wright_part::store::LocalPartStore;
+use wright_package::store::LocalPackageStore;
 use wright_plan::discovery::PlanIndex;
 use wright_plan::manifest::PlanManifest;
 use wright_registry::database::{Origin, PlanRecord, ReadOnlyDb, SourceKind};
@@ -31,7 +31,7 @@ pub struct UpgradeRequest<'a> {
     pub root_dir: &'a Path,
     pub verbose: u8,
     pub quiet: bool,
-    pub part_store: &'a LocalPartStore,
+    pub part_store: &'a LocalPackageStore,
 }
 
 pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
@@ -114,9 +114,9 @@ pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
         let db = ReadOnlyDb::open_read_only(db_path).await?;
         let index = PlanIndex::discover(&plan_search_dirs(config))?;
         for name in &build_set.names {
-            for part in db.get_parts_by_plan(name).await? {
+            for part in db.get_packages_by_plan(name).await? {
                 for consumer in db.get_dependents(&part.name).await? {
-                    if let Some(owner) = db.get_part_with_plan(&consumer).await?
+                    if let Some(owner) = db.get_package_with_plan(&consumer).await?
                         && index.path_for(&owner.plan_name)?.is_none()
                     {
                         return Err(WrightError::ValidationError(format!(
@@ -166,7 +166,7 @@ pub async fn execute_upgrade(request: UpgradeRequest<'_>) -> Result<()> {
         resolved_build_set: Some(build_set),
         inhibit_rebuild: !no_inhibit_rebuild && config.build.inhibit_abi_rebuild && !no_cache,
         reject_outdated_targets: false,
-        prebuilt_dirs: Vec::new(),
+        package_sets: Vec::new(),
         no_build: false,
     })
     .await
@@ -218,7 +218,7 @@ pub(crate) async fn plan_is_outdated(
     // manifest's declared outputs against the registered parts.
     let expected: HashSet<String> = manifest_part_names(manifest).into_iter().collect();
     let installed: HashSet<String> = db
-        .get_parts_by_plan(&plan.name)
+        .get_packages_by_plan(&plan.name)
         .await?
         .into_iter()
         .map(|p| p.name)
@@ -262,7 +262,7 @@ async fn validate_upgrade_targets(
         if db.get_plan(&manifest.metadata.name).await?.is_none() {
             return Err(WrightError::diagnostic(
                 Diagnostic::new(format!("plan '{target}' is not installed"))
-                    .help(format!("run `wright install {target}` to deploy it")),
+                    .help(format!("run `wright install {target}` to install it")),
             ));
         }
     }
@@ -310,7 +310,7 @@ async fn filter_outdated_targets(
             None => {
                 return Err(WrightError::diagnostic(
                     Diagnostic::new(format!("plan '{target}' is not installed"))
-                        .help(format!("run `wright install {target}` to deploy it")),
+                        .help(format!("run `wright install {target}` to install it")),
                 ));
             }
         };
@@ -328,7 +328,7 @@ async fn filter_outdated_targets(
 async fn installed_consumers(db_path: &Path, mut targets: Vec<String>) -> Result<Vec<String>> {
     let db = ReadOnlyDb::open_read_only(db_path).await?;
     let owners: std::collections::HashMap<_, _> = db
-        .list_parts()
+        .list_packages()
         .await?
         .into_iter()
         .map(|p| (p.name, p.plan_name))
@@ -336,7 +336,7 @@ async fn installed_consumers(db_path: &Path, mut targets: Vec<String>) -> Result
     let mut selected: HashSet<_> = targets.iter().cloned().collect();
     let mut i = 0;
     while i < targets.len() {
-        for part in db.get_parts_by_plan(&targets[i]).await? {
+        for part in db.get_packages_by_plan(&targets[i]).await? {
             for dependent in db.get_dependents(&part.name).await? {
                 let owner = owners.get(&dependent).ok_or_else(|| {
                     WrightError::ValidationError(format!(
@@ -363,14 +363,14 @@ async fn select_all(
     let index = PlanIndex::discover(&plan_search_dirs(config))?;
     let mut names = Vec::new();
     for plan in db.list_plans().await? {
-        let parts = db.get_parts_by_plan(&plan.name).await?;
+        let parts = db.get_packages_by_plan(&plan.name).await?;
         if parts.iter().all(|p| p.origin == Origin::External) {
             continue;
         }
         let mut binary = false;
         let mut tracked = false;
         for part in parts {
-            if let Some(source) = db.get_part_source(&part.name).await? {
+            if let Some(source) = db.get_package_source(&part.name).await? {
                 binary |= source.kind == SourceKind::Binary;
                 tracked |= source.kind == SourceKind::Source;
             }
@@ -415,7 +415,7 @@ pub(crate) async fn check_candidate(
     let outputs = manifest_part_names(&manifest);
     if switching {
         for output in &outputs {
-            if let Some(owner) = db.get_part_with_plan(output).await?
+            if let Some(owner) = db.get_package_with_plan(output).await?
                 && owner.plan_name != *name
             {
                 return Err(WrightError::ValidationError(format!(
@@ -446,14 +446,14 @@ pub(crate) async fn check_candidate(
         return Err(fail("refusing to downgrade installed plan"));
     }
     let repo_id = super::provenance::plan_repo(config, path)?;
-    for part in db.get_parts_by_plan(name).await? {
+    for part in db.get_packages_by_plan(name).await? {
         if part.origin == Origin::External {
             return Err(fail("cannot take over an external package"));
         }
         if switching && !outputs.contains(&part.name) {
             return Err(fail(&format!("missing installed output {}", part.name)));
         }
-        if let Some(previous) = db.get_part_source(&part.name).await? {
+        if let Some(previous) = db.get_package_source(&part.name).await? {
             if previous.kind == SourceKind::Binary && !switching {
                 return Err(fail("tracks binary releases; use wright switch --source"));
             }
@@ -473,7 +473,7 @@ pub(crate) async fn check_candidate(
 mod tests {
     use super::filter_outdated_targets;
     use crate::config::GlobalConfig;
-    use wright_registry::database::{InstalledDb, NewPart, NewPlan};
+    use wright_registry::database::{InstalledDb, NewPackage, NewPlan};
 
     #[tokio::test]
     async fn explicit_multi_output_plan_is_detected_as_outdated() {
@@ -517,7 +517,7 @@ include = ["/usr/include/**"]
             .await
             .unwrap();
         for output in ["split-runtime", "split-devel"] {
-            db.insert_part(NewPart {
+            db.insert_package(NewPackage {
                 name: output,
                 plan_id,
                 ..Default::default()
@@ -525,7 +525,7 @@ include = ["/usr/include/**"]
             .await
             .unwrap();
         }
-        assert!(db.get_part("split-plan").await.unwrap().is_none());
+        assert!(db.get_package("split-plan").await.unwrap().is_none());
         drop(db);
 
         let mut config = GlobalConfig::default();
@@ -617,7 +617,7 @@ include = ["/usr/include/**"]
             .await
             .unwrap();
         // Only the runtime output is deployed; split-devel was added later.
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "split-runtime",
             plan_id,
             ..Default::default()
@@ -668,7 +668,7 @@ arch = "x86_64"
             })
             .await
             .unwrap();
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "solo",
             plan_id,
             ..Default::default()
@@ -746,7 +746,7 @@ path = "solo.service"
             })
             .await
             .unwrap();
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "solo",
             plan_id,
             ..Default::default()
@@ -820,7 +820,7 @@ arch = "x86_64"
             })
             .await
             .unwrap();
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "solo",
             plan_id,
             ..Default::default()
@@ -880,7 +880,7 @@ arch = "x86_64"
             })
             .await
             .unwrap();
-        db.insert_part(NewPart {
+        db.insert_package(NewPackage {
             name: "optics",
             plan_id,
             ..Default::default()
@@ -891,8 +891,8 @@ arch = "x86_64"
 
         let mut config = GlobalConfig::default();
         config.general.plans_dir = plans_dir;
-        config.general.parts_dir = temp.path().join("parts");
-        let part_store = wright_part::store::LocalPartStore::new();
+        config.general.packages_dir = temp.path().join("parts");
+        let part_store = wright_package::store::LocalPackageStore::new();
 
         let err = super::execute_install(super::InstallRequest {
             targets: vec!["optics".to_string()],
@@ -919,7 +919,7 @@ arch = "x86_64"
             resolved_build_set: None,
             inhibit_rebuild: false,
             reject_outdated_targets: true,
-            prebuilt_dirs: Vec::new(),
+            package_sets: Vec::new(),
             no_build: false,
         })
         .await
@@ -976,7 +976,7 @@ arch = "x86_64"
                 })
                 .await
                 .unwrap();
-            db.insert_part(NewPart {
+            db.insert_package(NewPackage {
                 name,
                 plan_id,
                 ..Default::default()

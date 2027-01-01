@@ -6,16 +6,16 @@ This tutorial walks you through the core Wright workflows after you have complet
 
 Wright is source-first:
 
-- `wright build` manufactures staging directories from plans (pass `--seal` to create `.wright.tar.zst` archives).
-- `wright install` resolves, builds, seals, and deploys plans onto the live system (or deploys pre-built archives directly with `--no-build` or `.wright.tar.zst` paths).
+- `wright build` manufactures staging directories from plans (pass `--package` to create `.wright.tar.zst` archives).
+- `wright install` resolves, builds, packages, and installs plans onto the live system (or installs pre-built archives directly with `--package-set`, `--no-build`, or `.wright.tar.zst` paths).
 
-## Build and Seal Your First Part
+## Build and Package Your First Plan
 
 ```bash
-wright build --seal hello
+wright build --package hello
 ```
 
-This builds the `hello` plan into a staging directory, slices `staging/` into `outputs/` according to `[[output]]` rules (if any), and seals `.wright.tar.zst` archives into `parts_dir`.
+This builds the `hello` plan into a staging directory, slices `staging/` into `outputs/` according to `[[output]]` rules (if any), and writes `.wright.tar.zst` archives into `packages_dir`.
 
 ## Resolve and Build
 
@@ -31,14 +31,6 @@ Validate a plan's syntax and dependency graph statically before building:
 
 ```bash
 wright lint hello
-```
-
-## Update Checksums
-
-Automatically compute and update SHA-256 checksums in `plan.toml`:
-
-```bash
-wright build zlib --checksum
 ```
 
 ## Apply Plans to the Live System
@@ -85,11 +77,11 @@ wright clean --stale
 
 ## Typical Workflows
 
-### Separated Build and Deploy
+### Separated Build and Install
 
 ```bash
-wright build --seal hello
-sudo wright install --no-build hello
+wright build --package --package-set ./release hello
+sudo wright install --package-set ./release
 ```
 
 ### Source-First Maintenance
@@ -102,7 +94,7 @@ wright upgrade all
 ### Explicit Rebuild Scope
 
 ```bash
-wright info openssl --rdeps=all --rdeps-depth=0 | wright build --force --seal
+wright info openssl --rdeps=all --rdeps-depth=0 | wright build --force --package
 wright upgrade openssl
 ```
 

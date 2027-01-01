@@ -15,12 +15,12 @@ default paths:
 ├── conf.d/          # Drop-in overrides (*.toml, lexicographical order; no [[repos]])
 ├── repos.d/         # Declarative plan repositories (*.toml, lexicographical order)
 ├── executors/       # Custom build executors
-└── boot.toml        # Persisted boot contract (written by `wright launch`)
+└── boot.toml        # Persisted boot contract (written by `wright provision`)
 ```
 
 Without `--config`, Wright loads configuration in ascending priority order:
 
-1. Built-in defaults (uniform system paths under `/var/lib/wright/`, `/var/log/wright`, `/var/tmp/wright/workshop`, `/etc/wright/executors`)
+1. Built-in defaults (uniform system paths under `/var/lib/wright/`, `/var/log/wright`, `/var/tmp/wright/work`, `/etc/wright/executors`)
 2. `/etc/wright/config.toml`
 3. `/etc/wright/conf.d/*.toml` (lexicographical order)
 4. `/etc/wright/repos.d/*.toml` (lexicographical order; appended after any inline `[[repos]]` in `config.toml`)
@@ -82,7 +82,7 @@ A double underscore separates the section from the key, so keys that contain
 
 ```bash
 WRIGHT_GENERAL__PLANS_DIR=/srv/repo wright lint
-WRIGHT_BUILD__FORGE_DIR=/fast/forge wright build zlib
+WRIGHT_BUILD__WORK_DIR=/fast/work wright build zlib
 ```
 
 Variables without `__` (`WRIGHT_LOG`, `WRIGHT_ROOT`, `WRIGHT_BUILD_PHASE`) are
@@ -95,9 +95,9 @@ not configuration and are never read as overrides.
 | Process `SOURCE_DATE_EPOCH` or `[build.env].SOURCE_DATE_EPOCH` | Optional decimal string of Unix seconds from `0` through `4294967295`. Configured and inherited values must agree. |
 | Default | Ordinary wall clock and build-host diagnostics. |
 | Pipeline | Canonical decimal value in every stage. Conflicting plan and stage values fail validation when a release epoch is set. |
-| Source preparation | Apply the epoch to the extracted tree. Changes invalidate the charge marker, stage checkpoints and sealed part cache. |
-| Sealed parts | Use the release time in `.PARTINFO` and member timestamps, UID/GID zero, no host `.BUILDINFO`. Preserve plan and source provenance. |
-| Launch | Use the epoch in `system.toml`. Omit this setting from the guest Wright configuration. |
+| Source preparation | Apply the epoch to the extracted tree. Changes invalidate the fetch marker, stage checkpoints and packaged archive cache. |
+| Packaged archives | Use the release time in `.PKGINFO` and member timestamps, UID/GID zero, no host `.BUILDINFO`. Preserve plan and source provenance. |
+| Provision | Use the epoch in `system.toml`. Omit this setting from the guest Wright configuration. |
 | Image | Fixed SquashFS creation and member timestamps. Image manifest records the epoch and output basename. The private registry snapshot uses stable IDs, session groups and timestamps. |
 | Image requirements | Matching schema, completed transactions, `mksquashfs` with `-mkfs-time`, `-all-time`, `-exit-on-error`, `-p`, `/bin/sh` and `cat`. Keep build state excluded for reproducible releases. |
 | Verification | [How to reproduce a release image](../how-to/reproduce-release.md) |
@@ -111,7 +111,7 @@ not configuration and are never read as overrides.
 ```toml
 [general]
 arch = "x86_64"
-parts_dir = "/var/lib/wright/parts"
+packages_dir = "/var/lib/wright/packages"
 store_dir = "/var/lib/wright/store"
 source_dir = "/var/lib/wright/sources"
 db_path = "/var/lib/wright/wright.db"
@@ -172,14 +172,14 @@ depth = 1
 | `plans_dir` | `/var/lib/wright/repo` | primary plan repository root |
 | `extra_plans_dirs` | `[]` | additional plan repository roots, searched in order after `plans_dir` |
 | `repos` | `[]` | ordered declarative plan repositories (`[[repos]]`, ADR-0070); when non-empty, supersedes `plans_dir` and `extra_plans_dirs` |
-| `parts_dir` | `/var/lib/wright/parts` | local archive store |
+| `packages_dir` | `/var/lib/wright/packages` | local archive store |
 | `store_dir` | `/var/lib/wright/store` | content-addressed storage for delivery recovery |
 | `source_dir` | `/var/lib/wright/sources` | source cache (downloads and git source snapshots) |
 | `db_path` | `/var/lib/wright/wright.db` | system state database |
 | `logs_dir` | `/var/log/wright` | reserved operation log directory |
 | `ledger_dir` | `/var/lib/wright/ledger` | per-plan audit ledger: build-cost records and plan-source snapshots (ADR-0041) |
 | `executors_dir` | `/etc/wright/executors` | custom executor directory |
-| `forge_dir` | `/var/tmp/wright/workshop` | build workspace root |
+| `work_dir` | `/var/tmp/wright/work` | build workspace root |
 | `default_isolation` | `strict` | fallback isolation after stage and executor defaults |
 | `ccache` | `false` | global ccache default |
 | `memory_limit` | unset | virtual memory limit in MB |
@@ -197,8 +197,8 @@ depth = 1
 
 Wright rejects a configuration in which a cache root overlaps durable state.
 `source_dir` and `store_dir` must be disjoint from each other; they must not be
-equal to, contain, or be contained by `parts_dir`, `db_path`, `ledger_dir`,
-`logs_dir`, or `build.forge_dir`; and they must not contain `plans_dir`,
+equal to, contain, or be contained by `packages_dir`, `db_path`, `ledger_dir`,
+`logs_dir`, or `build.work_dir`; and they must not contain `plans_dir`,
 `executors_dir`, any `extra_plans_dirs` entry, or any `repos[].path` entry. Existing paths
 are canonicalised before comparison, so symlinks cannot hide an overlap. The
 check runs at config load and again before a cold purge (ADR-0057).
@@ -215,15 +215,15 @@ check runs at config load and again before a cold purge (ADR-0057).
   first root that has a plan wins; copies in later roots are shadowed and
   reported by `wright lint`. Each root may carry a `repo.toml`
   (see [Plan Repositories](plan-manifest.md#plan-repositories)).
-- `parts_dir` is the local stock of built archives.
+- `packages_dir` is the local stock of built archives.
 - `db_path` tracks the authoritative state of installed parts, files, and dependencies.
 - Lock files live under the Wright lock directory derived from `db_path`, typically `/var/lib/wright/locks/`.
 - `ledger_dir` holds append-only audit data as plain files: `<plan>/builds.jsonl` (per-build cost records) and `<plan>/snapshots/` (plan-source history). Writes are advisory and never fail a build or deploy. A database redirected via `--root`/`--db` uses `<db dir>/ledger` instead of this path. Retention is opt-in via `wright clean --ledger` (preview with `-n`).
 - `source_dir` caches downloaded sources and git source snapshots. It is a pure cache: `wright clean --sources` removes it (optionally `--older-than-days N`), and `--no-cache` transactionally purges it before a cold build (keeping verified pinned `http` inputs).
-- `store_dir` holds the content-addressed build cache. It is also a pure cache: `wright clean --store` reclaims orphaned entries, and `--no-cache` purges the whole directory before any cold build. Neither flag deletes `parts_dir` archives.
-- A cold purge journals its transaction under `<db parent>/purge/` and stages entries in hidden `.wright-purge-*` directories. An interrupted purge is restored or finalized by the next lock-holding cache command (`install`, `upgrade`, `build --no-cache`, `launch`, cache-cleaning `clean`, `db repair`).
-- Process locks follow a fixed order: `wright` → `build` → `db`. `install`, `upgrade`, `clean` (not `-n`), `launch` (not `-n`), and `db` maintenance commands participate; `wright sync` additionally acquires per-repository `sync-<hash>.lock` files in the same lock directory; Read-class commands (`list`, `info`, `doctor`, `lint`) take none (ADR-0044, ADR-0057, ADR-0069, ADR-0070, ADR-0075).
-- `forge_dir` has a default and normally does not need to be declared.
+- `store_dir` holds the content-addressed build cache. It is also a pure cache: `wright clean --store` reclaims orphaned entries, and `--no-cache` purges the whole directory before any cold build. Neither flag deletes `packages_dir` archives.
+- A cold purge journals its transaction under `<db parent>/purge/` and stages entries in hidden `.wright-purge-*` directories. An interrupted purge is restored or finalized by the next lock-holding cache command (`install`, `upgrade`, `build --no-cache`, `provision`, cache-cleaning `clean`, `db repair`).
+- Process locks follow a fixed order: `wright` → `build` → `db`. `install`, `upgrade`, `clean` (not `-n`), `provision` (not `-n`), and `db` maintenance commands participate; `wright sync` additionally acquires per-repository `sync-<hash>.lock` files in the same lock directory; Read-class commands (`list`, `info`, `doctor`, `lint`) take none (ADR-0044, ADR-0057, ADR-0069, ADR-0070, ADR-0075).
+- `work_dir` has a default and normally does not need to be declared.
   Override it only when build workspaces must live on another filesystem or
   volume.
 

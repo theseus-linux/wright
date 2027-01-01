@@ -47,7 +47,7 @@ wright-config = { path = "../wright-config" }
 wright-ledger = { path = "../wright-ledger" }
 wright-lock = { path = "../wright-lock" }
 wright-model = { path = "../wright-model" }
-wright-part = { path = "../wright-part" }
+wright-package = { path = "../wright-package" }
 wright-plan = { path = "../wright-plan" }
 wright-registry = { path = "../wright-registry" }
 wright-resolve = { path = "../wright-resolve" }

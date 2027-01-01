@@ -81,10 +81,10 @@ commit to avoid reactivating a broken upstream on the next sync. Recover
 deployed files separately from verified archives or a system backup.
 
 Keep edits and commits in a separate local repository. `--force` can discard
-local work and cannot be combined with rollback. If an older launch left a
+local work and cannot be combined with rollback. If an older provision left a
 nonempty directory without Git metadata, preserve it, configure a fresh
 managed path and compare the two before retiring the old mirror. A freshly
-launched remote mirror can instead roll back to its generated offline
+provisioned remote mirror can instead roll back to its generated offline
 baseline after its first update.
 
 ## Check a candidate as a maintainer

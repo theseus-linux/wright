@@ -6,16 +6,17 @@ pub mod doctor;
 pub mod image;
 pub mod info;
 pub mod install;
-pub mod launch;
 pub mod lint;
 pub mod list;
 pub mod provenance;
+pub mod provision;
 pub mod remove;
 pub mod sync;
 pub mod upgrade;
 
 mod cache_purge;
 pub mod drive;
+mod package_set;
 mod targets;
 
 /// Serialize `value` as pretty JSON to stdout — the shared `--json` output

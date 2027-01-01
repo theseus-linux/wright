@@ -42,20 +42,20 @@ pub enum WrightError {
     #[error("cancelled by user")]
     Cancelled,
 
-    #[error("forge error: {0}")]
-    ForgeError(String),
+    #[error("build error: {0}")]
+    BuildError(String),
 
-    #[error("deploy error: {0}")]
-    DeployError(String),
+    #[error("install error: {0}")]
+    InstallError(String),
 
     #[error("dependency error: {0}")]
     DependencyError(String),
 
-    #[error("part not found: {0}")]
-    PartNotFound(String),
+    #[error("package not found: {0}")]
+    PackageNotFound(String),
 
-    #[error("part already deployed: {0}")]
-    PartAlreadyInstalled(String),
+    #[error("package already installed: {0}")]
+    PackageAlreadyInstalled(String),
 
     #[error("upgrade error: {0}")]
     UpgradeError(String),
@@ -100,7 +100,7 @@ pub enum WrightError {
     Plan(#[from] wright_plan::PlanError),
 
     #[error(transparent)]
-    Part(#[from] wright_part::PartError),
+    Package(#[from] wright_package::PackageError),
 
     #[error(transparent)]
     Config(#[from] wright_config::ConfigError),
@@ -303,7 +303,7 @@ mod tests {
     use std::error::Error as _;
 
     fn failure(task: &str) -> TaskFailure {
-        TaskFailure::failed(task, WrightError::ForgeError("boom".into()))
+        TaskFailure::failed(task, WrightError::BuildError("boom".into()))
     }
 
     #[test]
@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn settle_with_one_failure_unwraps_single_error() {
         let err = BatchFailures::settle(1, 3, vec![failure("bison")]).unwrap_err();
-        assert_eq!(err.to_string(), "task 'bison' failed: forge error: boom");
+        assert_eq!(err.to_string(), "task 'bison' failed: build error: boom");
         // …while the chain stays structured for the terminal report.
         assert!(err.source().is_some());
     }
@@ -326,13 +326,13 @@ mod tests {
             1,
             vec![TaskFailure::panicked(
                 "bison",
-                WrightError::ForgeError("task panicked".into()),
+                WrightError::BuildError("task panicked".into()),
             )],
         )
         .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "task 'bison' panicked: forge error: task panicked"
+            "task 'bison' panicked: build error: task panicked"
         );
     }
 

@@ -1,6 +1,6 @@
-//! `wright image` — export a launched root into a read-only rootfs image.
+//! `wright image` — export a provisioned root into a read-only rootfs image.
 //!
-//! This operation is deliberately downstream of `wright launch`. Launch owns
+//! This operation is deliberately downstream of `wright provision`. Provisioning owns
 //! the root filesystem and the boot contract; `wright image` owns the rootfs
 //! artifact format, build-state exclusions, and output manifest. Bootable
 //! media assembly (ISO9660, GRUB/UEFI layout, live boot menus) belongs to
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::error::{Result, WrightError};
-use wright_part::system::SystemManifest;
+use wright_package::system::SystemManifest;
 
 /// RootFS output format requested by the operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +84,7 @@ struct ImageManifest {
 }
 
 const BUILD_STATE_DIRS: &[&str] = &[
-    "var/lib/wright/parts",
+    "var/lib/wright/packages",
     "var/lib/wright/store",
     "var/lib/wright/sources",
     "var/lib/wright/ledger",
@@ -92,19 +92,19 @@ const BUILD_STATE_DIRS: &[&str] = &[
     "var/lib/wright/staging",
     "var/lib/wright/locks",
     "var/log/wright",
-    "var/tmp/wright/workshop",
+    "var/tmp/wright/work",
 ];
 
 pub async fn execute_image(request: ImageRequest) -> Result<ImageOutcome> {
     if request.root == Path::new("/") {
         return Err(WrightError::ValidationError(
-            "wright image refuses to read `/`; point --root at a launched staging root".into(),
+            "wright image refuses to read `/`; point --root at a provisioned staging root".into(),
         ));
     }
     let root = absolute(&request.root);
     if root == Path::new("/") {
         return Err(WrightError::ValidationError(
-            "wright image refuses to read `/`; point --root at a launched staging root".into(),
+            "wright image refuses to read `/`; point --root at a provisioned staging root".into(),
         ));
     }
     if !root.is_dir() {
@@ -136,9 +136,9 @@ pub async fn execute_image(request: ImageRequest) -> Result<ImageOutcome> {
 
     let mut system = SystemManifest::load(&root)?.ok_or_else(|| {
         WrightError::ValidationError(format!(
-            "{} has no {} — run `wright launch` first",
+            "{} has no {} — run `wright provision` first",
             root.display(),
-            wright_part::system::SYSTEM_MANIFEST_PATH
+            wright_package::system::SYSTEM_MANIFEST_PATH
         ))
     })?;
     let boot = SystemManifest::boot_contract(&root)?;
@@ -296,7 +296,7 @@ pub async fn execute_image(request: ImageRequest) -> Result<ImageOutcome> {
     let image_manifest = ImageManifest {
         format: IMAGE_MANIFEST_FORMAT,
         image_format: request.format.as_str().to_string(),
-        built_at: wright_part::artifact_time(epoch).to_rfc3339(),
+        built_at: wright_package::artifact_time(epoch).to_rfc3339(),
         output: match (epoch, output.file_name()) {
             (Some(_), Some(name)) => name.to_string_lossy().into_owned(),
             _ => output.display().to_string(),
@@ -448,7 +448,7 @@ async fn run_tool(
         } else {
             stderr.trim()
         };
-        return Err(WrightError::ForgeError(format!(
+        return Err(WrightError::BuildError(format!(
             "{label} failed (exit {}): {detail}",
             output.status.code().unwrap_or(-1)
         )));
@@ -460,7 +460,7 @@ fn require_nonempty_file(path: &Path, label: &str) -> Result<()> {
     let meta = fs::metadata(path)
         .map_err(|e| WrightError::context(format!("stat {label} {}", path.display()), e))?;
     if !meta.is_file() || meta.len() == 0 {
-        return Err(WrightError::ForgeError(format!(
+        return Err(WrightError::BuildError(format!(
             "{label} {} is missing or empty",
             path.display()
         )));
@@ -472,8 +472,8 @@ fn require_nonempty_file(path: &Path, label: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use wright_part::folio::BootManifest;
-    use wright_part::system::{SYSTEM_MANIFEST_FORMAT, SystemManifest};
+    use wright_package::folio::BootManifest;
+    use wright_package::system::{SYSTEM_MANIFEST_FORMAT, SystemManifest};
 
     fn fake_tool(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
@@ -487,11 +487,11 @@ mod tests {
     fn staged_root(temp: &Path) -> PathBuf {
         let root = temp.join("root");
         std::fs::create_dir_all(root.join("boot")).unwrap();
-        std::fs::create_dir_all(root.join("var/lib/wright/parts")).unwrap();
-        std::fs::create_dir_all(root.join("var/tmp/wright/workshop")).unwrap();
+        std::fs::create_dir_all(root.join("var/lib/wright/packages")).unwrap();
+        std::fs::create_dir_all(root.join("var/tmp/wright/work")).unwrap();
         std::fs::write(root.join("boot/vmlinuz"), b"kernel").unwrap();
         std::fs::write(root.join("boot/initramfs.img"), b"initramfs").unwrap();
-        std::fs::write(root.join("var/lib/wright/parts/part"), b"part").unwrap();
+        std::fs::write(root.join("var/lib/wright/packages/part"), b"part").unwrap();
         SystemManifest {
             format: SYSTEM_MANIFEST_FORMAT,
             name: "rescue".into(),
@@ -571,8 +571,8 @@ mod tests {
         assert!(outcome.manifest.is_file());
         let args = std::fs::read_to_string(format!("{}.args", tools.mksquashfs.display())).unwrap();
         assert!(args.contains("-e"));
-        assert!(args.contains("var/lib/wright/parts"));
-        assert!(args.contains("var/tmp/wright/workshop"));
+        assert!(args.contains("var/lib/wright/packages"));
+        assert!(args.contains("var/tmp/wright/work"));
         let manifest = std::fs::read_to_string(outcome.manifest).unwrap();
         assert!(manifest.contains("output_sha256"));
         assert!(manifest.contains("rescue"));

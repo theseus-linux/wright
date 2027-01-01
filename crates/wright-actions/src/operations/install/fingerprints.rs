@@ -4,7 +4,7 @@ use crate::error::{Result, WrightError};
 use sha2::{Digest, Sha256};
 use tracing::trace;
 
-use crate::foundry::Foundry;
+use crate::builder::Builder;
 use crate::resolve::BuildExecutionPlan;
 use wright_cache::BuildCache;
 
@@ -15,7 +15,7 @@ use wright_cache::BuildCache;
 /// covers the full transitive build closure.
 ///
 /// The plan's own build key is derived from the *resolved sources*
-/// (`crate::foundry::SourceDigest`, ADR-0054), so editing a local source
+/// (`crate::builder::SourceDigest`, ADR-0054), so editing a local source
 /// invalidates the closure — and a plan whose sources are not
 /// content-addressable is recorded as `volatile` and denied cache reuse
 /// entirely.
@@ -29,7 +29,7 @@ pub(super) struct PlanFingerprints {
 
 impl PlanFingerprints {
     /// Compute fingerprints for all plans in the execution plan.
-    pub(super) fn compute(plan: &BuildExecutionPlan, foundry: &Foundry) -> Result<Self> {
+    pub(super) fn compute(plan: &BuildExecutionPlan, foundry: &Builder) -> Result<Self> {
         let mut fingerprints: HashMap<String, String> = HashMap::new();
         let mut volatile: HashSet<String> = HashSet::new();
 
@@ -40,13 +40,13 @@ impl PlanFingerprints {
                 let base = BuildExecutionPlan::task_base_name(task);
                 let plan_path = plan
                     .plan_path_for_task(task)
-                    .ok_or_else(|| WrightError::ForgeError(format!("no path for task {}", task)))?;
+                    .ok_or_else(|| WrightError::BuildError(format!("no path for task {}", task)))?;
                 let manifest = plan
                     .manifest(plan_path)
                     .map_err(|e| WrightError::context(format!("read plan {}", base), e))?;
                 let plan_dir = plan_path
                     .parent()
-                    .ok_or_else(|| WrightError::ForgeError("plan path has no parent".into()))?;
+                    .ok_or_else(|| WrightError::BuildError("plan path has no parent".into()))?;
 
                 // [INV-SRC-01] the build key is derived from the resolved
                 // source digest, never from the manifest's source declarations.

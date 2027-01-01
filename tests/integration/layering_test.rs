@@ -9,18 +9,18 @@ use std::process::Command;
 
 fn isolated_config(root: &tempfile::TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
     let plans_dir = root.path().join("plans");
-    let parts_dir = root.path().join("parts");
+    let packages_dir = root.path().join("parts");
     let source_dir = root.path().join("sources");
     let db_dir = root.path().join("state");
     let logs_dir = root.path().join("logs");
-    let forge_dir = root.path().join("build");
+    let work_dir = root.path().join("build");
     for dir in [
         &plans_dir,
-        &parts_dir,
+        &packages_dir,
         &source_dir,
         &db_dir,
         &logs_dir,
-        &forge_dir,
+        &work_dir,
     ] {
         std::fs::create_dir_all(dir).unwrap();
     }
@@ -32,14 +32,14 @@ fn isolated_config(root: &tempfile::TempDir) -> (std::path::PathBuf, std::path::
             r#"[general]
 arch = "x86_64"
 plans_dir = "{}"
-parts_dir = "{}"
+packages_dir = "{}"
 source_dir = "{}"
 db_path = "{}"
 logs_dir = "{}"
 executors_dir = "/etc/wright/executors"
 
 [build]
-forge_dir = "{}"
+work_dir = "{}"
 default_isolation = "none"
 ccache = false
 
@@ -48,15 +48,15 @@ download_timeout = 300
 retry_count = 3
 "#,
             plans_dir.display(),
-            parts_dir.display(),
+            packages_dir.display(),
             source_dir.display(),
             db_dir.join("wright.db").display(),
             logs_dir.display(),
-            forge_dir.display(),
+            work_dir.display(),
         ),
     )
     .unwrap();
-    (config_path, forge_dir)
+    (config_path, work_dir)
 }
 
 /// A later stage renames a directory inside a tree that an earlier stage
@@ -66,7 +66,7 @@ retry_count = 3
 #[test]
 fn stage_working_tree_allows_directory_renames() {
     let root = tempfile::tempdir().unwrap();
-    let (config_path, forge_dir) = isolated_config(&root);
+    let (config_path, work_dir) = isolated_config(&root);
 
     let plan_dir = root.path().join("plans/dir-rename");
     std::fs::create_dir_all(&plan_dir).unwrap();
@@ -126,7 +126,7 @@ install -Dm644 source/demo/target/artifact.o "${STAGING_DIR}/usr/share/demo/arti
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let build_root = forge_dir.join("dir-rename-1.0.0");
+    let build_root = work_dir.join("dir-rename-1.0.0");
     let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
 
     // The renamed directory's content reached the staging deliverable…
@@ -156,7 +156,7 @@ install -Dm644 source/demo/target/artifact.o "${STAGING_DIR}/usr/share/demo/arti
 #[test]
 fn stage_working_tree_preserves_empty_scaffolding_directories_across_stages() {
     let root = tempfile::tempdir().unwrap();
-    let (config_path, forge_dir) = isolated_config(&root);
+    let (config_path, work_dir) = isolated_config(&root);
 
     let plan_dir = root.path().join("plans/empty-dir-scaffolding");
     std::fs::create_dir_all(&plan_dir).unwrap();
@@ -222,7 +222,7 @@ install -Dm755 prog "${STAGING_DIR}/usr/bin/prog"
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let build_root = forge_dir.join("empty-dir-scaffolding-1.0.0");
+    let build_root = work_dir.join("empty-dir-scaffolding-1.0.0");
 
     // INV-LAYER-01: Empty directory was harvested into configure layer
     assert!(

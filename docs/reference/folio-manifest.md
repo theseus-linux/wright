@@ -1,12 +1,12 @@
 # Folio Manifest (`<name>.toml`)
 
-Reference for the folio manifest format consumed by `wright launch` and
+Reference for the folio manifest format consumed by `wright provision` and
 `wright install`.
 
 A folio is a declarative list of plans that form a coherent system (a
 minimal base, a development workstation, a container image, …).  It
 contains no pre-built artefacts — only plan names, external assumptions,
-optional post-launch/finalize hooks, and an optional boot contract.
+optional post-provision/finalize hooks, and an optional boot contract.
 
 Unknown keys and tables are rejected at parse time.
 
@@ -29,7 +29,7 @@ repository, next to its plans
 ```
 
 `@name` resolves to `<root>/folios/<name>.toml` in the first plan root that
-has it: `wright launch --plans <DIR>` (if given), then configured `[[repos]]` /
+has it: `wright provision --plans <DIR>` (if given), then configured `[[repos]]` /
 `repos.d/` in order (or `plans_dir` and `extra_plans_dirs` when `[[repos]]` is
 empty, [ADR-0070](../adr/0070-declarative-plan-repositories-and-sync.md)). A
 folio name follows the plan-name rule
@@ -83,23 +83,23 @@ Shell scripts executed after all plans are built and deployed.
 
 | Field     | Type    | Required | Description |
 |-----------|---------|----------|-------------|
-| `stage`   | enum    | yes      | `"post-launch"` (host) or `"finalize"` (target chroot); unknown values are errors |
+| `stage`   | enum    | yes      | `"post-provision"` (host) or `"finalize"` (target chroot); unknown values are errors |
 | `script`  | string  | yes      | Shell command to execute |
 | `timeout` | integer | no       | Wall-clock limit in seconds; defaults to 600 |
-| `once`    | bool    | no       | Skip a completed hook on a converged rerun; defaults to `true`. Set `false` to run every launch |
+| `once`    | bool    | no       | Skip a completed hook on a converged rerun; defaults to `true`. Set `false` to run on every provision |
 
-`post-launch` hooks run on the host under `sh -c`; both `$WRIGHT_ROOT` and
+`post-provision` hooks run on the host under `sh -c`; both `$WRIGHT_ROOT` and
 `$ROOT` are set to the target root path. They are **not** sandboxed.
 
 `finalize` hooks run inside the target after all plans are deployed, in a
 private mount namespace with `/dev`, `/proc`, and `/sys` bound, then `chroot`.
 They require root and are the supported place for bootloader installation,
 initramfs generation, and `fstab` writing. Plan-level transaction hooks do not
-run during launch.
+run during provisioning.
 
 ```toml
 [[hook]]
-stage  = "post-launch"
+stage  = "post-provision"
 script = """
 echo "myhost" > $ROOT/etc/hostname
 ln -sf ../usr/share/zoneinfo/UTC $ROOT/etc/localtime
@@ -130,7 +130,7 @@ inside the target.
 | `required_paths` | array    | no       | Additional files or directories that must exist |
 | `cmdline`        | string   | no       | Kernel command line recorded in the boot contract for downstream image assemblers |
 
-- Launch expands these placeholders in `kernel`, `initramfs`, `bootloader` and `required_paths` before verification and storage.
+- `wright provision` expands these placeholders in `kernel`, `initramfs`, `bootloader` and `required_paths` before verification and storage.
 
 | Placeholder | x86-64 | ARM64 |
 |---|---|---|
@@ -138,7 +138,7 @@ inside the target.
 | `${EFI_ARCH}` | `x64` | `aa64` |
 | `${EFI_ARCH_UPPER}` | `X64` | `AA64` |
 
-A declared contract that is not satisfied fails launch. Launch stores the
+A declared contract that is not satisfied fails provisioning. `wright provision` stores the
 contract at `/etc/wright/boot.toml`; `doctor` verifies it and, for targets
 with a contract, includes `/boot` in the audit scope. Declared paths and
 declared directories are treated as known state; declare a directory such as
@@ -177,11 +177,11 @@ name    = "linux"
 version = "6.12.0"
 
 [[hook]]
-stage  = "post-launch"
+stage  = "post-provision"
 script = "echo container > $ROOT/etc/hostname"
 ```
 
 ## Related
 
 - [How to write a folio](../how-to/write-a-folio.md)
-- [Launch design](../explanation/launch-design.md)
+- [Provisioning design](../explanation/provision-design.md)
